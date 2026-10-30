@@ -678,7 +678,8 @@ async function main() {
       const button = host && find(host, (n) => attr(n, "data-action") === "stop")
       const copy = host && find(host, (n) => attr(n, "data-action") === "copy")
       const allow = host && find(host, (n) => attr(n, "data-action") === "allow")
-      return { cdp, pill, button, copy, copyShown: !!copy && attr(copy, "hidden") === null, allow, allowShown: !!allow && attr(allow, "hidden") === null }
+      const no = host && find(host, (n) => attr(n, "data-action") === "no")
+      return { cdp, pill, button, copy, copyShown: !!copy && attr(copy, "hidden") === null, allow, allowShown: !!allow && attr(allow, "hidden") === null, no, noShown: !!no && attr(no, "hidden") === null }
     }
     const center = async (cdp, node) => {
       const [x1, y1, , , x3, y3] = (await cdp.send("DOM.getBoxModel", { nodeId: node.nodeId })).model.content
@@ -843,6 +844,7 @@ async function main() {
       paused: !document.querySelector("#paused-card").hidden,
       pausedTitle: document.querySelector("#paused-title").textContent,
       allow: document.querySelector("#paused-card").hidden || document.querySelector("#allow-btn").hidden ? null : document.querySelector("#allow-btn").textContent,
+      navAsk: document.querySelector("#nav-card").hidden ? null : { title: document.querySelector("#nav-title").textContent, url: document.querySelector("#nav-url").textContent, allow: document.querySelector("#nav-allow").textContent },
       sites: [...document.querySelectorAll("#sites-list li[data-origin]")].map((li) => li.dataset.origin),
       any: document.querySelector("#any-site").checked,
     }))
@@ -928,6 +930,79 @@ async function main() {
       if (!/Allow/.test(e.message) || !/Let the AI use other sites/.test(e.message)) throw new Error(e.message)
       if (!testPage.url().startsWith(firstOrigin)) throw new Error(`tab moved to ${testPage.url()}`)
       if ((await callTool("/navigate", { url: `${testUrl}?same-origin` })).status !== 200) throw new Error("same-origin navigate refused")
+    })
+
+    // The refused /navigate is a request: "Allow <host>" in the bar and the
+    // popup allows the site and opens the page; No drops it.
+    const asking = async () => {
+      const { allowShown, noShown } = await pillNodes(testPage)
+      const html = await pillHtml(testPage)
+      return allowShown && noShown && /class="pill asking"/.test(html) && html.includes(`AI wants to open ${otherHost}`) && html.includes(`Allow ${otherHost}`)
+    }
+    const backToFirstSite = async () => {
+      await clickInPopup(`#sites-list li[data-origin="${otherOrigin}"] a[data-action="remove"]`)
+      await waitFor(async () => (await swState()).siteLock.origins.join() === firstOrigin)
+      await testPage.goto(testUrl, { waitUntil: "load" })
+      await toolsAre("/reg_counter", "/other_heading")
+    }
+    await step("site lock: the refused /navigate asks in the bar and the popup; No drops it", async () => {
+      const e = await refused("/navigate", { url: `${otherUrl}?asked` }, otherHost)
+      if (!e.message.includes(`"Allow ${otherHost}"`) || !e.message.includes(`${otherUrl}?asked`)) throw new Error(e.message)
+      await waitFor(asking)
+      await waitFor(async () => { const u = await popupState(); return u.navAsk?.title === `The AI wants to open ${otherHost}` && u.navAsk.allow === `Allow ${otherHost}` && u.navAsk.url === `${otherUrl}?asked` && !u.paused })
+      if ((await swState()).navAsk?.origin !== otherOrigin) throw new Error("no navAsk in the snapshot")
+      await shotPill("pill-nav-ask")
+      await shotPopup("popup-nav-ask")
+      await testPage.bringToFront()
+      await sleep(300)
+      const { cdp, no } = await pillNodes(testPage)
+      const at = await center(cdp, no)
+      await testPage.mouse.click(at.x, at.y)
+      await waitFor(async () => (await swState()).navAsk === null)
+      await waitFor(async () => /AI has access to this tab/.test(await pillHtml(testPage)) && !(await pillNodes(testPage)).allowShown)
+      await waitFor(async () => !(await popupState()).navAsk)  // the popup redraws on its timer
+      if ((await swState()).siteLock.origins.join() !== firstOrigin || !testPage.url().startsWith(firstOrigin)) throw new Error("No changed the sites or the tab")
+    })
+
+    await step("site lock: Allow on the request in the bar allows the site and opens the page", async () => {
+      await refused("/navigate", { url: `${otherUrl}?bar` }, otherHost)
+      await waitFor(asking)
+      await testPage.bringToFront()
+      await sleep(300)
+      const { cdp, allow } = await pillNodes(testPage)
+      const at = await center(cdp, allow)
+      await testPage.mouse.click(at.x, at.y)
+      await waitFor(() => testPage.url() === `${otherUrl}?bar`)
+      await testPage.waitForFunction(() => document.readyState === "complete")
+      const s = await swState()
+      if (!s.siteLock.origins.includes(otherOrigin) || s.navAsk !== null) throw new Error(JSON.stringify({ lock: s.siteLock, navAsk: s.navAsk }))
+      const { status, json } = await callTool("/page_info", {})
+      if (status !== 200 || json.host !== otherHost) throw new Error(`${status} ${JSON.stringify(json)}`)
+      await waitFor(async () => /AI has access to this tab/.test(await pillHtml(testPage)))
+      await backToFirstSite()
+    })
+
+    await step("site lock: Allow on the request in the popup takes a trusted click and opens the page", async () => {
+      await refused("/navigate", { url: `${otherUrl}?popup` }, otherHost)
+      await waitFor(async () => (await popupState()).navAsk?.allow === `Allow ${otherHost}`)
+      await popupPage.$eval("#nav-allow", (n) => n.click())  // synthetic: ignored
+      await sleep(500)
+      if ((await swState()).siteLock.origins.includes(otherOrigin)) throw new Error("an untrusted click allowed the site")
+      await popupPage.bringToFront()
+      await popupPage.click("#nav-allow")
+      await testPage.bringToFront()
+      await waitFor(() => testPage.url() === `${otherUrl}?popup`)
+      if (!(await swState()).siteLock.origins.includes(otherOrigin)) throw new Error("site not allowed")
+      await waitFor(async () => !(await popupState()).navAsk)
+      if ((await callTool("/get_text", {})).status !== 200) throw new Error("still refused after Allow")
+      await backToFirstSite()
+      // A request the user already granted another way doesn't come back.
+      await refused("/navigate", { url: otherUrl }, otherHost)
+      await clickInPopup("#any-site")
+      await waitFor(async () => (await swState()).siteLock.any === true)
+      await clickInPopup("#any-site")
+      await waitFor(async () => (await swState()).siteLock.any === false)
+      if ((await swState()).navAsk !== null) throw new Error("the request came back after the any-site toggle")
     })
 
     let urlBeforeSwap

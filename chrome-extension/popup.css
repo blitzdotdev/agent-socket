@@ -93,6 +93,8 @@ body.stale > :not(header, #stale-card, footer, script) { display: none !importan
 .paused-banner { background: #15182b; border: 1px solid var(--paused); box-shadow: 0 0 0 2px rgba(140,156,255,.2); }
 .paused-banner .warn-title { color: var(--paused); font-size: 13px; }
 .paused-banner button { background: var(--paused); color: #000; }
+.paused-banner button.ghost { background: transparent; color: var(--fg); }
+#nav-url { overflow-wrap: anywhere; }
 
 #timer-text { font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
 #timer-card.soon { border-color: var(--err); }

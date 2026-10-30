@@ -14,7 +14,7 @@
 // extension is reloaded. So once the folder is updated, a new popup can be
 // talking to an old worker: it compares this number to tell, and asks for a
 // reload instead of drawing half a page from a reply it doesn't understand.
-export const SNAPSHOT_VERSION = 2
+export const SNAPSHOT_VERSION = 3
 
 // "popup": our pages only. "pill": the pill only. "either": both (the pill
 // acts on its own tab, the popup on the tab it names).
@@ -26,6 +26,8 @@ export const MESSAGE_SENDERS = {
   pill_state: "pill",
   set_timer: "popup",
   allow_origin: "either",
+  allow_nav: "either",
+  dismiss_nav: "either",
   remove_origin: "popup",
   set_any_origin: "popup",
   pill_link: "pill",

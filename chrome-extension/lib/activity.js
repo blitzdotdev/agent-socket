@@ -192,6 +192,8 @@ export const SESSION_EVENTS = {
   access_removed: () => "Site access turned off: session ended",
   origin_allowed: (e) => `Allowed ${e.site} for this session`,
   origin_removed: (e) => `Removed ${e.site} from the allowed sites`,
+  nav_allowed: (e) => `Allowed ${e.site} and opened the page the AI asked for`,
+  nav_dismissed: (e) => `Didn't allow ${e.site}`,
   any_origin: (e) => (e.on ? "Allowed other sites in this tab" : "Locked to the allowed sites"),
   timer_set: (e) => (e.minutes ? `Timer set: stops ${e.minutes} min from then` : "Timer removed"),
 }

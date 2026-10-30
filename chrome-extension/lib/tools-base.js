@@ -432,7 +432,7 @@ export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusa
     // ── 7. Navigate ─────────────────────────────────────────────────
     {
       path: "/navigate",
-      description: "Navigate the connected tab to an http(s) URL. If `wait_load` is true (default), waits for the `load` event before returning. Refuses sites the user hasn't allowed for this session (403 origin_not_allowed; see `allowed_origins` in /page_info). Also refuses local/private-network hosts (localhost, private/link-local/CGNAT IPs, single-label and .local/.lan/.internal names) by URL only — no DNS check; that part is a guardrail, not a sandbox.",
+      description: "Navigate the connected tab to an http(s) URL. If `wait_load` is true (default), waits for the `load` event before returning. Refuses sites the user hasn't allowed for this session (403 origin_not_allowed; see `allowed_origins` in /page_info); the user then sees a one-click Allow that opens the URL, so ask them to click it and check /page_info. Also refuses local/private-network hosts (localhost, private/link-local/CGNAT IPs, single-label and .local/.lan/.internal names) by URL only — no DNS check; that part is a guardrail, not a sandbox.",
       input_schema: {
         type: "object",
         required: ["url"],

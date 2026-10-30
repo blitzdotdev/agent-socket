@@ -93,6 +93,12 @@ code is `lib/activity.js`.
   exact origin for this session. Allow reacts only to real clicks
   (`isTrusted`), and the bar's only while the page isn't covering it
   (IntersectionObserver v2); otherwise it points to the toolbar icon.
+- **The AI asks to open another site.** A refused `/navigate` stays as a
+  request for 10 minutes: the bar says "AI wants to open mail.google.com ·
+  [Allow mail.google.com] [No] [Stop]" and the popup shows the page it asked
+  for. Allow adds that origin for this session and opens the page in the
+  tab; No drops the request. The refusal tells the AI about the button. The
+  same real-click rules apply.
 - **Tools follow the tab.** On an allowed site with another host than the
   loaded tools, the extension fetches that site's registry profile (plus a
   kept local profile) and swaps the session's tools with `updateTools()`, on
@@ -123,7 +129,7 @@ connection events (drops, close codes, resumes), kept in memory only.
 | `POST /click` | Click first element matching a selector. |
 | `POST /fill` | Fill an `<input>` / `<textarea>` / `contenteditable`. Dispatches input+change so React/Vue notice. |
 | `POST /wait_for` | Poll a selector until present (or absent), with timeout. |
-| `POST /navigate` | Navigate the connected tab to an http(s) URL; refuses sites outside the allowed set (403 `origin_not_allowed`) and local/private-network hosts. Waits for load by default. |
+| `POST /navigate` | Navigate the connected tab to an http(s) URL; refuses sites outside the allowed set (403 `origin_not_allowed`, and the user gets a one-click **Allow** that opens the page) and local/private-network hosts. Waits for load by default. |
 | `POST /scroll` | Scroll into view by selector, or to absolute/relative pixels. |
 | `POST /get_text` | `innerText` of selector (or body), truncated. |
 | `POST /get_html` | `outerHTML` of selector. |
@@ -199,7 +205,8 @@ badge + pill on the bound tab only,
 popup state, pill re-injection after reload, tab close and pill Stop ending
 the session, the session timer (pill + popup, Change, Remove, expiry ending
 the session; a hidden `test_session_ms` storage key sets a short deadline),
-the site lock (`/navigate` refused, a tab sent elsewhere by `/eval` pausing
+the site lock (`/navigate` refused, Allow on that request in the bar and the
+popup opening the page, No, a tab sent elsewhere by `/eval` pausing
 calls and the bar, Allow in the bar and the popup, removing a site, the
 any-site toggle) and the tool swap to a second site's registry profile on the
 same link (the page is also served as `e2e-other.test`), and connect being

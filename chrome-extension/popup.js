@@ -43,6 +43,12 @@ const pausedCard = $("#paused-card")
 const pausedTitle = $("#paused-title")
 const pausedBody = $("#paused-body")
 const allowBtn = $("#allow-btn")
+const navCard = $("#nav-card")
+const navTitle = $("#nav-title")
+const navUrl = $("#nav-url")
+const navBody = $("#nav-body")
+const navAllow = $("#nav-allow")
+const navNo = $("#nav-no")
 const timerCard = $("#timer-card")
 const timerText = $("#timer-text")
 const timerStop = $("#timer-stop")
@@ -294,6 +300,16 @@ openActivity.addEventListener("click", () => chrome.tabs.create({ url: chrome.ru
 function renderLimits(snap) {
   timerCard.hidden = sitesCard.hidden = !snap
   pausedCard.hidden = !snap?.paused
+  // The AI's refused /navigate, while the tab itself isn't paused.
+  const ask = !snap?.paused && snap?.navAsk
+  navCard.hidden = !ask
+  if (ask) {
+    navTitle.textContent = `The AI wants to open ${ask.host}`
+    navUrl.textContent = ask.url
+    navBody.textContent = `Allow adds ${ask.host} to this session's sites and opens this page in the tab.`
+    navAllow.textContent = `Allow ${ask.host}`
+    navAllow.dataset.origin = ask.origin
+  }
   if (!snap) { timerChoices.hidden = true; return }
   const left = timeLeft(snap.endsAt, Date.now())
   timerText.textContent = left == null ? "No auto-stop for this session" : `Auto-stop in ${clock(left)}`
@@ -356,6 +372,18 @@ allowBtn.addEventListener("click", async (e) => {
   setError("")
   const res = await send({ type: "allow_origin", origin: allowBtn.dataset.origin })
   if (!res?.ok) setError(res?.error ?? "could not allow the site")
+  await render()
+})
+
+navAllow.addEventListener("click", async (e) => {
+  if (!e.isTrusted) return
+  setError("")
+  const res = await send({ type: "allow_nav", origin: navAllow.dataset.origin })
+  if (!res?.ok) setError(res?.error ?? "could not allow the site")
+  await render()
+})
+navNo.addEventListener("click", async () => {
+  await send({ type: "dismiss_nav" })
   await render()
 })
 

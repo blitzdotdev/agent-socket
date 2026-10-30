@@ -8,7 +8,9 @@
 // The link is fetched from the background on the click and goes straight to
 // the clipboard; it never enters the page's DOM. When the tab is on a site the
 // user hasn't allowed, it says "AI paused: tab left github.com · [Allow
-// mail.google.com] [Stop]".
+// mail.google.com] [Stop]". When the AI's /navigate to another site was
+// refused, it says "AI wants to open mail.google.com · [Allow
+// mail.google.com] [No] [Stop]"; Allow allows the site and opens the page.
 
 ;(() => {
   if (globalThis.__asPill) return globalThis.__asPill.refresh()
@@ -36,12 +38,16 @@
     .pill.paused { border-color: #8c9cff; }
     .pill.paused .dot { background: #8c9cff; }
     button.allow { color: #16161a; background: #8c9cff; }
-  </style><div class="pill" role="status"><span class="dot"></span><span class="text">AI has access to this tab</span><span class="left" hidden></span><button type="button" class="copy" data-action="copy" hidden>Copy link</button><button type="button" class="allow" data-action="allow" hidden>Allow</button><button type="button" data-action="stop">Stop</button></div>`
+    .pill.asking { border-color: #8c9cff; }
+    .pill.asking .dot { background: #8c9cff; }
+    button.no { color: #f2f2f5; background: transparent; box-shadow: inset 0 0 0 1px #4a4a55; }
+  </style><div class="pill" role="status"><span class="dot"></span><span class="text">AI has access to this tab</span><span class="left" hidden></span><button type="button" class="copy" data-action="copy" hidden>Copy link</button><button type="button" class="allow" data-action="allow" hidden>Allow</button><button type="button" class="no" data-action="no" hidden>No</button><button type="button" data-action="stop">Stop</button></div>`
   const pill = root.querySelector(".pill")
   const text = root.querySelector(".text")
   const left = root.querySelector(".left")
   const copy = root.querySelector('[data-action="copy"]')
   const allow = root.querySelector('[data-action="allow"]')
+  const no = root.querySelector('[data-action="no"]')
   const stop = root.querySelector('[data-action="stop"]')
 
   // ── dragging ──
@@ -93,18 +99,23 @@
     try { s = await chrome.runtime.sendMessage({ type: "pill_state" }) } catch { return remove() }  // extension gone
     if (!s?.bound) return remove()
     const paused = !s.linkChanged && s.paused
+    const ask = !s.linkChanged && !paused && s.navAsk
     pill.classList.toggle("changed", !!s.linkChanged)
     pill.classList.toggle("paused", !!paused)
+    pill.classList.toggle("asking", !!ask)
     copy.hidden = !s.linkChanged
-    allow.hidden = !paused?.origin
-    if (paused?.origin) { allow.textContent = `Allow ${paused.host}`; allow.dataset.origin = paused.origin }
-    left.hidden = !s.left || !!s.linkChanged || !!paused
+    const want = paused?.origin ? { ...paused, kind: "origin" } : ask ? { ...ask, kind: "nav" } : null
+    allow.hidden = !want
+    no.hidden = !ask
+    if (want) { allow.textContent = `Allow ${want.host}`; allow.dataset.origin = want.origin; allow.dataset.kind = want.kind }
+    left.hidden = !s.left || !!s.linkChanged || !!paused || !!ask
     left.textContent = s.left ? `· ${s.left}` : ""
     left.classList.toggle("soon", !!s.soon)
     if (note && Date.now() < note.until) { text.textContent = note.text; return }
     note = null
     if (s.linkChanged) { text.textContent = "Link changed — paste the new link into your AI chat"; return }
     if (paused) { text.textContent = paused.from ? `AI paused: tab left ${paused.from}` : "AI paused: no site allowed"; return }
+    if (ask) { text.textContent = `AI wants to open ${ask.host}`; return }
     const state = s.status === "connected" ? "AI has access to this tab"
       : s.status === "connecting" ? "AI access: connecting…" : "AI access: reconnecting…"
     const tool = s.lastTool ? (s.lastTool.length > 24 ? `${s.lastTool.slice(0, 23)}…` : s.lastTool) : "action"
@@ -123,13 +134,21 @@
       return void refresh()
     }
     allow.disabled = true
+    const nav = allow.dataset.kind === "nav"
     try {
-      const r = await chrome.runtime.sendMessage({ type: "allow_origin", origin: allow.dataset.origin }).catch(() => null)
-      if (r?.ok) note = { text: "Allowed for this session", until: Date.now() + 3000 }
+      const r = await chrome.runtime.sendMessage({ type: nav ? "allow_nav" : "allow_origin", origin: allow.dataset.origin }).catch(() => null)
+      if (r?.ok) note = { text: nav ? "Allowed: opening it" : "Allowed for this session", until: Date.now() + 3000 }
     } finally {
       allow.disabled = false
       void refresh()
     }
+  })
+
+  no.addEventListener("click", async (e) => {
+    if (!e.isTrusted) return
+    no.disabled = true
+    try { await chrome.runtime.sendMessage({ type: "dismiss_nav" }).catch(() => null) }
+    finally { no.disabled = false; void refresh() }
   })
 
   // navigator.clipboard needs a secure context. On http:// pages fall back to

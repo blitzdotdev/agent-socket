@@ -53,6 +53,7 @@ function newTabSession(tabId) {
     endsAt: null,          // when the session auto-stops (ms epoch), or null: no limit
     allowedOrigins: [],    // origins tool calls may act on
     anyOrigin: false,      // the user let the AI use any site in this tab
+    navAsk: null,          // { url, origin, host, at }: the last /navigate refused by the site lock
     connecting: null,      // in-flight connect, so double clicks don't open two sessions
     sessionIds: [],        // relay session ids this tab has had (a changed link adds one), for its activity
     held: null,            // saved session the relay is holding while we wait to resume it
@@ -189,11 +190,27 @@ function pausedResponse(ts, url) {
     + ` bring the tab back to ${p.from ?? "an allowed site"}.`, p.host)
 }
 
+// A refused /navigate becomes a request the user can grant in one click: the
+// bar and the popup show "Allow <host>", which allows the site and opens the
+// page (allow_nav below).
+const NAV_ASK_MS = 10 * 60_000
 const navRefusal = (ts) => (url) => {
   if (originAllowed(url, lock(ts))) return null
-  const host = hostOf(url)
-  return notAllowed(ts, `Navigation to ${host} refused: the user hasn't allowed it for this session (allowed: ${ts.allowedOrigins.map(originLabel).join(", ") || "none"}). `
-    + `Ask the user to allow it: they can open it in this tab and click "Allow ${host}" in the Agent Socket extension, or turn on "Let the AI use other sites in this tab".`, host)
+  const origin = originOf(url)
+  const host = origin ? originLabel(origin) : hostOf(url)
+  const allowed = `Navigation to ${host} refused: the user hasn't allowed it for this session (allowed: ${ts.allowedOrigins.map(originLabel).join(", ") || "none"}). `
+  if (!origin) return notAllowed(ts, allowed + `Ask the user to turn on "Let the AI use other sites in this tab" in the Agent Socket extension.`, host)
+  ts.navAsk = { url, origin, host, at: Date.now() }
+  void saveSession(ts)
+  return notAllowed(ts, allowed + `The user now sees "Allow ${host}" in the Agent Socket bar on the page and in the extension popup; `
+    + `one click allows the site and opens ${url} in this tab. Ask them to click it, then call /page_info to see the page. `
+    + `They can also turn on "Let the AI use other sites in this tab".`, host)
+}
+// The request to show, if it still stands.
+function navAskOf(ts) {
+  const a = ts?.navAsk
+  if (!a || Date.now() - a.at > NAV_ASK_MS || originAllowed(a.url, lock(ts))) return null
+  return { url: a.url, origin: a.origin, host: a.host }
 }
 
 // Injection target for a tool call, pinned to the document whose origin was
@@ -565,13 +582,13 @@ chrome.permissions.onRemoved.addListener(() => {
 // down), a saved session is kept and retried with backoff, here and on every
 // later worker start, until the relay answers: it then resumes, or refuses
 // and a new link is made.
-// `as_session:<tabId>` → { tabId, base, registryBase, sessionId, secret, url, token, registry, linkChanged, endsAt, allowedOrigins, anyOrigin, toolsHost }
+// `as_session:<tabId>` → { tabId, base, registryBase, sessionId, secret, url, token, registry, linkChanged, endsAt, allowedOrigins, anyOrigin, navAsk, toolsHost }
 const SAVED_PREFIX = "as_session:"
 const savedKey = (tabId) => `${SAVED_PREFIX}${tabId}`
 
 async function saveSession(ts) {
   if (!live(ts)) return
-  const limits = { endsAt: ts.endsAt, allowedOrigins: ts.allowedOrigins, anyOrigin: ts.anyOrigin, toolsHost: ts.toolsHost }
+  const limits = { endsAt: ts.endsAt, allowedOrigins: ts.allowedOrigins, anyOrigin: ts.anyOrigin, navAsk: ts.navAsk, toolsHost: ts.toolsHost }
   if (!ts.session) {
     // Still waiting to resume: keep the saved session, with the user's latest
     // timer and sites, and whether they have copied a changed link since.
@@ -629,6 +646,7 @@ async function restoreSession(saved) {
   ts.sessionIds = saved.sessionIds ?? [saved.sessionId]
   ts.allowedOrigins = saved.allowedOrigins ?? [originOf(tab.url)].filter(Boolean)
   ts.anyOrigin = !!saved.anyOrigin
+  ts.navAsk = saved.navAsk ?? null
   ts.toolsHost = saved.toolsHost ?? null
   // While it resumes, its link (and any unacknowledged change) stays on show:
   // the relay is holding it.
@@ -948,6 +966,7 @@ async function snapshot(tabId) {
     endsAt: ts?.endsAt ?? null,
     siteLock: ts ? { origins: ts.allowedOrigins, any: ts.anyOrigin } : null,
     paused: tab ? pauseInfo(ts, tab.url) : null,
+    navAsk: navAskOf(ts),
     others,
     max: MAX_SESSIONS,
     // This tab's connection events (and the worker's own).
@@ -1006,6 +1025,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           bound: !!ts, status: ts?.status.status, lastToolCallAt: ts?.toolCallAt ?? null, lastTool: ts?.toolName ?? null, linkChanged: !!ts?.linkChanged,
           left: left == null ? null : shortLeft(left), soon: left != null && left < 60_000,
           paused: ts ? pauseInfo(ts, sender.tab.url) : null,
+          navAsk: navAskOf(ts),
         })
       } else if (msg?.type === "set_timer") {
         // A new length from now (popup Change), or 0: no limit (Remove timer).
@@ -1025,10 +1045,32 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const origin = originOf(tab?.url)
         if (!origin || origin !== msg.origin) throw new Error("the tab is no longer on that site")
         if (!ts.allowedOrigins.includes(origin)) ts.allowedOrigins = [...ts.allowedOrigins, origin]
+        if (ts.navAsk?.origin === origin) ts.navAsk = null
         logEvent("origin_allowed", { host: originLabel(origin), tab: ts.tabId })
         void logSession(ts, "origin_allowed", { site: originLabel(origin) })
         await saveSession(ts)
         scheduleToolSwap(ts, 0)
+        sendResponse({ ok: true })
+      } else if (msg?.type === "allow_nav") {
+        // "Allow <host>" on the AI's refused /navigate: allows that site and
+        // opens the page it asked for. `origin` must be the one the button showed.
+        const ts = await sessionFor(msg, sender, { pill: true })
+        const ask = navAskOf(ts)
+        if (!ask || ask.origin !== msg.origin) throw new Error("that request is no longer open")
+        ts.navAsk = null
+        if (!ts.allowedOrigins.includes(ask.origin)) ts.allowedOrigins = [...ts.allowedOrigins, ask.origin]
+        logEvent("origin_allowed", { host: ask.host, tab: ts.tabId })
+        void logSession(ts, "nav_allowed", { site: ask.host })
+        await saveSession(ts)
+        await chrome.tabs.update(ts.tabId, { url: ask.url })
+        scheduleToolSwap(ts, 0)
+        sendResponse({ ok: true })
+      } else if (msg?.type === "dismiss_nav") {
+        const ts = await sessionFor(msg, sender, { pill: true })
+        const ask = navAskOf(ts)
+        ts.navAsk = null
+        if (ask) void logSession(ts, "nav_dismissed", { site: ask.host })
+        await saveSession(ts)
         sendResponse({ ok: true })
       } else if (msg?.type === "remove_origin") {
         const ts = await sessionFor(msg, sender)
@@ -1039,6 +1081,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       } else if (msg?.type === "set_any_origin") {
         const ts = await sessionFor(msg, sender)
         ts.anyOrigin = msg.any === true
+        if (ts.anyOrigin) ts.navAsk = null
         logEvent("any_origin", { on: ts.anyOrigin, tab: ts.tabId })
         void logSession(ts, "any_origin", { on: ts.anyOrigin })
         await saveSession(ts)
