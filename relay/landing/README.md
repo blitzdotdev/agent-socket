@@ -10,7 +10,7 @@ live demo). Commit the built files; the relay serves them as static assets.
 | `page.html` | The page, with `<!--…-->` slots the build fills. |
 | `figures/hero.mjs` | Fig 1, the switchboard: geometry built with the anatomy kit, plus the paths and lid frames its live script needs. |
 | `figures/hero.live.js` | Fig 1's behaviour (the tour, beads, plugs, lid) and `window.heroFigure`, which the demo drives. |
-| `figures/how.mjs`, `figures/popup.mjs` | Fig 2 (one call across three lanes) and Fig 3 (the extension popup). |
+| `figures/how.mjs`, `figures/popup.mjs`, `figures/shell.mjs` | Fig 2 (one call across three lanes), Fig 3 (the extension popup) and Fig 4 (the shell in a terminal). |
 | `demo-app.mjs` | The app behind "Try it on this page", the strip under Fig 1: its notes and tools. The same file runs in Node for `capture.mjs`. |
 | `demo.js` | The demo's buttons and call log. |
 | `capture.mjs` | Records `transcript.json` ("A real session") against the live relay. Run it again after changing the demo app. |

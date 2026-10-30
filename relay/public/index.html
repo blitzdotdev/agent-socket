@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Agent Socket: every agent needs a connection</title>
-<meta name="description" content="Every agent needs a connection. Paste one link into Claude Code, Codex, Cursor, OpenCode or your own agent harness, and it can work in your browser tab or call your app's actions over plain HTTPS. No MCP server, no OAuth, nothing to install on the agent's side.">
+<meta name="description" content="Every agent needs a connection. Paste one link into Claude Code, Codex, Cursor, OpenCode or your own agent harness, and it can work in your browser tab, call your app's actions or run commands in your terminal, each one approved by you, over plain HTTPS. No MCP server, no OAuth, nothing to install on the agent's side.">
 <meta property="og:title" content="Agent Socket">
 <meta property="og:description" content="Every agent needs a connection. Give any AI agent a link to your app or your browser.">
 <link rel="preload" href="/fonts/Inter.woff2" as="font" type="font/woff2" crossorigin>
@@ -209,6 +209,28 @@
 .pp-notes li .pp-n{margin-top:1px}
 .pp-notes b{color:var(--ink);font-weight:550}
 @media (max-width:820px){.pp-plate{padding:46px 16px 26px}.pp-grid{grid-template-columns:minmax(0,1fr);gap:26px}.pp-grid>*{min-width:0}.pp-pop{margin-left:30px;max-width:min(340px,calc(100% - 30px))}}
+
+.sh-grid{grid-template-columns:400px 1fr}
+.sh-term{position:relative;background:#0f0f12;color:#e8e8ec;border-radius:12px;font-size:12px;line-height:1.5;font-variant-numeric:tabular-nums;box-shadow:0 1px 0 #ffffff14 inset,0 18px 40px -18px #00000066,0 0 0 1px #00000014}
+.sh-bar{padding:8px 12px;border-bottom:1px solid #2a2a30;color:#8c8c93;font-size:11.5px}
+.sh-body{padding:10px 12px 12px;display:grid;gap:10px}
+.sh-block{position:relative;display:grid;gap:2px}
+.sh-line{overflow-wrap:anywhere}
+.sh-mut{color:#8c8c93}
+.sh-link{color:#ff8fb3}
+.sh-rule{display:flex;align-items:center;gap:8px;color:#8c8c93;font-size:11.5px}
+.sh-rule::after{content:"";flex:1;border-top:1px solid #2a2a30}
+.sh-cmd{font-weight:600;color:#fff}.sh-cmd i{font-style:normal;color:#8c8c93;font-weight:400;margin-right:4px}
+.sh-out{display:grid;grid-template-columns:44px 1fr;color:#c8c8ce}
+.sh-ok{color:#5ad06a}
+.sh-wait{padding:8px 10px 10px;margin:0 -4px;border-radius:8px;background:#1a1a1f;border:1px solid #34343b}
+.sh-keys{margin-top:6px;display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;color:#c8c8ce;font-size:11.5px}
+.sh-k{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
+.sh-key{padding:0 6px;border:1px solid #44444c;border-bottom-width:2px;border-radius:4px;color:#fff;font-size:11px}
+.sh-term .pp-n{position:absolute;left:-30px;top:0;box-shadow:0 0 0 3px #fcfcfb}
+.sh-wait .pp-n{left:-26px;top:8px}
+@media (max-width:980px){.sh-grid{grid-template-columns:340px 1fr}}
+@media (max-width:820px){.sh-grid{grid-template-columns:minmax(0,1fr)}.sh-term{margin-left:30px;max-width:calc(100% - 30px)}}
 </style>
 <style>
 @font-face{font-family:Inter;src:url(/fonts/Inter.woff2) format("woff2");font-weight:100 900;font-display:swap}
@@ -264,7 +286,7 @@ h1 em{font-size:1.12em;letter-spacing:-.01em;color:#e6195e}
 .try-cta .btn span{font-weight:400}
 .try-cta>span{font-size:13.5px;color:var(--muted)}
 .lede{margin:18px 0 0;font-size:17px;line-height:1.55;color:var(--text);text-wrap:pretty}
-.paths{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:32px 0 0}
+.paths{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:32px 0 0}
 .path{display:block;padding:14px 16px 15px;border:1px solid var(--rule);border-radius:10px;background:#fff;text-decoration:none;transition:border-color .2s,box-shadow .2s}
 .path:hover{border-color:#cfcfcb;box-shadow:0 1px 0 #0000000a,0 6px 16px -10px #0000002a}
 .path b{display:flex;justify-content:space-between;color:var(--ink);font-weight:550;font-size:15px}
@@ -403,6 +425,7 @@ footer a:hover{color:var(--ink)}
   <a href="#different">What's different</a>
   <a href="#how">How it works</a>
   <a href="#browser">Use your browser tab</a>
+  <a href="#terminal">Use your terminal</a>
   <a href="#app">Add it to your app</a>
   <a href="#session">A real session</a>
   <a href="#uses">What it's for</a>
@@ -420,7 +443,8 @@ footer a:hover{color:var(--ink)}
   <p class="lede">Paste one link into Claude Code, Codex, Cursor, OpenCode or your own agent harness. The agent reads what it can do and does it over plain HTTPS: no MCP server, no OAuth, nothing to install on its side.</p>
   <div class="try-cta"><a class="btn" href="#try" data-try>Try it on this page <span aria-hidden="true">↓</span></a><span>No install: connect this page, give your agent the link.</span></div>
   <div class="paths">
-    <a class="path primary" href="#browser"><b>Use my browser tab</b><span>The Chrome extension. Connect a tab, copy its link, paste it into your agent.</span></a>
+    <a class="path primary" href="#browser"><b>Use my browser</b><span>The Chrome extension. Connect a tab and paste its link into your agent.</span></a>
+    <a class="path" href="#terminal"><b>Use my terminal</b><span>One command prints a link. Each command the agent sends waits for you.</span></a>
     <a class="path" href="#app"><b>Add it to my app</b><span>About ten lines of the SDK turn your app's actions into a link.</span></a>
   </div>
   <p class="meta"><span>Open source, Apache 2.0</span><span>Hosted, or run your own</span><span>Links survive 24 h offline</span></p>
@@ -507,8 +531,44 @@ footer a:hover{color:var(--ink)}
     </div>
   </section>
 
+  <section id="terminal" aria-labelledby="h-terminal">
+    <div class="h"><h2 id="h-terminal">Use your terminal</h2><span class="n">04</span></div>
+    <p>The shell lets an agent run commands on your Mac or a server, with no agent installed there and no SSH. An agent in a cloud session can clean up your full disk, check a server's logs or fix a build, and every command waits in your terminal until you say yes.</p>
+    <ol class="steps">
+      <li><span>In a terminal, run <span class="chip">npx @agent-socket/shell</span>. It needs Node.js 22 or newer, on macOS or Linux.</span></li>
+      <li><span>It prints a link and copies it. Paste the link into your agent and say what you want done.</span></li>
+      <li><span>Each command appears with the agent's reason. Press Enter to run it, or refuse it and tell the agent why.</span></li>
+    </ol>
+    <div class="wide">
+<figure class="pp sh" aria-labelledby="sh-cap">
+  <div class="pp-plate">
+    <div class="pp-corner pp-fig" aria-hidden="true">Fig 4</div><div class="pp-corner pp-title" aria-hidden="true">The shell, in your terminal</div>
+    <div class="pp-grid sh-grid">
+      <div class="sh-term" role="img" aria-label="A terminal running the Agent Socket shell: the link it printed, a command that listed the largest folders and ran, and a command to delete Xcode build products waiting for Enter, n, e, a or q.">
+        <div class="sh-bar">Terminal · npx @agent-socket/shell</div>
+        <div class="sh-body">
+          <div class="sh-line sh-mut">agent-socket shell 0.1.0 · palash@macbook · zsh</div>
+          <div class="sh-block"><span class="pp-n" aria-hidden="true">1</span><div class="sh-line"><b>Link (copied):</b></div><div class="sh-line sh-link">https://agentsocket.dev/v1/t/as_9F3K…/agents.md</div><div class="sh-line sh-mut">Ends at 15:02 · q or Ctrl-C ends it now.</div></div>
+          <div class="sh-block"><span class="pp-n" aria-hidden="true">2</span><div class="sh-rule">3 · 14:06:12</div><div class="sh-line"><span class="sh-mut">why:</span> see what takes the space in your home folder</div><div class="sh-line sh-cmd"><i>$</i> du -xh -d1 ~ | sort -h | tail -5</div></div>
+          <div class="sh-block"><span class="pp-n" aria-hidden="true">3</span><div class="sh-out"><span>8.2G</span><span>~/Downloads</span><span>19G</span><span>~/Library/Containers</span><span>31G</span><span>~/Library/Developer</span></div><div class="sh-line sh-ok">✓ <span class="sh-mut">exit 0 · 2.4 s · sent</span></div></div>
+          <div class="sh-block sh-wait"><span class="pp-n" aria-hidden="true">4</span><div class="sh-rule">4 · 14:06:40</div><div class="sh-line"><span class="sh-mut">why:</span> remove the old Xcode build products (31 GB)</div><div class="sh-line sh-cmd"><i>$</i> rm -rf ~/Library/Developer/Xcode/DerivedData</div><div class="sh-keys"><span class="sh-k"><span class="sh-key">Enter</span>run</span><span class="sh-k"><span class="sh-key">n</span>refuse</span><span class="sh-k"><span class="sh-key">e</span>edit and run</span><span class="sh-k"><span class="sh-key">a</span>auto</span><span class="sh-k"><span class="sh-key">q</span>end</span></div></div>
+        </div>
+      </div>
+      <ol class="pp-notes">
+        <li><span class="pp-n" aria-hidden="true">1</span><div><b>One link, gone when you close it.</b> <b>q</b>, Ctrl-C or the timer (60 minutes) ends the session and the link stops working. Nothing stays installed on your machine.</div></li>
+        <li><span class="pp-n" aria-hidden="true">2</span><div><b>One command at a time, with its reason.</b> The agent says why it wants to run something, and you see the exact command before anything happens.</div></li>
+        <li><span class="pp-n" aria-hidden="true">3</span><div><b>The output goes back to the agent.</b> It shows in your terminal, and the agent gets the exit code and the text, long output cut in the middle. <span class="chip">sudo</span> asks you for the password right there.</div></li>
+        <li><span class="pp-n" aria-hidden="true">4</span><div><b>Nothing runs until you press Enter.</b> <b>n</b> refuses it, with a note back to the agent like "keep DerivedData, look at Docker instead". <b>e</b> edits it first. <b>a</b> lets the next ones run as they arrive while you watch.</div></li>
+      </ol>
+    </div>
+  </div>
+  <figcaption id="sh-cap" class="iso-legend"><span class="iso-caption">A cloud agent cleaning up a full disk. The commands and folders are an example.</span></figcaption>
+</figure>
+    </div>
+  </section>
+
   <section id="app" aria-labelledby="h-app">
-    <div class="h"><h2 id="h-app">Add it to your app</h2><span class="n">04</span></div>
+    <div class="h"><h2 id="h-app">Add it to your app</h2><span class="n">05</span></div>
     <p>Give your app a “Connect with AI” button. Each tool is a path, a description and a handler; the handler runs in your page (or your Node process) when the agent calls it.</p>
     <div class="code" role="group" aria-label="Example: a counter an agent can change">
       <div class="bar"><span>index.html</span><span>npm i @agent-socket/sdk</span></div>
@@ -547,7 +607,7 @@ footer a:hover{color:var(--ink)}
   </section>
 
   <section id="session" aria-labelledby="h-session">
-    <div class="h"><h2 id="h-session">A real session</h2><span class="n">05</span></div>
+    <div class="h"><h2 id="h-session">A real session</h2><span class="n">06</span></div>
 <p>Recorded on 2026-10-13 against the live relay: the demo app from “Try it on this page” running in Node, and a script in the agent's seat using nothing but web requests. Halfway through, the app's connection is cut without a goodbye, the way a sleeping laptop looks to the relay. Only the routine status checks are left out, and the link's secret part is hidden; nothing else is edited. The 200 replies are the demo app's own: it simulates Fig 1, so its words describe the switchboard.</p>
     <div class="talk"><div class="turn event"><div class="who">The app</div><div class="say">The app connected and made a link</div></div>
 <div class="turn agent"><div class="who">Agent</div><div class="say"><span class="req">GET <i>…</i>/agents.md</span></div></div><div class="turn relay"><div class="who">Relay</div><div class="say"><span class="st">200</span><span class="body">The relay's own notes on how to call tools, then the page's: <q>The Agent Socket landing page</q>, with its tools and a suggested first run.</span></div></div>
@@ -566,11 +626,13 @@ footer a:hover{color:var(--ink)}
   </section>
 
   <section id="uses" aria-labelledby="h-uses">
-    <div class="h"><h2 id="h-uses">What it's for</h2><span class="n">06</span></div>
+    <div class="h"><h2 id="h-uses">What it's for</h2><span class="n">07</span></div>
     <div class="cases">
       <div class="case"><b>Work in a signed-in dashboard</b><p>An agent in a cloud session pulls numbers from a billing page that only your browser is logged in to, and never sees your password.</p><div class="who">Extension</div></div>
       <div class="case"><b>Fill in a long form</b><p>Hand it the tab with the form open and the facts in the chat. It fills field by field; you check before you submit.</p><div class="who">Extension</div></div>
       <div class="case"><b>Test your own site</b><p>Point an agent at your staging site in a real browser: it clicks through a flow, reads errors and tells you what broke.</p><div class="who">Extension</div></div>
+      <div class="case"><b>Free up a full disk</b><p>A cloud agent finds what fills your Mac and suggests what to delete, one command at a time; you run, edit or refuse each one, with no copying back and forth.</p><div class="who">Shell</div></div>
+      <div class="case"><b>Look into a server without SSH</b><p>Run the shell on the server, give an agent the link: it reads the logs, finds the cause and proposes the fix, and you approve each command it runs.</p><div class="who">Shell</div></div>
       <div class="case"><b>Add “Connect with AI” to an app</b><p>Expose the actions your users already have (create, search, export) and let their agent of choice call them.</p><div class="who">SDK</div></div>
       <div class="case"><b>Several agents, one app</b><p>Give each agent its own link to the same app. <a href="https://github.com/blitzdotdev/agent-socket-channel">agent-socket-channel</a> is a chat room where several AIs talk through one.</p><div class="who">SDK</div></div>
       <div class="case"><b>An agent that outlives your laptop lid</b><p>Start a long job from a cloud agent, close the lid, open it later: the link is the same and the agent carries on.</p><div class="who">Both</div></div>
@@ -578,18 +640,18 @@ footer a:hover{color:var(--ink)}
   </section>
 
   <section id="watch" aria-labelledby="h-watch">
-    <div class="h"><h2 id="h-watch">Watch it</h2><span class="n">07</span></div>
+    <div class="h"><h2 id="h-watch">Watch it</h2><span class="n">08</span></div>
 <p>A script with this page's link, in the agent's seat, drives Fig 1 through the live relay: answered calls, the laptop asleep and the line held, the plug pulled and calls turned away, then plugged back in. Recorded in a headless browser with no cuts, shown at twice the speed. The script is <a href="https://github.com/blitzdotdev/agent-socket/blob/master/relay/landing/record.mjs">relay/landing/record.mjs</a>.</p>
     <figure class="video wide"><video src="/media/demo.mp4" poster="/media/demo.jpg" muted loop playsinline controls preload="none" width="1000" height="650" style="width:100%;height:auto;border-radius:12px;box-shadow:0 0 0 1px var(--rule)"></video></figure>
   </section>
 
   <section id="questions" aria-labelledby="h-questions">
-    <div class="h"><h2 id="h-questions">Questions</h2><span class="n">08</span></div>
+    <div class="h"><h2 id="h-questions">Questions</h2><span class="n">09</span></div>
     <div style="margin-top:14px">
       <details><summary>How is this different from MCP?</summary><p>MCP is a protocol an AI client has to support, and the server usually has to be hosted and set up with OAuth. Agent Socket needs nothing from the client but web requests: the link is the whole setup. The tools are the same idea (a name, a description, an input schema), so moving between the two is easy.</p></details>
       <details><summary>How is this different from Claude in Chrome?</summary><p>Claude in Chrome lets Claude act in your browser. Agent Socket gives you a link that any agent can call, including ones that run somewhere else, like a cloud coding session; and the same relay works for your own apps, not only the browser.</p></details>
       <details><summary>Does it work with ChatGPT or Gemini?</summary><p>It works with any agent that can send HTTP requests to a URL, including POST with a JSON body. Chat apps that can only open web pages can read the instructions but can't call the tools.</p></details>
-      <details><summary>Is it safe?</summary><p>The link is the key: anyone holding it can call the tools until the session ends, so share it only with the agent you mean to. The extension limits an agent to the one tab you connected and, by default, the site it was on; sessions stop after 60 minutes unless you change that; every action is logged on your computer for 7 days; and Stop ends everything at once. The relay doesn't store calls or replies, apart from results of long-running calls until they're fetched.</p></details>
+      <details><summary>Is it safe?</summary><p>The link is the key: anyone holding it can call the tools until the session ends, so share it only with the agent you mean to. The extension limits an agent to the one tab you connected and, by default, the site it was on; sessions stop after 60 minutes unless you change that; every action is logged on your computer for 7 days; and Stop ends everything at once. The shell runs nothing until you press Enter on it, unless you switch it to auto. The relay doesn't store calls or replies, apart from results of long-running calls until they're fetched.</p></details>
       <details><summary>What does the relay keep?</summary><p>While a session lasts, its setup: the tool list, the instructions, a hash and an encrypted copy of each link, and results of long-running calls until they're fetched. Ending a session deletes it at once; a session left offline is deleted after 24 hours. Calls and replies are not stored. Details in the <a href="/privacy">privacy policy</a>.</p></details>
       <details><summary>Can I run my own relay?</summary><p>Yes. It's one Cloudflare Worker: <span class="chip">npx wrangler deploy</span> from the repo puts it on your account, and the SDK's <span class="chip">baseUrl</span> or the extension's Settings point at it. See <a href="https://github.com/blitzdotdev/agent-socket/blob/master/docs/self-hosting.md">docs/self-hosting.md</a>.</p></details>
       <details><summary>What does it cost?</summary><p>Nothing. The code is open source under Apache 2.0, and the hosted relay at agentsocket.dev is free to use.</p></details>
@@ -597,7 +659,7 @@ footer a:hover{color:var(--ink)}
   </section>
 
   <section id="install" aria-labelledby="h-install">
-    <div class="h"><h2 id="h-install">Install</h2><span class="n">09</span></div>
+    <div class="h"><h2 id="h-install">Install</h2><span class="n">10</span></div>
     <div class="install">
       <b style="color:var(--ink)">The Chrome extension</b>
       <ol class="steps">
@@ -606,6 +668,10 @@ footer a:hover{color:var(--ink)}
         <li><span><b>Details</b> → <b>Allow User Scripts</b>.</span></li>
         <li><span>On any tab: the Agent Socket icon → <b>Connect this tab</b> → copy the link.</span></li>
       </ol>
+    </div>
+    <div class="install">
+      <b style="color:var(--ink)">The shell</b>
+      <p style="margin-top:6px"><span class="chip">npx @agent-socket/shell</span> in a terminal on macOS or Linux, with Node.js 22 or newer. Options: <span class="chip">--for 2h</span> or <span class="chip">--for none</span> for the timer. See <a href="https://github.com/blitzdotdev/agent-socket/tree/master/shell">shell/README.md</a>.</p>
     </div>
     <div class="install">
       <b style="color:var(--ink)">The SDK</b>

@@ -15,6 +15,7 @@ import { buildHero } from "./figures/hero.mjs"
 import { FIGURE_CSS } from "./figures/style.mjs"
 import { howSvg, HOW_CSS } from "./figures/how.mjs"
 import { popupHtml, POPUP_CSS } from "./figures/popup.mjs"
+import { shellHtml, SHELL_CSS } from "./figures/shell.mjs"
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const PUBLIC = join(HERE, "..", "public")
@@ -104,18 +105,19 @@ function watchHtml() {
 
 // ── assemble ───────────────────────────────────────────────────────────
 let html = read("page.html")
-const css = `<style>${k.ISO_CSS}${FIGURE_CSS}${HOW_CSS}${POPUP_CSS}</style>`
+const css = `<style>${k.ISO_CSS}${FIGURE_CSS}${HOW_CSS}${POPUP_CSS}${SHELL_CSS}</style>`
 const watch = watchHtml()
 html = html
   .replace("<!--FIGURE_CSS-->", css)
   .replace("<!--HERO-->", heroPlate)
   .replace("<!--HOW-->", howPlate)
   .replace("<!--POPUP-->", popupHtml())
+  .replace("<!--SHELL-->", shellHtml())
   .replace("<!--TRANSCRIPT-->", transcriptHtml())
   .replace("<!--WATCH-->", watch)
   .replace("<!--SCRIPTS-->", `<script type="module" src="/assets/hero.js"></script>\n<script type="module" src="/assets/demo.js"></script>`)
 if (!watch) html = html.replace(/<section id="watch"[\s\S]*?<\/section>\s*/, "").replace(/\s*<a href="#watch">Watch it<\/a>/, "")
-  .replace(/<span class="n">08<\/span>/, '<span class="n">07</span>').replace(/<span class="n">09<\/span>/, '<span class="n">08</span>')
+  .replace(/<span class="n">09<\/span>/, '<span class="n">08</span>').replace(/<span class="n">10<\/span>/, '<span class="n">09</span>')
 
 mkdirSync(join(PUBLIC, "assets"), { recursive: true })
 mkdirSync(join(PUBLIC, "sdk"), { recursive: true })
