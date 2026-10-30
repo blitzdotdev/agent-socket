@@ -1,0 +1,40 @@
+# Publishes @agent-socket/sdk and @agent-socket/shell through
+# repalash/release-tools: on a push to master, a package whose version isn't
+# on npm yet is built, packed and checked, then waits for approval on the
+# npm-publish environment (Discord notice with the link), and is published
+# with provenance through npm trusted publishing. No npm token is stored.
+# Any other push stops after the version check. Tags: <name>-<version>.
+# To release: bump `version` in sdk/package.json or shell/package.json, push.
+name: Publish to npm
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Runs queue: a newer push waits; a running publish is never cancelled.
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  release:
+    permissions:
+      contents: write # tags
+      id-token: write # npm trusted publishing
+    uses: repalash/release-tools/.github/workflows/npm-release.yml@v1
+    with:
+      packages: sdk shell
+      # Builds the SDK and copies it into shell/lib/sdk and
+      # chrome-extension/lib/sdk; a copy that differs from the committed one
+      # fails the run, so the shell never ships a stale SDK.
+      build: npm ci && npm run build && git diff --exit-code -- shell/lib/sdk chrome-extension/lib/sdk && npm test -w sdk
+      tag-format: '{name}-{version}'
+    # release-tools is another account's repository, so the secrets go by name.
+    secrets:
+      DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+      CLAUDE_REVIEW_FIRE_URL: ${{ secrets.CLAUDE_REVIEW_FIRE_URL }}
+      CLAUDE_REVIEW_TOKEN: ${{ secrets.CLAUDE_REVIEW_TOKEN }}
