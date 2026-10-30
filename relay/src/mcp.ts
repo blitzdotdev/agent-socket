@@ -1,0 +1,236 @@
+// MCP endpoint: the same agent surface as /v1/t/<token>/…, for harnesses that
+// block web requests but let an agent use MCP tools (e.g. a claude.ai custom
+// connector in a cloud session). It is not an MCP server per app: four
+// generic tools take the link the user gave the agent, and each call is
+// forwarded to that link's session exactly as the HTTP request would be.
+//
+//   POST /mcp   JSON-RPC 2.0 (MCP Streamable HTTP, stateless, JSON replies)
+//
+// Tools: agents_md {link}, tools_json {link}, call {link, path, …},
+// task_result {link, task_id}. The link is the key, as over HTTP; there is
+// no other auth.
+
+import { errorResponse } from "./errors"
+
+/** Sends a request through the Worker's normal routing (worker.ts). */
+export type Forward = (req: Request) => Promise<Response>
+
+const PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"]
+// Hosts whose links this relay serves, besides the one the request came to.
+const RELAY_HOSTS = new Set(["agentsocket.dev", "www.agentsocket.dev", "aisocket.dev", "www.aisocket.dev"])
+const TOKEN_RE = /^as_[0-9A-HJKMNP-TV-Z]{8}_[A-Za-z0-9_-]{22}$/
+const MAX_MESSAGES = 20
+
+const INSTRUCTIONS = `Agent Socket: the user gives you a link like https://agentsocket.dev/v1/t/as_…/agents.md to a browser tab, an app or a terminal. Call agents_md with the link first and follow it, then tools_json to see the tools, then call for each action. Where agents.md says "<method> $BASE<path>", use call with that path. A 202 reply means the call is still running: poll task_result with its task id. The link is a secret: don't put it in files, settings or commits.`
+
+const linkProp = { type: "string", description: "The Agent Socket link the user gave you (https://…/v1/t/as_…/agents.md), or just its as_… token." }
+const TOOLS = [
+  {
+    name: "agents_md",
+    title: "Read an Agent Socket link's instructions",
+    description: "Read agents.md for an Agent Socket link: what the app behind it is, how to use its tools, and its notes. Call this first.",
+    inputSchema: { type: "object", properties: { link: linkProp }, required: ["link"], additionalProperties: false },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  },
+  {
+    name: "tools_json",
+    title: "List an Agent Socket link's tools",
+    description: "List the tools behind an Agent Socket link: each tool's method, path, description and input schema.",
+    inputSchema: { type: "object", properties: { link: linkProp }, required: ["link"], additionalProperties: false },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  },
+  {
+    name: "call",
+    title: "Call a tool behind an Agent Socket link",
+    description: "Call one tool behind an Agent Socket link, the same as `<method> $BASE<path>` over HTTP. The reply is the tool's HTTP status and body; a 202 means it is still running (poll task_result). Screenshots in a reply come back as images.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        link: linkProp,
+        path: { type: "string", description: "The tool's path from tools_json, e.g. /page_info." },
+        method: { type: "string", enum: ["GET", "POST", "PUT", "PATCH", "DELETE"], description: "Defaults to the method tools_json lists for this path, else POST." },
+        body: { description: "The request body: an object or array is sent as JSON; a string is sent as text." },
+        headers: { type: "object", additionalProperties: { type: "string" }, description: "Extra request headers some tools read, such as x-why. Only content-type and x-… headers are sent." },
+      },
+      required: ["link", "path"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
+  },
+  {
+    name: "task_result",
+    title: "Get the result of a running Agent Socket call",
+    description: "Poll a call that answered 202 with a task id. Answers 202 again while it is still running; the finished result can be read once.",
+    inputSchema: { type: "object", properties: { link: linkProp, task_id: { type: "string" } }, required: ["link", "task_id"], additionalProperties: false },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  },
+]
+
+type Json = null | boolean | number | string | Json[] | { [k: string]: Json }
+type Rpc = { jsonrpc?: string; id?: string | number | null; method?: string; params?: { [k: string]: Json } }
+type Content = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string }
+class ToolError extends Error {}
+
+export async function handleMcp(req: Request, forward: Forward): Promise<Response> {
+  if (req.method !== "POST") {
+    return new Response("This MCP endpoint takes JSON-RPC over POST.", { status: 405, headers: { allow: "POST", "content-type": "text/plain; charset=utf-8" } })
+  }
+  // Browser pages can't use it: the same rule as tool calls (a browser always
+  // sends Sec-Fetch-Site; MCP clients run outside one). This also covers the
+  // DNS-rebinding concern the MCP spec raises about Origin.
+  const sfs = req.headers.get("sec-fetch-site")
+  if (sfs && sfs !== "none") return errorResponse("csrf_denied", "MCP calls are not allowed from browser pages", 403)
+
+  let parsed: unknown
+  try { parsed = await req.json() } catch { return rpcReply(rpcError(null, -32700, "parse error: the body is not JSON")) }
+  const batch = Array.isArray(parsed)
+  const messages = (batch ? parsed : [parsed]) as Rpc[]
+  if (!messages.length || messages.length > MAX_MESSAGES) return rpcReply(rpcError(null, -32600, `send 1 to ${MAX_MESSAGES} messages`))
+
+  const origin = new URL(req.url)
+  const replies: object[] = []
+  for (const m of messages) {
+    if (!m || typeof m !== "object" || m.jsonrpc !== "2.0" || typeof m.method !== "string") {
+      replies.push(rpcError(m?.id ?? null, -32600, "not a JSON-RPC 2.0 request"))
+      continue
+    }
+    if (m.id === undefined) continue  // a notification (e.g. notifications/initialized): no reply
+    replies.push(await answer(m, origin, forward))
+  }
+  if (!replies.length) return new Response(null, { status: 202 })
+  return rpcReply(batch ? replies : replies[0]!)
+}
+
+async function answer(m: Rpc, origin: URL, forward: Forward): Promise<object> {
+  const id = m.id ?? null
+  switch (m.method) {
+    case "initialize": {
+      const asked = typeof m.params?.protocolVersion === "string" ? m.params.protocolVersion : ""
+      return rpcResult(id, {
+        protocolVersion: PROTOCOL_VERSIONS.includes(asked) ? asked : PROTOCOL_VERSIONS[0],
+        capabilities: { tools: {} },
+        serverInfo: { name: "agent-socket", title: "Agent Socket", version: "v1" },
+        instructions: INSTRUCTIONS,
+      })
+    }
+    case "ping":
+      return rpcResult(id, {})
+    case "tools/list":
+      return rpcResult(id, { tools: TOOLS })
+    case "tools/call": {
+      const name = m.params?.name
+      const args = (m.params?.arguments ?? {}) as { [k: string]: Json }
+      if (!TOOLS.some((t) => t.name === name)) return rpcError(id, -32602, `unknown tool: ${String(name)}`)
+      if (!args || typeof args !== "object" || Array.isArray(args)) return rpcError(id, -32602, "arguments must be an object")
+      try {
+        return rpcResult(id, await callTool(String(name), args, origin, forward))
+      } catch (e) {
+        if (e instanceof ToolError) return rpcResult(id, { content: [{ type: "text", text: e.message }], isError: true })
+        throw e
+      }
+    }
+    default:
+      return rpcError(id, -32601, `method not found: ${m.method}`)
+  }
+}
+
+async function callTool(name: string, args: { [k: string]: Json }, origin: URL, forward: Forward): Promise<object> {
+  const base = linkBase(args.link, origin)
+  const send = (path: string, init: RequestInit = {}) => forward(new Request(base + path, init))
+
+  if (name === "agents_md") return toResult(await send("/agents.md"))
+  if (name === "tools_json") return toResult(await send("/tools.json"))
+  if (name === "task_result") {
+    const taskId = args.task_id
+    if (typeof taskId !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(taskId)) throw new ToolError("task_id must be the id from the 202 reply")
+    return toResult(await send(`/_as_tasks/${taskId}`), taskId)
+  }
+
+  // call
+  const path = args.path
+  if (typeof path !== "string" || !/^\/[^\s?#]*$/.test(path) || path.startsWith("/_as_")) {
+    throw new ToolError("path must be a tool path from tools_json, starting with / (e.g. /page_info)")
+  }
+  let method = typeof args.method === "string" ? args.method.toUpperCase() : null
+  if (!method) {
+    // The method tools.json lists for this path, so a GET tool works without saying so.
+    const list = await send("/tools.json")
+    const tools = list.ok ? ((await list.json().catch(() => null)) as { tools?: { path: string; method?: string }[] } | null)?.tools : null
+    method = tools?.find((t) => t.path === path)?.method?.toUpperCase() ?? "POST"
+  }
+  const headers = new Headers()
+  if (args.headers && typeof args.headers === "object" && !Array.isArray(args.headers)) {
+    for (const [k, v] of Object.entries(args.headers)) {
+      if (typeof v === "string" && (/^x-[a-z0-9-]+$/i.test(k) || k.toLowerCase() === "content-type")) headers.set(k, v)
+    }
+  }
+  let body: string | undefined
+  if (args.body !== undefined && args.body !== null && method !== "GET") {
+    if (typeof args.body === "string") {
+      body = args.body
+      if (!headers.has("content-type")) headers.set("content-type", "text/plain; charset=utf-8")
+    } else {
+      body = JSON.stringify(args.body)
+      if (!headers.has("content-type")) headers.set("content-type", "application/json")
+    }
+  }
+  return toResult(await send(path, { method, headers, body }))
+}
+
+// "https://agentsocket.dev/v1/t/<token>[/…]" or a bare token → the link's
+// base URL on this relay.
+function linkBase(link: Json | undefined, origin: URL): string {
+  if (typeof link !== "string" || !link.trim()) throw new ToolError("link is required: the Agent Socket link the user gave you")
+  const s = link.trim()
+  let token = s
+  if (!TOKEN_RE.test(s)) {
+    let u: URL
+    try { u = new URL(s) } catch { throw new ToolError("link must be an Agent Socket link (https://…/v1/t/as_…/agents.md) or its as_… token") }
+    const m = u.pathname.match(/^\/v1\/t\/([^/]+)/)
+    if (!m || !TOKEN_RE.test(m[1]!)) throw new ToolError("that URL isn't an Agent Socket link: it should contain /v1/t/as_…")
+    if (u.host !== origin.host && !RELAY_HOSTS.has(u.host)) {
+      throw new ToolError(`this link is on another relay (${u.host}); this MCP endpoint serves links on ${origin.host}. Use ${u.origin}/mcp if that relay offers one.`)
+    }
+    token = m[1]!
+  }
+  return `${origin.origin}/v1/t/${token}`
+}
+
+// The relay's HTTP reply → MCP tool result. Data-URL images anywhere in a
+// JSON reply (the extension's /screenshot) come back as image content, with a
+// placeholder in the text so the base64 isn't repeated.
+async function toResult(res: Response, taskId?: string): Promise<object> {
+  const type = res.headers.get("content-type") ?? ""
+  let text = await res.text()
+  const content: Content[] = []
+  if (/json/i.test(type)) {
+    try {
+      const images: Content[] = []
+      const json = pullImages(JSON.parse(text) as Json, images)
+      if (images.length) { text = JSON.stringify(json); content.push(...images) }
+    } catch { /* not JSON after all: keep the text */ }
+  }
+  let lead = `HTTP ${res.status}`
+  if (res.status === 202) {
+    const id = taskId ?? (() => { try { return (JSON.parse(text) as { taskId?: string }).taskId } catch { return undefined } })()
+    lead += ` — still running. Call task_result with task_id "${id ?? "?"}" in a few seconds.`
+  }
+  content.unshift({ type: "text", text: `${lead}\n${text}` })
+  return { content, isError: res.status >= 400 }
+}
+
+function pullImages(v: Json, out: Content[]): Json {
+  if (typeof v === "string") {
+    const m = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=]+)$/.exec(v)
+    if (!m) return v
+    out.push({ type: "image", mimeType: m[1]!, data: m[2]! })
+    return `[image ${out.length}, attached]`
+  }
+  if (Array.isArray(v)) return v.map((x) => pullImages(x, out))
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, pullImages(x, out)]))
+  return v
+}
+
+const rpcResult = (id: Rpc["id"], result: object) => ({ jsonrpc: "2.0", id, result })
+const rpcError = (id: Rpc["id"], code: number, message: string) => ({ jsonrpc: "2.0", id, error: { code, message } })
+const rpcReply = (body: object) => new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json; charset=utf-8", "x-content-type-options": "nosniff" } })

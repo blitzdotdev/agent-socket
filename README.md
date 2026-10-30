@@ -65,6 +65,10 @@ your app ──WebSocket──▶ relay (agentsocket.dev) ◀──HTTPS── A
 
 The app opens a WebSocket to the relay, registers its tools and mints a link like `https://agentsocket.dev/v1/t/<token>/agents.md`. The AI calls tools as HTTP requests under that link; the relay forwards each call over the WebSocket and returns the app's reply. Each session lives in one Cloudflare Durable Object, in its storage while the session lasts. If the app's connection drops (network loss, laptop sleep), the relay holds the session for 24 hours: the app resumes and the link keeps working. The Chrome extension is one such app, with tools for the bound tab.
 
+### When the agent can't send web requests
+
+Some harnesses block web requests but allow MCP tools (a Claude Code cloud session in auto mode, for example). The relay is also an MCP server at `https://agentsocket.dev/mcp` with four tools that take the same link: `agents_md`, `tools_json`, `call` and `task_result`. Each call goes to the same session as the HTTP request would. Add it once, e.g. `claude mcp add --transport http agent-socket https://agentsocket.dev/mcp`, or as a custom connector in claude.ai. Details: [docs/protocol.md](docs/protocol.md#mcp).
+
 The relay is built on [PartyServer](https://github.com/cloudflare/partykit/tree/main/packages/partyserver). Wire format: [docs/protocol.md](docs/protocol.md).
 
 ## Site profile registry

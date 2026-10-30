@@ -99,6 +99,24 @@ When a session does not exist, every request with a well-formed token gets `503 
 
 Errors the app returns are passed through as the app wrote them. The SDK replies `500 {"error": {"code": "handler_error"}}` when a handler throws, and `404 not_found` when no handler matches.
 
+### MCP
+
+Some agent harnesses block web requests but let the agent use MCP tools. For those, the relay serves the same agent surface as an MCP server at `POST https://agentsocket.dev/mcp` (Streamable HTTP, stateless, JSON replies; `GET` gets `405`). It is not an MCP server per app: four tools take the link, and each call is forwarded to that link's session exactly like the HTTP request.
+
+| Tool | Arguments | Same as |
+|---|---|---|
+| `agents_md` | `link` | `GET $BASE/agents.md` |
+| `tools_json` | `link` | `GET $BASE/tools.json` |
+| `call` | `link`, `path`, optional `method`, `body`, `headers` | `<METHOD> $BASE<path>` |
+| `task_result` | `link`, `task_id` | `GET $BASE/_as_tasks/<taskId>` |
+
+- `link` is the link the user gave the agent, or just its `as_…` token. A link on another relay is refused with a message naming it.
+- `call` without `method` uses the method `tools.json` lists for that path, else `POST`. An object or array `body` is sent as JSON, a string as `text/plain` unless `headers` sets `content-type`. Only `content-type` and `x-*` headers are passed on.
+- A result is one text item, `HTTP <status>` and then the body, with `isError` for a status of 400 or more. A `202` says to call `task_result` with the task id. A `data:image/…;base64,` string anywhere in a JSON reply (the extension's `/screenshot`) comes back as an MCP image item and is replaced in the text by `[image N, attached]`.
+- The link is the only key, as over HTTP. Requests from web pages (`Sec-Fetch-Site` present and not `none`) get `403 csrf_denied`.
+
+Add it as a remote MCP server, for example `claude mcp add --transport http agent-socket https://agentsocket.dev/mcp` in Claude Code, or a custom connector with that URL in claude.ai.
+
 ## App surface (WebSocket)
 
 Connect to `wss://agentsocket.dev/v1/_ws`. Every frame is a JSON text message with a `type`. Request frames carry an `id` (any string), and the reply carries the same `id`. Non-JSON frames and unknown types are ignored.

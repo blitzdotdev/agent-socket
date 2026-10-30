@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Relay**: an MCP endpoint at `POST /mcp` for harnesses that block web requests but allow MCP tools. Four tools take the link the user gave the agent: `agents_md`, `tools_json`, `call` (path, optional method, body, `x-*` headers) and `task_result`; each call is forwarded to the link's session like the HTTP request. Screenshots (data-URL images in a JSON reply) come back as MCP image content. No per-app MCP server and no auth beyond the link. Tested with the official MCP TypeScript client.
+- **SDK** (0.2.2): the agents.md preamble's "harness blocks these calls" note points to the MCP tools (`agents_md`, `tools_json`, `call`) when the agent has them.
 - **Chrome extension**: when the site lock refuses the AI's `/navigate`, the bar and the popup offer **Allow <site>** for that request (for 10 minutes): one click allows the site for the session and opens the page the AI asked for, **No** drops it. Before, you had to open the site yourself and then click Allow. The agents.md briefing gains a "Working in the tab" section: render canvas/WebGL/3D frames from `/eval` since `requestAnimationFrame` stops in background tabs, and hold a screen wake lock for long tasks.
 - **Shell** (`@agent-socket/shell` 0.1.0, new): `npx @agent-socket/shell` lets an agent run shell commands on your machine through a link. Every command is shown in your terminal and runs only when you press Enter; `n` refuses it with an optional note to the agent, `e` edits and runs it, `a` switches to auto. Results go back as plain text (status, exit code, output cut to fit the relay's limit), directly or as an async task when you take longer than ~25 s. The session ends with `q`, Ctrl-C at the prompt, or its timer (60 min by default), and the link stops working at once.
 

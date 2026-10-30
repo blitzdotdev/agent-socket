@@ -10,6 +10,7 @@
 //   WSS  /v1/_ws                              → upgrade, route to a fresh session DO (rate-limited per IP)
 //   WSS  /v1/_ws?session=<sessionId>          → resume: route to that session's DO, which checks the secret
 //   *    /v1/t/<token>/<path>                 → route to existing session DO (no WS upgrades, body ≤ 1 MiB)
+//   POST /mcp                                 → the same agent surface as MCP tools (mcp.ts), forwarded to /v1/t/…
 //
 // The WS upgrade mints a random session-id at the edge and routes to
 // idFromName(sessionId); the DO reads it back as `this.name`. A resume names
@@ -21,6 +22,7 @@ import { RelayServer } from "./relay-do"
 import type { Env } from "./types"
 import { SESSION_ID_RE, generateSessionId, parseAgentToken } from "./tokens"
 import { errorResponse } from "./errors"
+import { handleMcp } from "./mcp"
 
 export { RelayServer }
 
@@ -28,12 +30,16 @@ const MAX_REQUEST_BODY_BYTES = 1024 * 1024
 // GitHub serves the newest release's asset at this URL, so the zip name must stay fixed.
 const EXTENSION_DOWNLOAD_URL = "https://github.com/blitzdotdev/agent-socket/releases/latest/download/agent-socket-extension.zip"
 
-export default {
+const worker = {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url)
     const pathname = url.pathname
 
     if (pathname === "/download") return Response.redirect(EXTENSION_DOWNLOAD_URL, 302)
+
+    // MCP tools for agents whose harness blocks web requests; each call is
+    // sent back through this same routing as /v1/t/<token>/….
+    if (pathname === "/mcp") return handleMcp(req, (inner) => worker.fetch(inner, env))
 
     // ── Debug endpoints (DEBUG=1 only) ─────────────────────────────
     if (env.DEBUG === "1" && pathname.startsWith("/_debug/")) {
@@ -98,6 +104,7 @@ export default {
     return errorResponse("not_found", "no route", 404)
   },
 } satisfies ExportedHandler<Env>
+export default worker
 
 // Returns the body, or null once it exceeds `max` bytes.
 async function readBodyCapped(stream: ReadableStream<Uint8Array>, max: number): Promise<ArrayBuffer | null> {
