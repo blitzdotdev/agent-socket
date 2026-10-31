@@ -234,10 +234,8 @@
 </style>
 <style>
 @font-face{font-family:Inter;src:url(/fonts/Inter.woff2) format("woff2");font-weight:100 900;font-display:swap}
-@font-face{font-family:Newsreader;src:url(/fonts/Newsreader-Italic.woff2) format("woff2");font-style:italic;font-weight:400 500;font-display:swap}
 :root{
   --sans:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
-  --serif:Newsreader,Georgia,"Times New Roman",serif;
   --page:#fcfcfb;--ink:#1d1d20;--text:#45454a;--muted:#8b8b90;--rule:#e7e7e4;--soft:#f4f4f2;
   /* the red of a patch cord in Fig 1: the one accent, for what is live */
   --accent:#b8372b;
@@ -248,17 +246,16 @@ html{color-scheme:light;-webkit-text-size-adjust:100%;scroll-padding-top:24px}
 body{margin:0;background:var(--page);color:var(--text);font:15.5px/1.62 var(--sans);font-feature-settings:"cv11","ss01";-webkit-font-smoothing:antialiased}
 a{color:inherit;text-decoration:underline;text-decoration-color:#c9c9c6;text-underline-offset:3px;text-decoration-thickness:1px}
 a:hover{text-decoration-color:var(--ink)}
-em,.serif{font-family:var(--serif);font-style:italic;font-weight:400;font-size:1.06em;letter-spacing:-.005em}
 strong{color:var(--ink);font-weight:550}
 :focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:2px}
 
 /* layout: a sticky contents column on the left, one reading column, figures wider */
 .layout{display:grid;grid-template-columns:minmax(24px,1fr) 190px 56px var(--col) minmax(24px,calc(var(--wide) - var(--col))) minmax(24px,1fr);}
-.toc{grid-column:2;position:sticky;top:0;align-self:start;height:100vh;padding:58px 0 40px;font-size:13.5px;line-height:1.95}
+.toc{grid-column:2;position:sticky;top:0;align-self:start;height:100vh;padding:56px 0 40px;font-size:13.5px;line-height:1.95}
 .toc a{display:block;color:var(--muted);text-decoration:none}
 .toc a:hover,.toc a[aria-current="true"]{color:var(--ink)}
 .toc .brand{color:var(--ink);font-weight:550;margin-bottom:2px}
-.toc .gap{height:22px}
+.toc .gap{height:24px}
 main{grid-column:4/6;min-width:0;padding:56px 0 0}
 main>*,section>*{max-width:var(--col)}
 main>section{max-width:none}
@@ -274,25 +271,22 @@ main>.wide,section>.wide{max-width:var(--wide)}
 .top{display:flex;align-items:baseline;justify-content:space-between;gap:16px;font-size:14px}
 .top .name{color:var(--ink);font-weight:550}
 .top .name span{color:var(--muted);font-weight:400}
-.top nav{display:flex;gap:18px;color:var(--muted)}
+.top nav{display:flex;gap:16px;color:var(--muted)}
 .top nav a{text-decoration:none}
 .top nav a:hover{color:var(--ink)}
-.kicker{margin:40px 0 0;font-family:var(--serif);font-style:italic;font-size:21px;line-height:1.3;letter-spacing:-.005em;color:#8e4ec6}
-.kicker::before{content:"";display:inline-block;width:9px;height:9px;margin:0 10px 2px 1px;border-radius:50%;background:#e6195e;box-shadow:0 0 0 4px #e6195e1f}
-h1{margin:6px 0 0;color:var(--ink);font-size:clamp(30px,4.4vw,40px);line-height:1.12;font-weight:600;letter-spacing:-.028em;text-wrap:balance}
-h1 em{font-size:1.12em;letter-spacing:-.01em;color:#e6195e}
-.try-cta{display:flex;align-items:center;flex-wrap:wrap;gap:10px 16px;margin:28px 0 0}
-.try-cta .btn{text-decoration:none;display:inline-flex;align-items:center;gap:7px}
+h1{margin:40px 0 0;color:var(--ink);font-size:clamp(30px,4.4vw,40px);line-height:1.12;font-weight:600;letter-spacing:-.028em;text-wrap:balance}
+.try-cta{display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px;margin:28px 0 0}
+.try-cta .btn{text-decoration:none;display:inline-flex;align-items:center;gap:8px}
 .try-cta .btn span{font-weight:400}
 .try-cta>span{font-size:13.5px;color:var(--muted)}
-.lede{margin:18px 0 0;font-size:17px;line-height:1.55;color:var(--text);text-wrap:pretty}
+.lede{margin:16px 0 0;font-size:17px;line-height:1.55;color:var(--text);text-wrap:pretty}
 .paths{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:32px 0 0}
-.path{display:block;padding:14px 16px 15px;border:1px solid var(--rule);border-radius:10px;background:#fff;text-decoration:none;transition:border-color .2s,box-shadow .2s}
+.path{display:block;padding:16px;border:1px solid var(--rule);border-radius:10px;background:#fff;text-decoration:none;transition:border-color .2s,box-shadow .2s}
 .path:hover{border-color:#cfcfcb;box-shadow:0 1px 0 #0000000a,0 6px 16px -10px #0000002a}
 .path b{display:flex;justify-content:space-between;color:var(--ink);font-weight:550;font-size:15px}
 .path b::after{content:"→";color:var(--ink);font-weight:400;transition:transform .2s}
 .path:hover b::after{transform:translateX(2px);color:var(--ink)}
-.path span{display:block;margin-top:3px;font-size:13.5px;line-height:1.45;color:var(--muted)}
+.path span{display:block;margin-top:4px;font-size:13.5px;line-height:1.45;color:var(--muted)}
 .path.primary{border-color:#d8d8d5}
 .meta{margin:16px 0 0;font-size:13px;color:var(--muted);display:flex;flex-wrap:wrap;column-gap:8px}
 .meta span{white-space:nowrap}
@@ -300,20 +294,19 @@ h1 em{font-size:1.12em;letter-spacing:-.01em;color:#e6195e}
 @media (max-width:560px){.paths{grid-template-columns:1fr}.top .name span{display:none}.meta{flex-direction:column}.meta span+span::before{display:none}}
 
 /* sections */
-section{margin-top:84px}
+section{margin-top:80px}
 .h{display:flex;align-items:center;gap:16px}
 h2{margin:0;color:var(--ink);font-size:21px;line-height:1.3;font-weight:600;letter-spacing:-.016em}
 .h::after{content:"";order:1;flex:1;height:1px;background:var(--rule)}
-.h .n{order:2;font-family:var(--serif);font-style:italic;color:var(--muted);font-size:17px;letter-spacing:.01em}
-section p{margin:14px 0 0;text-wrap:pretty}
-.points{margin:22px 0 0;padding:0;list-style:none;display:grid;gap:18px}
-.points li{padding-left:22px;position:relative}
+section p{margin:16px 0 0;text-wrap:pretty}
+.points{margin:24px 0 0;padding:0;list-style:none;display:grid;gap:16px}
+.points li{padding-left:24px;position:relative}
 .points li::before{content:"";position:absolute;left:2px;top:.72em;width:7px;height:1px;background:var(--muted)}
 .points b{color:var(--ink);font-weight:550}
 .steps{margin:20px 0 0;padding:0;list-style:none;counter-reset:s;display:grid;gap:12px}
 .steps li{counter-increment:s;display:grid;grid-template-columns:28px 1fr;align-items:baseline}
 .steps li::before{content:counter(s);color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}
-.note{margin-top:16px;padding:12px 14px;border-radius:8px;background:var(--soft);font-size:14px;line-height:1.55}
+.note{margin-top:16px;padding:12px 16px;border-radius:8px;background:var(--soft);font-size:14px;line-height:1.55}
 kbd,.chip{font:inherit;font-size:.9em;padding:1px 6px;border:1px solid var(--rule);border-bottom-width:2px;border-radius:5px;background:#fff;color:var(--ink);white-space:nowrap}
 .sidenote{font-size:13px;color:var(--muted)}
 
@@ -321,38 +314,38 @@ kbd,.chip{font:inherit;font-size:.9em;padding:1px 6px;border:1px solid var(--rul
 .iso{--anatomy-page:var(--page);--anatomy-card:#fcfcfb}
 figure{margin:28px 0 0}
 .iso-figure{margin:40px 0 0}
-.iso-plate{border-radius:12px;box-shadow:0 0 0 1px var(--rule);background:var(--anatomy-card);padding:46px 22px 50px}
+.iso-plate{border-radius:12px;box-shadow:0 0 0 1px var(--rule);background:var(--anatomy-card);padding:48px 24px}
 .iso-plate-corner{font-family:var(--sans)!important;font-size:12px!important;letter-spacing:0!important;text-transform:none!important}
 .iso-legend{font-size:13px;color:var(--muted);margin-top:12px;padding:0 4px;max-width:calc(var(--col) + 140px)}
-.iso-plate:not(:has([data-corner="hint"])){padding-bottom:30px}
+.iso-plate:not(:has([data-corner="hint"])){padding-bottom:32px}
 .iso-legend .iso-caption{color:var(--text);font-size:13.5px}
 .iso-legend .iso-caption b{color:var(--ink);font-weight:550}
 .figwrap{position:relative}
 @media (max-width:640px){
-  .iso-plate{padding:42px 10px 66px}
-  .iso-plate-corner[data-corner="hint"]{bottom:22px}
+  .iso-plate{padding:40px 12px 64px}
+  .iso-plate-corner[data-corner="hint"]{bottom:24px}
   .iso-plate:has([data-hero]){overflow:hidden}
   [data-hero] svg{width:113%;max-width:none;margin:-4% 0 -3% -7%}
 }
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 
 /* code card: the one place with a monospace face */
-.code{margin:22px 0 0;border:1px solid var(--rule);border-radius:10px;background:#fff;overflow:hidden}
-.code .bar{display:flex;justify-content:space-between;padding:8px 14px;border-bottom:1px solid var(--rule);font-size:12.5px;color:var(--muted)}
-.code pre{margin:0;padding:14px 16px 16px;overflow-x:auto;font:12.6px/1.62 ui-monospace,"SF Mono",Menlo,Consolas,monospace;color:#2b2b30;tab-size:2}
+.code{margin:24px 0 0;border:1px solid var(--rule);border-radius:10px;background:#fff;overflow:hidden}
+.code .bar{display:flex;justify-content:space-between;padding:8px 16px;border-bottom:1px solid var(--rule);font-size:12.5px;color:var(--muted)}
+.code pre{margin:0;padding:16px;overflow-x:auto;font:12.6px/1.62 ui-monospace,"SF Mono",Menlo,Consolas,monospace;color:#2b2b30;tab-size:2}
 .code .k{color:#8a3ffc}.code .s{color:#0f7b55}.code .c{color:#9a9aa0}.code .f{color:#1a5fd6}
 
 /* tables */
-table{width:100%;border-collapse:collapse;margin:18px 0 0;font-size:14px}
-th,td{text-align:left;padding:8px 10px 8px 0;border-bottom:1px solid var(--rule);vertical-align:top}
+table{width:100%;border-collapse:collapse;margin:16px 0 0;font-size:14px}
+th,td{text-align:left;padding:8px 12px 8px 0;border-bottom:1px solid var(--rule);vertical-align:top}
 th{color:var(--muted);font-weight:500;font-size:12.5px}
 td:first-child{color:var(--ink);white-space:nowrap}
 
 /* transcript */
-.talk{margin:24px 0 0;display:grid;gap:10px}
-.turn{display:grid;grid-template-columns:76px 1fr;gap:14px;align-items:start}
-.turn .who{font-size:12.5px;color:var(--muted);padding-top:9px;text-align:right}
-.turn .say{padding:9px 13px 10px;border-radius:10px;background:#fff;border:1px solid var(--rule);font-size:14px;line-height:1.5;min-width:0}
+.talk{margin:24px 0 0;display:grid;gap:8px}
+.turn{display:grid;grid-template-columns:76px 1fr;gap:16px;align-items:start}
+.turn .who{font-size:12.5px;color:var(--muted);padding-top:8px;text-align:right}
+.turn .say{padding:8px 12px;border-radius:10px;background:#fff;border:1px solid var(--rule);font-size:14px;line-height:1.5;min-width:0}
 .turn.agent .say{background:var(--soft);border-color:transparent}
 .turn.event .say{background:none;border:1px dashed #d9d9d6;color:var(--muted)}
 .turn .req{color:var(--ink);font-weight:550;word-break:break-all}
@@ -360,36 +353,35 @@ td:first-child{color:var(--ink);white-space:nowrap}
 .turn .st{display:inline-block;margin-right:8px;padding:0 6px;border-radius:4px;font-size:12px;font-weight:600;background:#e9f6ef;color:#16754a}
 .turn .st.warn{background:#f7e4e0;color:#9e2f22}
 .turn .body{margin-top:4px;color:var(--text);overflow-wrap:anywhere}
-.turn .body q{quotes:none;font-family:var(--serif);font-style:italic}
 
 
 /* the live demo: a control strip on the bottom edge of Fig 1, so the
    figure it drives and its controls are always on screen together */
 .iso-plate:has(+ .dock){border-radius:12px 12px 0 0}
-.dock{border-radius:0 0 12px 12px;box-shadow:0 0 0 1px var(--rule);background:#fff;padding:14px 18px}
-.dock .row{display:flex;gap:10px 14px;align-items:center;flex-wrap:wrap}
-.btn{appearance:none;font:inherit;font-size:14px;font-weight:550;color:#fff;background:var(--ink);border:0;border-radius:8px;padding:9px 14px;cursor:pointer}
+.dock{border-radius:0 0 12px 12px;box-shadow:0 0 0 1px var(--rule);background:#fff;padding:16px 20px}
+.dock .row{display:flex;gap:12px 16px;align-items:center;flex-wrap:wrap}
+.btn{appearance:none;font:inherit;font-size:14px;line-height:20px;font-weight:550;color:#fff;background:var(--ink);border:0;border-radius:8px;padding:10px 16px;cursor:pointer}
 .btn.quiet{background:#fff;color:var(--ink);box-shadow:inset 0 0 0 1px #d9d9d6}
 .btn:hover{background:#000}
 .btn.quiet:hover{background:var(--soft)}
 .btn:disabled{opacity:.5;cursor:default}
-.dock .link{flex:1;min-width:220px;font-size:13.5px;padding:9px 12px;border-radius:8px;background:var(--soft);color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dock .link{flex:1;min-width:220px;font-size:13.5px;line-height:20px;padding:10px 12px;border-radius:8px;background:var(--soft);color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dock .state{flex:1 1 300px;font-size:13.5px;line-height:1.45;color:var(--muted)}
 .dock[data-on] .state{flex-basis:100%}
-.dock .prompt{margin-top:10px;font-size:13px;color:var(--muted)}
+.dock .prompt{margin-top:12px;font-size:13px;color:var(--muted)}
 .dock .prompt summary{display:inline;cursor:pointer;font-weight:400;color:var(--muted);text-decoration:underline;text-decoration-color:#c9c9c6;text-underline-offset:3px}
 .dock .prompt summary::after{content:none}
-.dock .prompt q{display:block;margin-top:8px;padding:10px 12px;border-radius:8px;background:var(--soft);quotes:none;color:var(--ink);font-size:13.5px}
+.dock .prompt q{display:block;margin-top:8px;padding:8px 12px;border-radius:8px;background:var(--soft);quotes:none;color:var(--ink);font-size:13.5px}
 .dock ol:empty{display:none}
-.dock ol{margin:10px 0 0;padding:0;list-style:none;font-size:13.5px;max-height:98px;overflow:auto}
-.dock ol li{display:grid;grid-template-columns:68px 1fr auto;gap:10px;padding:6px 0;border-top:1px solid var(--rule)}
+.dock ol{margin:12px 0 0;padding:0;list-style:none;font-size:13.5px;line-height:20px;max-height:96px;overflow:auto}
+.dock ol li{display:grid;grid-template-columns:68px 1fr auto;gap:12px;padding:6px 0;border-top:1px solid var(--rule)}
 .dock ol li time{color:var(--muted);font-variant-numeric:tabular-nums}
 @media (max-width:560px){.dock .link{flex:1 1 100%}}
 .dock ol li .r{color:var(--muted)}
 
 /* use cases */
-.cases{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:22px 0 0}
-.case{padding:14px 16px 15px;border:1px solid var(--rule);border-radius:10px;background:#fff}
+.cases{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:24px 0 0}
+.case{padding:16px;border:1px solid var(--rule);border-radius:10px;background:#fff}
 .case b{display:block;color:var(--ink);font-weight:550;font-size:14.5px}
 .case p{margin:4px 0 0;font-size:14px;line-height:1.5}
 .case .who{margin-top:8px;font-size:12.5px;color:var(--muted)}
@@ -405,10 +397,10 @@ summary::-webkit-details-marker{display:none}
 details p{margin:8px 0 0;font-size:14.5px}
 
 /* install box */
-.install{margin:24px 0 0;padding:18px 20px;border-radius:12px;background:#fff;border:1px solid var(--rule)}
-.install .steps{margin-top:10px}
+.install{margin:24px 0 0;padding:20px;border-radius:12px;background:#fff;border:1px solid var(--rule)}
+.install .steps{margin-top:12px}
 
-footer{margin:96px 0 0;padding:18px 0 56px;border-top:1px solid var(--rule);font-size:13px;color:var(--muted);display:flex;flex-wrap:wrap;gap:6px 18px;justify-content:space-between}
+footer{margin:96px 0 0;padding:16px 0 56px;border-top:1px solid var(--rule);font-size:13px;color:var(--muted);display:flex;flex-wrap:wrap;gap:8px 16px;justify-content:space-between}
 footer a{text-decoration:none}
 footer a:hover{color:var(--ink)}
 @media (prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important}}
@@ -438,10 +430,9 @@ footer a:hover{color:var(--ink)}
     <div class="name">Agent Socket <span>· a link any AI agent can use</span></div>
     <nav aria-label="Site"><a href="#install">Install</a><a href="https://github.com/blitzdotdev/agent-socket">GitHub</a></nav>
   </div>
-  <p class="kicker">Every agent needs a connection.</p>
-  <h1>Give any AI agent <em>a link</em> to your app or your browser.</h1>
+  <h1>Give any AI agent a link to your app or your browser</h1>
   <p class="lede">Paste one link into Claude Code, Codex, Cursor, OpenCode or your own agent harness. The agent reads what it can do and does it over plain HTTPS: no MCP server, no OAuth, nothing to install on its side.</p>
-  <div class="try-cta"><a class="btn" href="#try" data-try>Try it on this page <span aria-hidden="true">↓</span></a><span>No install: connect this page, give your agent the link.</span></div>
+  <div class="try-cta"><a class="btn" href="#try" data-try>Try it on this page <span aria-hidden="true">↓</span></a><span>No install: connect this page, give your agent the link</span></div>
   <div class="paths">
     <a class="path primary" href="#browser"><b>Use my browser</b><span>The Chrome extension. Connect a tab and paste its link into your agent.</span></a>
     <a class="path" href="#terminal"><b>Use my terminal</b><span>One command prints a link. Each command the agent sends waits for you.</span></a>
@@ -464,7 +455,7 @@ footer a:hover{color:var(--ink)}
   </div>
 
   <section id="different" aria-labelledby="h-different">
-    <div class="h"><h2 id="h-different">What's different</h2><span class="n">01</span></div>
+    <div class="h"><h2 id="h-different">What's different</h2></div>
     <p>Most ways of letting an AI use your software tie you to one vendor or one machine. Agent Socket is a relay with one idea: your tab or app keeps an open line to it, and you give the agent a URL. Everything the agent does is an ordinary web request to that URL, answered by your tab or app as it happens.</p>
     <ul class="points">
       <li><b>It's a link, not a plugin.</b> Anything that can send an HTTPS request can use it: Claude Code on your laptop or in a cloud session, Codex, Cursor, OpenCode, an agent harness of your own, a twenty-line script. An agent running in the cloud can work in the browser on your laptop, signed in as you. Browser helpers built into one AI product work with that product, on that computer.</li>
@@ -475,7 +466,7 @@ footer a:hover{color:var(--ink)}
   </section>
 
   <section id="how" aria-labelledby="h-how">
-    <div class="h"><h2 id="h-how">How it works</h2><span class="n">02</span></div>
+    <div class="h"><h2 id="h-how">How it works</h2></div>
     <p>Here is one call, from the moment your tab or app connects to the moment the agent has its answer.</p>
     <div class="wide">
 <figure class="iso-figure"><div class="iso-plate"><div class="iso-plate-corners" aria-hidden="true"><span class="iso-plate-corner" data-corner="fig">Fig 2</span><span class="iso-plate-corner" data-corner="title">One call</span><span class="iso-plate-corner" data-corner="readout" data-readout></span></div><div class="fhow-scroll"><svg class="iso-svg fhow" viewBox="0 0 760 414" role="img" aria-label="A sequence across three lanes: the agent, the relay and your tab or app. 1: your tab or app connects to the relay and lists its actions; the relay gives it a link. 2: you paste the link into the agent's chat. 3: the agent fetches agents.md and tools.json, which the relay answers itself. 4: the agent calls an action; the relay forwards it down the open connection, your tab does it, and the reply comes back the same way."><rect class="fh" x="380" y="126" width="250" height="256" rx="3"/><text class="fl fl-accent" x="505" y="398" text-anchor="middle">one connection, held open while the session lasts</text><rect class="fbox" x="38" y="18" width="184" height="40" rx="5"/><text class="fl fl-strong" x="130" y="35" text-anchor="middle">The agent</text><text class="fl fl-muted" x="130" y="50" text-anchor="middle">Claude Code, OpenCode…</text><path class="flane" d="M130 74V386"/><rect class="fbox" x="288" y="18" width="184" height="40" rx="5"/><text class="fl fl-strong" x="380" y="35" text-anchor="middle">The relay</text><text class="fl fl-muted" x="380" y="50" text-anchor="middle">agentsocket.dev, or your own</text><path class="flane" d="M380 74V386"/><rect class="fbox" x="538" y="18" width="184" height="40" rx="5"/><text class="fl fl-strong" x="630" y="35" text-anchor="middle">Your tab or app</text><text class="fl fl-muted" x="630" y="50" text-anchor="middle">the extension, or the SDK</text><path class="flane" d="M630 74V386"/><circle class="fnum" cx="34" cy="112" r="9"/><text class="fl fl-num" x="34" y="116" text-anchor="middle">1</text><path class="fa"  d="M624 104H387.5"/><path class="fa-head" d="M381.5 104l9 -4.2v8.4z"/><text class="fl" x="505" y="97" text-anchor="middle">connects, lists its actions</text><path class="fa fa-accent" stroke-dasharray="4 3" d="M386 126H622.5"/><path class="fa-head fa-accent-head" d="M628.5 126l-9 -4.2v8.4z"/><text class="fl fl-accent" x="505" y="140" text-anchor="middle">a link for this session</text><circle class="fnum" cx="34" cy="200" r="9"/><text class="fl fl-num" x="34" y="204" text-anchor="middle">2</text><path class="fa" stroke-dasharray="2 3" d="M624 198C510 176 250 176 144 196.4"/><path class="fa-head" d="M135 198l9.4 -5.6l-0.4 8.4z"/><text class="fl" x="380" y="174" text-anchor="middle">you paste the link into the agent's chat</text><circle class="fnum" cx="34" cy="276" r="9"/><text class="fl fl-num" x="34" y="280" text-anchor="middle">3</text><path class="fa"  d="M136 266H372.5"/><path class="fa-head" d="M378.5 266l-9 -4.2v8.4z"/><text class="fl" x="255" y="259" text-anchor="middle">GET agents.md, tools.json</text><path class="fa" stroke-dasharray="4 3" d="M374 284H137.5"/><path class="fa-head" d="M131.5 284l9 -4.2v8.4z"/><text class="fl fl-muted" x="255" y="298" text-anchor="middle">answered by the relay itself</text><circle class="fnum" cx="34" cy="346" r="9"/><text class="fl fl-num" x="34" y="350" text-anchor="middle">4</text><path class="fa"  d="M136 336H372.5"/><path class="fa-head" d="M378.5 336l-9 -4.2v8.4z"/><text class="fl" x="255" y="329" text-anchor="middle">POST …/click {"selector": …}</text><path class="fa"  d="M386 336H622.5"/><path class="fa-head" d="M628.5 336l-9 -4.2v8.4z"/><text class="fl" x="505" y="329" text-anchor="middle">forwarded down the open line</text><path class="fa" stroke-dasharray="4 3" d="M624 352H387.5"/><path class="fa-head" d="M381.5 352l9 -4.2v8.4z"/><path class="fa" stroke-dasharray="4 3" d="M374 352H137.5"/><path class="fa-head" d="M131.5 352l9 -4.2v8.4z"/><text class="fl fl-muted" x="255" y="366" text-anchor="middle">{"clicked": true}</text><text class="fl fl-muted" x="505" y="366" text-anchor="middle">done in your tab, the reply</text></svg></div></div><figcaption class="iso-legend"><span class="iso-caption">Your side opens the line; the agent only makes web requests. The relay answers the agent's reading itself and passes every action down the open connection.</span></figcaption></figure>
@@ -489,7 +480,7 @@ footer a:hover{color:var(--ink)}
   </section>
 
   <section id="browser" aria-labelledby="h-browser">
-    <div class="h"><h2 id="h-browser">Use your browser tab</h2><span class="n">03</span></div>
+    <div class="h"><h2 id="h-browser">Use your browser tab</h2></div>
     <p>The Chrome extension makes any tab you choose into an app on the relay. The agent can read the page, click, type, scroll, go to other pages and take screenshots, in that tab only, signed in as you.</p>
     <ol class="steps">
       <li><span><a href="/download">Download the extension</a> and unzip it.</span></li>
@@ -532,7 +523,7 @@ footer a:hover{color:var(--ink)}
   </section>
 
   <section id="terminal" aria-labelledby="h-terminal">
-    <div class="h"><h2 id="h-terminal">Use your terminal</h2><span class="n">04</span></div>
+    <div class="h"><h2 id="h-terminal">Use your terminal</h2></div>
     <p>The shell lets an agent run commands on your Mac or a server, with no agent installed there and no SSH. An agent in a cloud session can clean up your full disk, check a server's logs or fix a build, and every command waits in your terminal until you say yes.</p>
     <ol class="steps">
       <li><span>In a terminal, run <span class="chip">npx @agent-socket/shell</span>. It needs Node.js 22 or newer, on macOS or Linux.</span></li>
@@ -568,7 +559,7 @@ footer a:hover{color:var(--ink)}
   </section>
 
   <section id="app" aria-labelledby="h-app">
-    <div class="h"><h2 id="h-app">Add it to your app</h2><span class="n">05</span></div>
+    <div class="h"><h2 id="h-app">Add it to your app</h2></div>
     <p>Give your app a “Connect with AI” button. Each tool is a path, a description and a handler; the handler runs in your page (or your Node process) when the agent calls it.</p>
     <div class="code" role="group" aria-label="Example: a counter an agent can change">
       <div class="bar"><span>index.html</span><span>npm i @agent-socket/sdk</span></div>
@@ -607,7 +598,7 @@ footer a:hover{color:var(--ink)}
   </section>
 
   <section id="session" aria-labelledby="h-session">
-    <div class="h"><h2 id="h-session">A real session</h2><span class="n">06</span></div>
+    <div class="h"><h2 id="h-session">A real session</h2></div>
 <p>Recorded on 2026-10-13 against the live relay: the demo app from “Try it on this page” running in Node, and a script in the agent's seat using nothing but web requests. Halfway through, the app's connection is cut without a goodbye, the way a sleeping laptop looks to the relay. Only the routine status checks are left out, and the link's secret part is hidden; nothing else is edited. The 200 replies are the demo app's own: it simulates Fig 1, so its words describe the switchboard.</p>
     <div class="talk"><div class="turn event"><div class="who">The app</div><div class="say">The app connected and made a link</div></div>
 <div class="turn agent"><div class="who">Agent</div><div class="say"><span class="req">GET <i>…</i>/agents.md</span></div></div><div class="turn relay"><div class="who">Relay</div><div class="say"><span class="st">200</span><span class="body">The relay's own notes on how to call tools, then the page's: <q>The Agent Socket landing page</q>, with its tools and a suggested first run.</span></div></div>
@@ -626,7 +617,7 @@ footer a:hover{color:var(--ink)}
   </section>
 
   <section id="uses" aria-labelledby="h-uses">
-    <div class="h"><h2 id="h-uses">What it's for</h2><span class="n">07</span></div>
+    <div class="h"><h2 id="h-uses">What it's for</h2></div>
     <div class="cases">
       <div class="case"><b>Work in a signed-in dashboard</b><p>An agent in a cloud session pulls numbers from a billing page that only your browser is logged in to, and never sees your password.</p><div class="who">Extension</div></div>
       <div class="case"><b>Fill in a long form</b><p>Hand it the tab with the form open and the facts in the chat. It fills field by field; you check before you submit.</p><div class="who">Extension</div></div>
@@ -640,14 +631,14 @@ footer a:hover{color:var(--ink)}
   </section>
 
   <section id="watch" aria-labelledby="h-watch">
-    <div class="h"><h2 id="h-watch">Watch it</h2><span class="n">08</span></div>
+    <div class="h"><h2 id="h-watch">Watch it</h2></div>
 <p>A script with this page's link, in the agent's seat, drives Fig 1 through the live relay: answered calls, the laptop asleep and the line held, the plug pulled and calls turned away, then plugged back in. Recorded in a headless browser with no cuts, shown at twice the speed. The script is <a href="https://github.com/blitzdotdev/agent-socket/blob/master/relay/landing/record.mjs">relay/landing/record.mjs</a>.</p>
     <figure class="video wide"><video src="/media/demo.mp4" poster="/media/demo.jpg" muted loop playsinline controls preload="none" width="1000" height="650" style="width:100%;height:auto;border-radius:12px;box-shadow:0 0 0 1px var(--rule)"></video></figure>
   </section>
 
   <section id="questions" aria-labelledby="h-questions">
-    <div class="h"><h2 id="h-questions">Questions</h2><span class="n">09</span></div>
-    <div style="margin-top:14px">
+    <div class="h"><h2 id="h-questions">Questions</h2></div>
+    <div style="margin-top:16px">
       <details><summary>How is this different from MCP?</summary><p>MCP is a protocol an AI client has to support, and the server usually has to be hosted and set up with OAuth. Agent Socket needs nothing from the client but web requests: the link is the whole setup. The tools are the same idea (a name, a description, an input schema), so moving between the two is easy. And if your agent's harness blocks web requests but allows MCP tools, the relay is an MCP server too: add <span class="chip">https://agentsocket.dev/mcp</span> once, and its four tools (<span class="chip">agents_md</span>, <span class="chip">tools_json</span>, <span class="chip">call</span>, <span class="chip">task_result</span>) work with the same link.</p></details>
       <details><summary>How is this different from Claude in Chrome?</summary><p>Claude in Chrome lets Claude act in your browser. Agent Socket gives you a link that any agent can call, including ones that run somewhere else, like a cloud coding session; and the same relay works for your own apps, not only the browser.</p></details>
       <details><summary>Does it work with ChatGPT or Gemini?</summary><p>It works with any agent that can send HTTP requests to a URL, including POST with a JSON body. Chat apps that can only open web pages can read the instructions but can't call the tools.</p></details>
@@ -659,7 +650,7 @@ footer a:hover{color:var(--ink)}
   </section>
 
   <section id="install" aria-labelledby="h-install">
-    <div class="h"><h2 id="h-install">Install</h2><span class="n">10</span></div>
+    <div class="h"><h2 id="h-install">Install</h2></div>
     <div class="install">
       <b style="color:var(--ink)">The Chrome extension</b>
       <ol class="steps">
@@ -671,17 +662,17 @@ footer a:hover{color:var(--ink)}
     </div>
     <div class="install">
       <b style="color:var(--ink)">The shell</b>
-      <p style="margin-top:6px"><span class="chip">npx @agent-socket/shell</span> in a terminal on macOS or Linux, with Node.js 22 or newer. Options: <span class="chip">--for 2h</span> or <span class="chip">--for none</span> for the timer. See <a href="https://github.com/blitzdotdev/agent-socket/tree/master/shell">shell/README.md</a>.</p>
+      <p style="margin-top:8px"><span class="chip">npx @agent-socket/shell</span> in a terminal on macOS or Linux, with Node.js 22 or newer. Options: <span class="chip">--for 2h</span> or <span class="chip">--for none</span> for the timer. See <a href="https://github.com/blitzdotdev/agent-socket/tree/master/shell">shell/README.md</a>.</p>
     </div>
     <div class="install">
       <b style="color:var(--ink)">The SDK</b>
-      <p style="margin-top:6px"><span class="chip">npm i @agent-socket/sdk</span>, or import it from <span class="chip">esm.sh/@agent-socket/sdk</span>. Start from <a href="https://github.com/blitzdotdev/agent-socket/tree/master/examples/minimal">examples/minimal</a>.</p>
+      <p style="margin-top:8px"><span class="chip">npm i @agent-socket/sdk</span>, or import it from <span class="chip">esm.sh/@agent-socket/sdk</span>. Start from <a href="https://github.com/blitzdotdev/agent-socket/tree/master/examples/minimal">examples/minimal</a>.</p>
     </div>
   </section>
 
   <footer>
     <span>Agent Socket · every agent needs a connection · open source under Apache 2.0 · <a href="https://github.com/blitzdotdev/agent-socket">GitHub</a> · <a href="/privacy">Privacy</a> · <a href="mailto:contact@agentsocket.dev">contact@agentsocket.dev</a></span>
-    <span>Figures drawn with <a href="https://github.com/wheresryan22/anatomy">anatomy</a> (MIT) · Inter and Newsreader (OFL)</span>
+    <span>Figures drawn with <a href="https://github.com/wheresryan22/anatomy">anatomy</a> (MIT) · Inter (OFL)</span>
   </footer>
 </main>
 </div>

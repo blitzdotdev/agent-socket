@@ -117,7 +117,6 @@ html = html
   .replace("<!--WATCH-->", watch)
   .replace("<!--SCRIPTS-->", `<script type="module" src="/assets/hero.js"></script>\n<script type="module" src="/assets/demo.js"></script>`)
 if (!watch) html = html.replace(/<section id="watch"[\s\S]*?<\/section>\s*/, "").replace(/\s*<a href="#watch">Watch it<\/a>/, "")
-  .replace(/<span class="n">09<\/span>/, '<span class="n">08</span>').replace(/<span class="n">10<\/span>/, '<span class="n">09</span>')
 
 mkdirSync(join(PUBLIC, "assets"), { recursive: true })
 mkdirSync(join(PUBLIC, "sdk"), { recursive: true })
