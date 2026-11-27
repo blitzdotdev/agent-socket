@@ -136,7 +136,17 @@ async function answer(m: Rpc, origin: URL, forward: Forward): Promise<object> {
 
 async function callTool(name: string, args: { [k: string]: Json }, origin: URL, forward: Forward): Promise<object> {
   const base = linkBase(args.link, origin)
-  const send = (path: string, init: RequestInit = {}) => forward(new Request(base + path, init))
+  const send = (path: string, init: RequestInit = {}) => {
+    // The URL parser resolves "..", "." (also as %2e) and turns "\" into "/".
+    // Any such path would leave the link's /v1/t/<token> scope and reach other
+    // routes of this worker (/mcp itself, recursively), so the path must come
+    // out of parsing exactly as it went in.
+    const url = new URL(base + path)
+    if (url.pathname !== new URL(base).pathname + path) {
+      throw new ToolError("path must be a tool path from tools_json, without . or .. segments (e.g. /page_info)")
+    }
+    return forward(new Request(url, init))
+  }
 
   if (name === "agents_md") return toResult(await send("/agents.md"))
   if (name === "tools_json") return toResult(await send("/tools.json"))
@@ -148,7 +158,7 @@ async function callTool(name: string, args: { [k: string]: Json }, origin: URL, 
 
   // call
   const path = args.path
-  if (typeof path !== "string" || !/^\/[^\s?#]*$/.test(path) || path.startsWith("/_as_")) {
+  if (typeof path !== "string" || !/^\/[a-zA-Z0-9_\-/.]*$/.test(path) || path.startsWith("/_as_")) {
     throw new ToolError("path must be a tool path from tools_json, starting with / (e.g. /page_info)")
   }
   let method = typeof args.method === "string" ? args.method.toUpperCase() : null

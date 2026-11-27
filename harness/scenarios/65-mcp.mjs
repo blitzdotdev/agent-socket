@@ -91,6 +91,12 @@ export default async function () {
     a.ok(foreign.isError && /another relay \(relay\.example\.org\)/.test(foreign.text), "a link on another relay → isError naming it", { text: foreign.text })
     const internal = await tool("call", { link: link.url, path: "/_as_tasks/x" })
     a.ok(internal.isError && /path must be/.test(internal.text), "internal paths can't be called")
+    // A path must stay inside the link: ".." (also as %2e, or with "\\") would
+    // leave /v1/t/<token> and reach other routes, /mcp itself included.
+    for (const path of ["/x/../../../../mcp", "/x/%2e%2e/%2e%2e/%2e%2e/mcp", "/x\\..\\..\\..\\mcp", "/./add", "/x/../add"]) {
+      const esc = await tool("call", { link: link.url, path, method: "POST", body: { jsonrpc: "2.0", id: 1, method: "tools/list" } })
+      a.ok(esc.isError && /path must be/.test(esc.text) && !/HTTP /.test(esc.text), `a path that leaves the link is refused: ${path}`, { text: esc.text.slice(0, 200) })
+    }
     await session.revokeAgentToken(link.token)
     const revoked = await tool("agents_md", { link: link.url })
     a.ok(revoked.isError && revoked.text.startsWith("HTTP 401"), "a revoked link → isError 401", { text: revoked.text })
