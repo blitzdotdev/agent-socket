@@ -21,10 +21,11 @@ Enter run · n refuse · e edit and run · a auto · q end
 | `n` | Refuse it. You can type a note, and it goes to the agent ("keep that, look at Docker instead"). |
 | `e` | Edit it, then run what you typed. The agent is told what actually ran. |
 | `a` | Auto: from now on commands run as they arrive, still shown here. `s` (between commands) goes back to step. |
+| `+` | Add 30 minutes to the session. The link stays the same. |
 | `q`, Ctrl-C at the prompt | End the session. The link stops working at once. |
 | Ctrl-C while a command runs | Stop that command, as in any terminal. The session goes on. |
 
-The link lasts 60 minutes (`--for 2h`, `--for none`). `--relay URL` uses a self-hosted relay. Needs Node.js 22 or newer, on macOS or Linux.
+The link lasts 60 minutes (`--for 2h`, `--for none`; `+` adds 30 minutes while it runs). `--relay URL` uses a self-hosted relay. Needs Node.js 22 or newer, on macOS or Linux.
 
 ## How commands run
 
@@ -32,6 +33,8 @@ The link lasts 60 minutes (`--for 2h`, `--for none`). `--relay URL` uses a self-
 - The terminal is the command's while it runs: `sudo` asks you for your password here, and so does anything else that prompts.
 - A command times out after 300 s unless the agent asks for another limit; a timeout stops it and everything it started.
 - As in a terminal, Ctrl-C doesn't stop a command's background jobs (`cmd &`). They keep running after the command returns, and their output isn't captured.
+- A single output line longer than 2,000 characters (a base64 image, minified JSON) is cut on screen so it can't bury the session; the agent still gets it.
+- If the relay can't be reached, the error says why (no network, DNS, a proxy, or a certificate that isn't valid yet, which usually means the computer's clock is wrong).
 - Output going back to the agent has terminal escapes removed and is cut in the middle if it's long (about 48 KiB is kept), to fit the relay's limit for one result.
 
 The command and the reason come from the agent, so control, bidi and zero-width characters in them are shown as visible escapes (`\u{1b}`) with a warning, never sent to your terminal: what you read is what runs.

@@ -42,8 +42,9 @@ if (args.includes("-h") || args.includes("--help") || args[0] === "help") {
 
 Prints a link to paste into the agent's chat. Each command the agent sends waits
 here: Enter runs it, n refuses it (with an optional note to the agent), e edits
-it, a switches to auto (commands run as they arrive), s back to step.
-Ctrl-C stops a running command; Ctrl-C or q at the prompt ends the session.`)
+it, a switches to auto (commands run as they arrive), s back to step, + adds
+30 minutes to the session. Ctrl-C stops a running command; Ctrl-C or q at the
+prompt ends the session.`)
   process.exit(0)
 }
 if (args.includes("-v") || args.includes("--version")) { out(VERSION); process.exit(0) }
@@ -56,7 +57,7 @@ const forMs = (() => {
   return +m[1] * (m[2] === "h" ? 3_600_000 : 60_000)
 })()
 
-if (!process.stdin.isTTY || !process.stdout.isTTY) die("run this in a terminal: every command waits for you to approve it here.")
+if (!process.stdin.isTTY || !process.stdout.isTTY) die("run this in a terminal window on this machine (Terminal, iTerm, a Linux terminal): every command waits there for you to approve it, so it can't start from a script or an agent's shell.")
 if (typeof WebSocket !== "function") die(`needs Node.js 22 or newer (this is ${process.version}).`)
 
 // The SDK is vendored next to this file (scripts/vendor-sdk.sh).
@@ -141,7 +142,7 @@ const queue = []        // calls waiting their turn
 let busy = false
 let current = null      // the call on screen, from shown until answered
 let cancelPrompt = null // ends the prompt the current call is waiting on
-const endsAt = forMs ? Date.now() + forMs : null
+let endsAt = forMs ? Date.now() + forMs : null
 // Results sent as async task answers. completeTask throws while the relay link
 // is down and is fire-and-forget otherwise, so answers are kept and sent again
 // after each reconnect (the relay keeps the same answer if it gets it twice).
@@ -195,6 +196,7 @@ const keyboard = (on) => {
 process.stdin.on("keypress", (s, key) => {
   if (lineMode) return
   const k = key?.ctrl && key.name === "c" ? "ctrl-c" : key?.name === "return" || key?.name === "enter" ? "enter" : (s || "").toLowerCase()
+  if (k === "+") return extend()
   if (waiter) return waiter(k)
   // Idle: switch modes or end.
   if (k === "ctrl-c" || k === "q") return end("ended")
@@ -244,7 +246,16 @@ async function pump() {
   finally { busy = false; current = null; if (!ending) pump() }
 }
 function idleLine() {
-  out(dim(`Waiting for the agent… (${mode}${mode === "auto" ? ": s for step" : ": a for auto"} · q ends)`))
+  out(dim(`Waiting for the agent… (${mode}${mode === "auto" ? ": s for step" : ": a for auto"}${endsAt ? " · + 30 min" : ""} · q ends)`))
+}
+const hhmm = (t) => new Date(t).toTimeString().slice(0, 5)
+// + adds 30 minutes to a session that has an end time; the link stays the same.
+function extend() {
+  if (!endsAt || ending) return
+  endsAt += 30 * 60_000
+  clearTimeout(endTimer)
+  endTimer = setTimeout(() => end("timer"), endsAt - Date.now())
+  out(green(`+30 min: the session now ends at ${hhmm(endsAt)}.`))
 }
 
 async function handle(call) {
@@ -331,6 +342,26 @@ process.on("SIGINT", () => {
   if (running.interrupts >= 2) killTree(running.child.pid)
 })
 
+// What a command prints is shown here as it comes, but a single line longer
+// than LINE_MAX (a base64 image, minified JSON) is cut on screen so it can't
+// bury the session. The agent still gets the output's head and tail.
+const LINE_MAX = 2000
+function echoer(stream) {
+  let col = 0
+  return (buf) => {
+    let start = 0
+    for (let i = 0; i <= buf.length; i++) {
+      if (i < buf.length && buf[i] !== 10) continue
+      const seg = buf.subarray(start, i)
+      if (col < LINE_MAX) stream.write(seg.subarray(0, LINE_MAX - col))
+      if (col < LINE_MAX && col + seg.length >= LINE_MAX && seg.length > LINE_MAX - col) stream.write(dim(" [… long line cut here; the agent gets it]"))
+      col += seg.length
+      if (i < buf.length) { stream.write("\n"); col = 0 }
+      start = i + 1
+    }
+  }
+}
+
 function exec(cmd, cwd, timeoutS) {
   return new Promise((resolve) => {
     try { if (!fs.statSync(cwd).isDirectory()) throw 0 } catch { return resolve({ status: "error", error: `no such folder: ${cwd}` }) }
@@ -350,8 +381,9 @@ function exec(cmd, cwd, timeoutS) {
     catch (e) { keyboard(true); return resolve({ status: "error", error: e.message }) }
     running = { child, interrupts: 0, timedOut: false }
     const timer = setTimeout(() => { running.timedOut = true; out(yellow(`\n(timed out after ${timeoutS} s; stopping it)`)); killTree(child.pid) }, timeoutS * 1000)
-    child.stdout.on("data", (d) => { process.stdout.write(d); keep(d) })
-    child.stderr.on("data", (d) => { process.stderr.write(d); keep(d) })
+    const echoOut = echoer(process.stdout), echoErr = echoer(process.stderr)
+    child.stdout.on("data", (d) => { echoOut(d); keep(d) })
+    child.stderr.on("data", (d) => { echoErr(d); keep(d) })
     child.on("error", (e) => { running.error = e.message })
     // A background job (`server &`) keeps the output pipes open after the
     // command itself has exited; give it a moment, then stop reading.
@@ -413,6 +445,30 @@ async function end(why) {
   process.exit(0)
 }
 
+// Why the relay can't be reached. The WebSocket error says nothing useful, so
+// ask over plain HTTPS, whose error carries the cause (TLS, DNS, refused).
+async function relayProblem() {
+  let res
+  try { res = await fetch(RELAY + "/", { signal: AbortSignal.timeout(8000) }) }
+  catch (e) {
+    const code = e.cause?.code || e.cause?.name || e.name || ""
+    const why = e.cause?.message || e.message
+    let hint = ""
+    if (code === "CERT_NOT_YET_VALID" || code === "CERT_HAS_EXPIRED") {
+      hint = `This computer's clock says ${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC. If that's wrong, set the right time and try again${process.platform === "darwin" ? " (System Settings → General → Date & Time, or: sudo sntp -sS time.apple.com)" : ""}.`
+    } else if (/^CERT_|_CERT|SELF_SIGNED|UNABLE_TO_VERIFY|ALTNAME/.test(code)) {
+      hint = "Something between you and the relay presents another certificate (a proxy or filter that inspects HTTPS)."
+    } else if (code === "ENOTFOUND" || code === "EAI_AGAIN") {
+      hint = "The relay's name doesn't resolve: check the network connection or DNS."
+    } else if (/ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|CONNECT_TIMEOUT|TimeoutError/.test(code)) {
+      hint = "No connection to the relay: check the network, a firewall, or a VPN."
+    }
+    if (process.env.HTTPS_PROXY || process.env.https_proxy) hint += `${hint ? " " : ""}A proxy is set (HTTPS_PROXY), and Node's WebSocket doesn't use it.`
+    return `\n  reason: ${why}${code && !why.includes(code) ? ` (${code})` : ""}${hint ? `\n  ${hint}` : ""}`
+  }
+  return `\n  The relay answers over HTTPS (${res.status}) but the WebSocket didn't open: a proxy or firewall may block WebSockets.`
+}
+
 out(bold(`agent-socket shell ${VERSION}`) + dim(` · ${os.userInfo().username}@${os.hostname()} · ${SHELL}`))
 const backoff = exponentialBackoff()
 try {
@@ -439,12 +495,12 @@ try {
     },
   })
 } catch (e) {
-  die(`couldn't reach the relay at ${RELAY}: ${e.message}`)
+  die(`couldn't reach the relay at ${RELAY}: ${e.message}${await relayProblem()}`)
 }
 const minted = await session.mintAgentToken({ label: `shell ${os.hostname()}` })
 showLink(minted.url, false)
-out(dim(`Paste it into your agent's chat. ${endsAt ? `Ends at ${new Date(endsAt).toTimeString().slice(0, 5)} (--for ${FOR})` : "No time limit"} · q or Ctrl-C ends it now.`))
+out(dim(`Paste it into your agent's chat. ${endsAt ? `Ends at ${hhmm(endsAt)} (--for ${FOR}; + adds 30 min)` : "No time limit"} · q or Ctrl-C ends it now.`))
 out(dim("Every command waits for you here."))
-if (endsAt) endTimer = setTimeout(() => end("timer"), forMs)
+if (endsAt) endTimer = setTimeout(() => end("timer"), endsAt - Date.now())
 keyboard(true)
 idleLine()

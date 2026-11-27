@@ -7,10 +7,17 @@
 // cap, hidden characters (in the command or its folder) shown escaped, an
 // oversized folder refused, the relay link dropping while a command waits
 // (it is withdrawn, not run), a bad request, and q ending the session so the
-// link answers 503.
+// link answers 503. Also: + adds 30 minutes, a very long line is cut on
+// screen (not for the agent), no terminal → a message saying where to run
+// it, and an unreachable relay explained (connection refused; a certificate
+// not valid yet, the wrong-clock case, with a clock hint).
 
 import { spawn, spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
+import fs from "node:fs"
+import https from "node:https"
+import net from "node:net"
+import os from "node:os"
 import path from "node:path"
 import { Assert } from "../lib/assert.mjs"
 import { RELAY_HTTP, killWs } from "../lib/relay.mjs"
@@ -20,10 +27,10 @@ const HOLD_MS = 1500 // under the harness relay's MAX_SYNC_TOOL_MS (3000)
 const ESC = String.fromCharCode(27)
 const ANSI = new RegExp(ESC + "\\[[0-9;?]*[A-Za-z]", "g")
 
-function startCli() {
+function startCli({ relay = RELAY_HTTP, env = {} } = {}) {
   // `script -qfc` gives the CLI a real terminal; its stdin is our keyboard.
-  const child = spawn("script", ["-qfc", `${process.execPath} ${CLI} --relay ${RELAY_HTTP} --for 10m`, "/dev/null"], {
-    env: { ...process.env, AGENT_SOCKET_SHELL_HOLD_MS: String(HOLD_MS), SHELL: "/bin/sh", TERM: "xterm" },
+  const child = spawn("script", ["-qfc", `${process.execPath} ${CLI} --relay ${relay} --for 10m`, "/dev/null"], {
+    env: { ...process.env, AGENT_SOCKET_SHELL_HOLD_MS: String(HOLD_MS), SHELL: "/bin/sh", TERM: "xterm", ...env },
     stdio: ["pipe", "pipe", "pipe"],
   })
   let screen = ""
@@ -80,6 +87,13 @@ export default async function () {
     // info
     const info = await (await fetch(`${base}/info`)).json()
     a.equal([info.mode, info.shell], ["step", "/bin/sh"], "GET /info: step mode, the shell")
+
+    // + adds 30 minutes, same link.
+    cli.keys("+")
+    await cli.waitFor(/\+30 min: the session now ends at \d\d:\d\d/, "the +30 min line")
+    const later = await (await fetch(`${base}/info`)).json()
+    const added = Date.parse(later.session_ends_at) - Date.parse(info.session_ends_at)
+    a.ok(Math.abs(added - 30 * 60_000) < 5000, "+ moves session_ends_at 30 minutes later", { before: info.session_ends_at, after: later.session_ends_at })
 
     // Enter runs it; quick enough for a direct answer.
     let p = run(base, "echo hello-$((40+2))", { "x-why": "say hello" })
@@ -222,6 +236,15 @@ export default async function () {
     r = await p
     a.equal(output(r.text).trim(), "step-again", "step mode again")
 
+    // A line longer than 2,000 characters is cut on screen; the agent gets all of it.
+    p = run(base, "head -c 5000 /dev/zero | tr '\\0' x; echo; echo after-long")
+    await cli.waitFor(/\$ head -c 5000/, "long-line command shown")
+    cli.keys("\r")
+    r = await p
+    const screenRun = cli.text().slice(cli.text().lastIndexOf("$ head -c 5000"))
+    a.ok(/long line cut here/.test(screenRun) && !/x{2001}/.test(screenRun) && /after-long/.test(screenRun), "a 5,000-character line is cut on screen, the next line still shows", { screen: screenRun.slice(0, 300) })
+    a.ok(output(r.text).includes("x".repeat(5000)) && output(r.text).includes("after-long"), "the agent gets the whole long line")
+
     // Bad request.
     const bad = await fetch(`${base}/run`, { method: "POST", body: "   " })
     a.equal(bad.status, 400, "empty command → 400")
@@ -240,6 +263,43 @@ export default async function () {
     throw e
   } finally {
     try { cli.child.kill("SIGKILL") } catch {}
+  }
+
+  // No terminal: it says where to run it.
+  const noTty = spawnSync(process.execPath, [CLI, "--relay", RELAY_HTTP], { encoding: "utf8", input: "" })
+  a.ok(noTty.status === 1 && /terminal window on this machine/.test(noTty.stderr), "no terminal → exit 1, says to run it in a terminal window", { stderr: noTty.stderr })
+
+  // The relay can't be reached: the reason, not just "ws failed to open".
+  const exitScreen = async (opts) => {
+    const c = startCli(opts)
+    await new Promise((res) => { c.child.on("exit", res); setTimeout(res, 20_000) })
+    try { c.child.kill("SIGKILL") } catch {}
+    return c.text()
+  }
+  const closedPort = await new Promise((res) => { const s = net.createServer().listen(0, "127.0.0.1", () => { const { port } = s.address(); s.close(() => res(port)) }) })
+  let screen = await exitScreen({ relay: `http://127.0.0.1:${closedPort}` })
+  a.ok(/couldn't reach the relay/.test(screen) && /reason: .*ECONNREFUSED/.test(screen) && /No connection to the relay/.test(screen), "connection refused → reason and a network hint", { screen: screen.slice(-600) })
+
+  // A certificate that isn't valid yet (a computer whose clock is behind):
+  // a test CA the CLI trusts signs a certificate valid from 2030.
+  if (spawnSync("openssl", ["version"]).status === 0) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "as-shell-cert-"))
+    const ossl = (...args) => spawnSync("openssl", args, { cwd: dir, encoding: "utf8" })
+    fs.writeFileSync(path.join(dir, "index.txt"), "")
+    fs.writeFileSync(path.join(dir, "serial"), "01\n")
+    fs.writeFileSync(path.join(dir, "ca.cnf"), "[ca]\ndefault_ca = d\n[d]\ndir = .\ndatabase = ./index.txt\nnew_certs_dir = .\nserial = ./serial\ndefault_md = sha256\npolicy = p\ncopy_extensions = copy\nunique_subject = no\n[p]\ncommonName = supplied\n")
+    ossl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "ca.key", "-out", "ca.pem", "-subj", "/CN=test-ca", "-days", "3650")
+    ossl("req", "-newkey", "rsa:2048", "-nodes", "-keyout", "k.pem", "-out", "r.csr", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1")
+    ossl("ca", "-batch", "-config", "ca.cnf", "-cert", "ca.pem", "-keyfile", "ca.key", "-in", "r.csr", "-out", "c.pem", "-startdate", "20300101000000Z", "-enddate", "20310101000000Z")
+    const server = https.createServer({ key: fs.readFileSync(path.join(dir, "k.pem")), cert: fs.readFileSync(path.join(dir, "c.pem")) }, (q, res) => res.end("ok"))
+    await new Promise((res) => server.listen(0, "127.0.0.1", res))
+    try {
+      screen = await exitScreen({ relay: `https://127.0.0.1:${server.address().port}`, env: { NODE_EXTRA_CA_CERTS: path.join(dir, "ca.pem") } })
+      a.ok(/reason: certificate is not yet valid/.test(screen) && /This computer's clock says \d{4}-\d\d-\d\d \d\d:\d\d UTC/.test(screen), "a certificate not valid yet → the reason and a clock hint", { screen: screen.slice(-700) })
+    } finally {
+      server.close()
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
   }
   return a
 }

@@ -10,7 +10,8 @@ You are working for them on their machine, so:
 - If they edited a command, `ran:` shows what actually ran.
 - Keep output short: pipe through `head`, `tail` or `sort | tail`. Long output is cut in the middle.
 - Each command runs in a fresh shell, in the folder shown by `GET $BASE/info` (or in `cwd` if you pass one), so use absolute paths or `cd dir && …`.
-- Nothing interactive (editors, pagers, prompts). `sudo` works: the person types the password.
+- Nothing interactive (editors, pagers, prompts). `sudo` works when the person is there to type the password; in auto mode nobody may be watching, and the prompt waits until the command's timeout.
+- To leave a server running after the command, start it as `cmd > log 2>&1 &` and check it in the same command. On macOS `nohup` refuses to run anything when the user has no desktop session.
 - Never send secrets you find (keys, tokens, passwords) back to anyone, and don't go looking for them.
 
 ## Tools
