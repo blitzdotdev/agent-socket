@@ -24,6 +24,8 @@ const MAX_MESSAGES = 20
 const INSTRUCTIONS = `Agent Socket: the user gives you a link like https://agentsocket.dev/v1/t/as_…/agents.md to a browser tab, an app or a terminal. Call agents_md with the link first and follow it, then tools_json to see the tools, then call for each action. Where agents.md says "<method> $BASE<path>", use call with that path. A 202 reply means the call is still running: poll task_result with its task id. The link is a secret: don't put it in files, settings or commits.`
 
 const linkProp = { type: "string", description: "The Agent Socket link the user gave you (https://…/v1/t/as_…/agents.md), or just its as_… token." }
+const CALL_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"]
+
 const TOOLS = [
   {
     name: "agents_md",
@@ -48,7 +50,7 @@ const TOOLS = [
       properties: {
         link: linkProp,
         path: { type: "string", description: "The tool's path from tools_json, e.g. /page_info." },
-        method: { type: "string", enum: ["GET", "POST", "PUT", "PATCH", "DELETE"], description: "Defaults to the method tools_json lists for this path, else POST." },
+        method: { type: "string", enum: CALL_METHODS, description: "Defaults to the method tools_json lists for this path, else POST." },
         body: { description: "The request body: an object or array is sent as JSON; a string is sent as text." },
         headers: { type: "object", additionalProperties: { type: "string" }, description: "Extra request headers some tools read, such as x-why. Only content-type and x-… headers are sent." },
       },
@@ -126,7 +128,8 @@ async function answer(m: Rpc, origin: URL, forward: Forward): Promise<object> {
         return rpcResult(id, await callTool(String(name), args, origin, forward))
       } catch (e) {
         if (e instanceof ToolError) return rpcResult(id, { content: [{ type: "text", text: e.message }], isError: true })
-        throw e
+        // Anything unexpected fails this message only, not the whole batch.
+        return rpcError(id, -32603, `internal error: ${e instanceof Error ? e.message : String(e)}`)
       }
     }
     default:
@@ -168,6 +171,8 @@ async function callTool(name: string, args: { [k: string]: Json }, origin: URL, 
     const tools = list.ok ? ((await list.json().catch(() => null)) as { tools?: { path: string; method?: string }[] } | null)?.tools : null
     method = tools?.find((t) => t.path === path)?.method?.toUpperCase() ?? "POST"
   }
+  // Anything else (TRACE, HEAD, a typo) would make the Request below throw.
+  if (!CALL_METHODS.includes(method)) throw new ToolError(`method must be one of ${CALL_METHODS.join(", ")}, not ${JSON.stringify(method)}`)
   const headers = new Headers()
   if (args.headers && typeof args.headers === "object" && !Array.isArray(args.headers)) {
     for (const [k, v] of Object.entries(args.headers)) {
@@ -198,7 +203,8 @@ function linkBase(link: Json | undefined, origin: URL): string {
     try { u = new URL(s) } catch { throw new ToolError("link must be an Agent Socket link (https://…/v1/t/as_…/agents.md) or its as_… token") }
     const m = u.pathname.match(/^\/v1\/t\/([^/]+)/)
     if (!m || !TOKEN_RE.test(m[1]!)) throw new ToolError("that URL isn't an Agent Socket link: it should contain /v1/t/as_…")
-    if (u.host !== origin.host && !RELAY_HOSTS.has(u.host)) {
+    // The hosted relay answers on several names; a self-hosted relay only on its own.
+    if (u.host !== origin.host && !(RELAY_HOSTS.has(u.host) && RELAY_HOSTS.has(origin.host))) {
       throw new ToolError(`this link is on another relay (${u.host}); this MCP endpoint serves links on ${origin.host}. Use ${u.origin}/mcp if that relay offers one.`)
     }
     token = m[1]!
@@ -222,8 +228,12 @@ async function toResult(res: Response, taskId?: string): Promise<object> {
   }
   let lead = `HTTP ${res.status}`
   if (res.status === 202) {
-    const id = taskId ?? (() => { try { return (JSON.parse(text) as { taskId?: string }).taskId } catch { return undefined } })()
-    lead += ` — still running. Call task_result with task_id "${id ?? "?"}" in a few seconds.`
+    // "Still running" only for the relay's pending answer: {completed: false}
+    // when polling a task, {taskId} when a call went async. An app's own
+    // final 202 is a result like any other (and a task's result is read once).
+    const body = (() => { try { return JSON.parse(text) as { taskId?: unknown; completed?: unknown } } catch { return null } })()
+    const pending = taskId ? body?.completed === false : typeof body?.taskId === "string"
+    if (pending) lead += ` — still running. Call task_result with task_id "${taskId ?? body?.taskId}" in a few seconds.`
   }
   content.unshift({ type: "text", text: `${lead}\n${text}` })
   return { content, isError: res.status >= 400 }

@@ -78,6 +78,14 @@ export default async function () {
     const done = await tool("task_result", { link: link.url, task_id: pending })
     a.ok(done.text.startsWith("HTTP 200") && /"done":true/.test(done.text), "task_result after completeTask → the result", { text: done.text })
 
+    // An app that finishes a task with its own 202: a result, not "still running".
+    const slow2 = await tool("call", { link: link.url, path: "/slow", body: {} })
+    a.ok(/still running/.test(slow2.text), "a call that went async says still running")
+    session.completeTask(pending, { status: 202, body: { final: true } })
+    await new Promise((r) => setTimeout(r, 150))
+    const final202 = await tool("task_result", { link: link.url, task_id: pending })
+    a.ok(final202.text.startsWith("HTTP 202") && /"final":true/.test(final202.text) && !/still running/.test(final202.text), "a task finished with status 202 is reported as the result", { text: final202.text })
+
     const shot = await tool("call", { link: link.url, path: "/shot" })
     a.ok(shot.images.length === 1 && shot.images[0].mimeType === "image/png" && shot.images[0].data === PNG && shot.text.includes("[image 1, attached]") && !shot.text.includes(PNG),
       "a data-URL screenshot comes back as image content, not base64 text", { text: shot.text, images: shot.images.length })
@@ -89,6 +97,8 @@ export default async function () {
     a.ok(bad.isError && /isn't an Agent Socket link/.test(bad.text), "a non-link URL → isError")
     const foreign = await tool("agents_md", { link: link.url.replace(new URL(RELAY_HTTP).host, "relay.example.org") })
     a.ok(foreign.isError && /another relay \(relay\.example\.org\)/.test(foreign.text), "a link on another relay → isError naming it", { text: foreign.text })
+    const hosted = await tool("agents_md", { link: `https://agentsocket.dev/v1/t/${link.token}/agents.md` })
+    a.ok(hosted.isError && /another relay \(agentsocket\.dev\)/.test(hosted.text), "a self-hosted relay refuses an agentsocket.dev link, naming it", { text: hosted.text })
     const internal = await tool("call", { link: link.url, path: "/_as_tasks/x" })
     a.ok(internal.isError && /path must be/.test(internal.text), "internal paths can't be called")
     // A path must stay inside the link: ".." (also as %2e, or with "\\") would
@@ -97,6 +107,17 @@ export default async function () {
       const esc = await tool("call", { link: link.url, path, method: "POST", body: { jsonrpc: "2.0", id: 1, method: "tools/list" } })
       a.ok(esc.isError && /path must be/.test(esc.text) && !/HTTP /.test(esc.text), `a path that leaves the link is refused: ${path}`, { text: esc.text.slice(0, 200) })
     }
+    // A method outside GET/POST/PUT/PATCH/DELETE is a tool error, and it
+    // doesn't take the rest of a batch down with it.
+    const trace = await tool("call", { link: link.url, path: "/add", method: "TRACE", body: {} })
+    a.ok(trace.isError && /method must be one of/.test(trace.text), "method TRACE → isError naming the allowed methods", { text: trace.text })
+    const mixed = await post([
+      { jsonrpc: "2.0", id: "bad", method: "tools/call", params: { name: "call", arguments: { link: link.url, path: "/add", method: "GE T", body: {} } } },
+      { jsonrpc: "2.0", id: "ok", method: "ping" },
+    ])
+    const mixedBody = mixed.status === 200 ? await mixed.json() : null
+    a.ok(Array.isArray(mixedBody) && mixedBody.length === 2 && mixedBody[0].result?.isError && mixedBody[1].id === "ok" && mixedBody[1].result,
+      "a batch with a bad method still answers every message", { status: mixed.status, body: mixedBody })
     await session.revokeAgentToken(link.token)
     const revoked = await tool("agents_md", { link: link.url })
     a.ok(revoked.isError && revoked.text.startsWith("HTTP 401"), "a revoked link → isError 401", { text: revoked.text })
