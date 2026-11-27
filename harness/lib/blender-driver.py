@@ -94,6 +94,11 @@ while True:
         s = scripts.get(c["n"])
         bpy.data.texts[s.text_name].from_string(c["code"])
         emit("edited", n=c["n"])
+    elif op == "preview":
+        # What the review popup would show for script n (it isn't drawn in
+        # background mode): its rows, lines left out, and whether it's all there.
+        rows, more, complete = A._preview(scripts.get(c["n"]))
+        emit("preview", n=c["n"], rows=rows, more=more, complete=complete)
     elif op == "objects":
         emit("objects", names=sorted(o.name for o in bpy.data.objects))
     else:

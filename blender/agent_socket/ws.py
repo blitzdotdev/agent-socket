@@ -217,6 +217,10 @@ class WebSocket:
                     self._send(OP_CLOSE, payload[:2], timeout=2.0)
                 except OSError:
                     pass
+                # Messages that came before the close in this read are still
+                # delivered; the next recv() raises (self.closed is set).
+                if out:
+                    return out
                 raise WsClosed(code, reason)
             elif opcode in (OP_TEXT, OP_BINARY, OP_CONT):
                 if opcode != OP_CONT:

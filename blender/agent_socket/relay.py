@@ -72,6 +72,7 @@ class Call:
         self.gen = gen
         self.state = "pending"
         self.task_id = None
+        self.acked = False      # the 202 that made it async went out on the socket
 
 
 class Link:
@@ -134,7 +135,10 @@ class Link:
                 limit = TASK_LIMIT
             else:
                 return False
-        status, body, headers = build(limit)
+        try:
+            status, body, headers = build(limit)
+        except Exception as e:  # noqa: BLE001 - the agent must get an answer either way
+            status, body, headers = 500, {"error": {"code": "handler_error", "message": f"{type(e).__name__}: {e}"[:2000]}}, None
         with self._lock:
             if call.state == "replying":
                 frame = {"type": "tool_reply", "id": call.id, "status": status, "body": body}
@@ -286,7 +290,9 @@ class Link:
             if self.state == "connected":
                 self.state = "reconnecting"
             for cid, c in list(self._calls.items()):
-                if c.state in ("pending", "replying"):
+                # An async call whose 202 never left this socket is one the
+                # agent was told to retry: keeping it would run it twice.
+                if c.state in ("pending", "replying") or (c.state == "async" and not c.acked):
                     c.state = "dropped"
                     del self._calls[cid]
             # Frames queued for the dead socket: answers are resent from
@@ -322,7 +328,7 @@ class Link:
             if ping_sent_at is not None and now - ping_sent_at > DEAD_S:
                 ws.close(4000, "dead heartbeat")
                 raise WsClosed(1006, "no heartbeat answer from the relay")
-            self._promote(now)
+            self._promote(ws, now)
             for text in ws.recv(0.05):
                 try:
                     m = json.loads(text)
@@ -345,15 +351,20 @@ class Link:
         self.stopped_cleanly = ws.close(1000, "stopped", wait=2.0)
         self._ws = None
 
-    def _promote(self, now):
+    def _promote(self, ws, now):
         # Calls not answered within HOLD_S: the agent gets 202 + a task id
-        # now, and the answer later as task_complete.
+        # now, and the answer later as task_complete. The 202 is sent here,
+        # not queued, so `acked` says whether the agent really has the task.
+        promoted = []
         with self._lock:
             for c in self._calls.values():
                 if c.state == "pending" and now - c.received >= HOLD_S:
                     c.state = "async"
                     c.task_id = "bl_" + secrets.token_urlsafe(12)
-                    self._out.put(json.dumps({"type": "tool_reply", "id": c.id, "status": 202, "taskId": c.task_id, "body": {"taskId": c.task_id}}))
+                    promoted.append(c)
+        for c in promoted:
+            ws.send_text(json.dumps({"type": "tool_reply", "id": c.id, "status": 202, "taskId": c.task_id, "body": {"taskId": c.task_id}}))
+            c.acked = True
 
     def _finish(self):
         # Always also send `end` with the secret: it ends a session held for

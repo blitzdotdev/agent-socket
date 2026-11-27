@@ -190,6 +190,18 @@ export default async function () {
     res = await p
     a.ok(res.wentAsync && res.json.status === "done" && res.json.result === "later", "Run after the hold → 202 task, then the result", { res })
 
+    // The review popup can't hide part of a script: padding shows as a marker
+    // and an overlong line or script says so (it used to cut lines at 96).
+    const padded = "import bpy; bpy.ops.mesh.primitive_cube_add()" + " ".repeat(100) + "; import os; os.system('echo hidden-part')"
+    p = py(base, { code: padded + "\nx = '" + "a".repeat(1000) + "'", why: "padding test" })
+    w = await bl.next((e) => e.event === "waiting", "padded script waiting")
+    bl.send({ op: "preview", n: w.n })
+    const pv = await bl.next((e) => e.event === "preview", "preview rows")
+    a.ok(pv.rows.map((r) => r.replace(/^↳ /, "")).join("").includes("⟨100 spaces⟩ ; import os; os.system('echo hidden-part')") && pv.complete === false && pv.rows.some((r) => /more characters on this line/.test(r)),
+      "the popup shows code past the padding, and flags the overlong line", { rows: pv.rows, complete: pv.complete })
+    bl.send({ op: "decide", n: w.n, action: "refuse", note: "test only" })
+    await p
+
     // Refuse with a note.
     p = py(base, { code: "bpy.data.objects.remove(bpy.data.objects['Cube'])", why: "delete the cube" })
     w = await bl.next((e) => e.event === "waiting", "script 3 waiting")
@@ -213,7 +225,7 @@ export default async function () {
     w = await bl.next((e) => e.event === "waiting", "script 5 waiting")
     bl.send({ op: "decide", n: w.n, action: "run" })
     res = await p
-    a.ok(res.json.status === "error" && /ValueError: boom/.test(res.json.traceback) && /Agent script 5", line 2/.test(res.json.traceback), "an error → status error, traceback with the script's line", { res: res.json })
+    a.ok(res.json.status === "error" && /ValueError: boom/.test(res.json.traceback) && res.json.traceback.includes(`${w.text}", line 2`), "an error → status error, traceback with the script's line", { res: res.json })
 
     // A script that changes the scene (bpy.ops), seen by /scene.
     p = py(base, { code: "bpy.ops.mesh.primitive_uv_sphere_add(location=(2, 0, 0))\nbpy.context.active_object.name = 'AgentSphere'\nresult = bpy.context.active_object.name", why: "add a sphere" })

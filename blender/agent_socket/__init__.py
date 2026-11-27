@@ -5,6 +5,7 @@
 # Top bar: Connect → the link is copied → paste it into the agent's chat.
 # While connected: "● AI connected · last action 8s ago", Copy link, Stop.
 
+import re
 import atexit
 import time
 
@@ -165,12 +166,36 @@ class AGENT_SOCKET_OT_open_script(bpy.types.Operator):
         return {"FINISHED"}
 
 
-def _preview(s, lines=14, width=96):
+_SPACES = re.compile(r"[ \t]{8,}")
+
+
+def _preview(s, rows_max=18, width=96, wrap_max=4):
+    """The script as popup rows. Long lines wrap (never cut silently) and runs
+    of 8+ spaces show as a marker, so padding can't push code out of sight.
+    Returns (rows, lines_not_shown, complete): complete is False when any part
+    of the script isn't in the rows."""
     text = bpy.data.texts.get(s.text_name)
     code = text.as_string() if text else s.code
-    rows = code.splitlines()
-    out = [scripts.escape_hidden(r)[:width] for r in rows[:lines]]
-    return out, len(rows) - len(out)
+    lines = code.splitlines()
+    out, complete, shown = [], True, 0
+    for line in lines:
+        if len(out) >= rows_max:
+            break
+        shown += 1
+        line = _SPACES.sub(lambda m: f" ⟨{len(m.group(0))} spaces⟩ ", scripts.escape_hidden(line))
+        parts = [line[i:i + width] for i in range(0, len(line), width)] or [""]
+        if len(parts) > wrap_max:
+            rest = sum(len(p) for p in parts[wrap_max:])
+            parts = parts[:wrap_max]
+            parts[-1] += f" … (+{rest} more characters on this line)"
+            complete = False
+        for i, part in enumerate(parts):
+            if len(out) >= rows_max:
+                complete = False
+                break
+            out.append(("↳ " if i else "") + part)
+    more = len(lines) - shown
+    return out, more, complete and more == 0
 
 
 class AGENT_SOCKET_PT_review(bpy.types.Panel):
@@ -194,16 +219,18 @@ class AGENT_SOCKET_PT_review(bpy.types.Panel):
             return
         col.label(text=f"The AI wants to run a script: {s.text_name}", icon="SCRIPT")
         why = scripts.escape_hidden(s.why) or "(no reason given)"
-        for i in range(0, min(len(why), 400), 90):
+        for i in range(0, len(why), 90):
             col.label(text=("Why: " if i == 0 else "        ") + why[i:i + 90])
         if s.hidden_chars:
             col.label(text="This script or its reason contains hidden characters, shown as \\u{…}. Look carefully.", icon="ERROR")
         box = col.box().column(align=True)
-        rows, more = _preview(s)
+        rows, more, complete = _preview(s)
         for r in rows:
             box.label(text=r or " ")
         if more > 0:
             box.label(text=f"… {more} more lines")
+        if not complete:
+            col.label(text="Not all of this script is shown above. Open the full script before you Run it.", icon="ERROR")
         text = bpy.data.texts.get(s.text_name)
         if text and text.as_string().rstrip() != s.code.rstrip():
             col.label(text="You edited this script. Run runs your version, and the AI is told.", icon="GREASEPENCIL")
