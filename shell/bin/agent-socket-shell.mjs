@@ -346,16 +346,24 @@ process.on("SIGINT", () => {
 // bury the session. The agent still gets the output's head and tail.
 const LINE_MAX = 2000
 function echoer(stream) {
-  let col = 0
+  let col = 0, marked = false   // bytes shown on this line; its cut marker was written
+  // Where to cut `seg` so it ends on a whole UTF-8 character and not inside a
+  // terminal escape (an unfinished one would swallow the marker).
+  const safeEnd = (seg, end) => {
+    while (end > 0 && (seg[end] & 0xc0) === 0x80) end--
+    const esc = seg.lastIndexOf(0x1b, end - 1)
+    if (esc >= 0 && !/[@-~]/.test(seg.subarray(esc + 1, end).toString("latin1").replace(/^\[[0-?]*[ -/]*/, ""))) return esc
+    return end
+  }
   return (buf) => {
     let start = 0
     for (let i = 0; i <= buf.length; i++) {
       if (i < buf.length && buf[i] !== 10) continue
       const seg = buf.subarray(start, i)
-      if (col < LINE_MAX) stream.write(seg.subarray(0, LINE_MAX - col))
-      if (col < LINE_MAX && col + seg.length >= LINE_MAX && seg.length > LINE_MAX - col) stream.write(dim(" [… long line cut here; the agent gets it]"))
+      if (col < LINE_MAX) stream.write(seg.length > LINE_MAX - col ? seg.subarray(0, safeEnd(seg, LINE_MAX - col)) : seg)
+      if (!marked && col + seg.length > LINE_MAX) { stream.write(dim(" [… long line cut here; the agent gets it]")); marked = true }
       col += seg.length
-      if (i < buf.length) { stream.write("\n"); col = 0 }
+      if (i < buf.length) { stream.write("\n"); col = 0; marked = false }
       start = i + 1
     }
   }

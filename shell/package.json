@@ -1,6 +1,6 @@
 {
   "name": "@agent-socket/shell",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "type": "module",
   "license": "Apache-2.0",
   "description": "Let an AI agent anywhere run shell commands on your machine through an agent-socket link, each one shown in your terminal and run only when you say so.",
@@ -16,6 +16,7 @@
   },
   "files": [
     "README.md",
+    "LICENSE",
     "agents.md",
     "bin/agent-socket-shell.mjs",
     "lib/"
