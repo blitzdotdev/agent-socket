@@ -152,7 +152,7 @@ function complete(taskId, text) {
   answered.push([taskId, text])
   if (answered.length > 100) answered.shift()
   try { session.completeTask(taskId, { status: 200, body: text, headers: { "content-type": "text/plain; charset=utf-8" } }) }
-  catch { out(dim("  (the relay link is down; the result goes to the agent when it reconnects)")) }
+  catch { if (!ending) out(dim("  (the relay link is down; the result goes to the agent when it reconnects)")) }
 }
 function resendAnswers() {
   for (const [taskId, text] of answered) {
@@ -253,8 +253,7 @@ const hhmm = (t) => new Date(t).toTimeString().slice(0, 5)
 function extend() {
   if (!endsAt || ending) return
   endsAt += 30 * 60_000
-  clearTimeout(endTimer)
-  endTimer = setTimeout(() => end("timer"), endsAt - Date.now())
+  armEnd()
   out(green(`+30 min: the session now ends at ${hhmm(endsAt)}.`))
 }
 
@@ -428,6 +427,13 @@ function showLink(url, changed) {
 }
 
 let endTimer = null
+// Node runs a timer longer than 2^31-1 ms (~24.8 days) at once, so a long
+// --for re-arms in steps.
+function armEnd() {
+  clearTimeout(endTimer)
+  const left = endsAt - Date.now()
+  endTimer = left <= 0 ? setTimeout(() => end("timer"), 0) : setTimeout(() => (Date.now() >= endsAt ? end("timer") : armEnd()), Math.min(left, 2 ** 31 - 1))
+}
 async function end(why) {
   if (ending) return
   ending = true
@@ -501,6 +507,6 @@ const minted = await session.mintAgentToken({ label: `shell ${os.hostname()}` })
 showLink(minted.url, false)
 out(dim(`Paste it into your agent's chat. ${endsAt ? `Ends at ${hhmm(endsAt)} (--for ${FOR}; + adds 30 min)` : "No time limit"} · q or Ctrl-C ends it now.`))
 out(dim("Every command waits for you here."))
-if (endsAt) endTimer = setTimeout(() => end("timer"), endsAt - Date.now())
+if (endsAt) armEnd()
 keyboard(true)
 idleLine()

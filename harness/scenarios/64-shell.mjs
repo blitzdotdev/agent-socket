@@ -27,9 +27,9 @@ const HOLD_MS = 1500 // under the harness relay's MAX_SYNC_TOOL_MS (3000)
 const ESC = String.fromCharCode(27)
 const ANSI = new RegExp(ESC + "\\[[0-9;?]*[A-Za-z]", "g")
 
-function startCli({ relay = RELAY_HTTP, env = {} } = {}) {
+function startCli({ relay = RELAY_HTTP, env = {}, forTime = "10m" } = {}) {
   // `script -qfc` gives the CLI a real terminal; its stdin is our keyboard.
-  const child = spawn("script", ["-qfc", `${process.execPath} ${CLI} --relay ${relay} --for 10m`, "/dev/null"], {
+  const child = spawn("script", ["-qfc", `${process.execPath} ${CLI} --relay ${relay} --for ${forTime}`, "/dev/null"], {
     env: { ...process.env, AGENT_SOCKET_SHELL_HOLD_MS: String(HOLD_MS), SHELL: "/bin/sh", TERM: "xterm", ...env },
     stdio: ["pipe", "pipe", "pipe"],
   })
@@ -263,6 +263,20 @@ export default async function () {
     throw e
   } finally {
     try { cli.child.kill("SIGKILL") } catch {}
+  }
+
+  // A --for longer than Node's timer limit (~24.8 days) doesn't end at once.
+  const long = startCli({ forTime: "600h" })
+  try {
+    const lm = await long.waitFor(/(https?:\/\/\S+\/agents\.md)/, "the 600h link", 20_000)
+    await new Promise((r) => setTimeout(r, 2500))
+    const li = await (await fetch(lm[1].replace(/\/agents\.md$/, "/info"))).json()
+    const hours = (Date.parse(li.session_ends_at) - Date.now()) / 3_600_000
+    a.ok(long.child.exitCode === null && !/Time's up/.test(long.text()) && hours > 599 && hours <= 600, "--for 600h keeps running, ends ~600 h from now", { hours, screen: long.text().slice(-300) })
+  } finally {
+    try { long.keys("q") } catch {}
+    await new Promise((r) => { long.child.on("exit", r); setTimeout(r, 4000) })
+    try { long.child.kill("SIGKILL") } catch {}
   }
 
   // No terminal: it says where to run it.
