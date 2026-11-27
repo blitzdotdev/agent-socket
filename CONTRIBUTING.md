@@ -32,7 +32,11 @@ To run the relay on its own: `npm run dev` (port 8787). Layout and deploy notes 
 
 ## Changing the SDK
 
-The extension ships a copy of the compiled SDK in `chrome-extension/lib/sdk/`. After changing `sdk/src`, run `npm run build` and commit the updated copy; CI fails if it is stale.
+The extension and the shell each ship a copy of the compiled SDK, in `chrome-extension/lib/sdk/` and `shell/lib/sdk/`. After changing `sdk/src`, run `npm run build` and commit the updated copies; CI fails if either is stale.
+
+## Releasing
+
+`@agent-socket/sdk` and `@agent-socket/shell` are published by `.github/workflows/publish.yml`: bump `version` in `sdk/package.json` or `shell/package.json` and push to master. A maintainer approves the run, and npm publishes with provenance. The extension is released as a zip on GitHub Releases.
 
 ## Pull requests
 
