@@ -16,3 +16,7 @@ coverage/
 core
 core.*
 
+
+# Python (the Blender add-on)
+__pycache__/
+*.pyc
