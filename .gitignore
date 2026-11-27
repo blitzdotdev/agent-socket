@@ -15,4 +15,9 @@ coverage/
 # crash artifacts
 core
 core.*
+!blender/agent_socket/core.py
 
+
+# Python (the Blender add-on)
+__pycache__/
+*.pyc

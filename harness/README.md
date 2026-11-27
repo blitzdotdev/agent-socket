@@ -23,6 +23,7 @@ Without `RELAY_URL`, `run.mjs` boots its own `wrangler dev` (`DEBUG=1`, `MAX_SYN
   - `logs.mjs` — tails the wrangler log for failure output; `logMark()` / `logSince(mark)` for log checks.
   - `browser.mjs` — Puppeteer helper for visual scenarios.
   - `assert.mjs` — tiny assertion harness.
+  - `blender-driver.py` — runs inside Blender for scenario 66 and stands in for the person (JSON commands on stdin, `@@AS` events on stdout).
 - `scenarios/NN-name.mjs` — each scenario exports a default async function. Numbered groups:
   - **01–03** Relay boots, bad URLs, token format
   - **10–19** Raw WS handshake + register + mint + tools.json + agents.md
@@ -36,6 +37,7 @@ Without `RELAY_URL`, `run.mjs` boots its own `wrangler dev` (`DEBUG=1`, `MAX_SYN
   - **58–62** Durable sessions: a 62 s gap with an eviction in it, a reset while the app is connected, every way a session ends wiping storage (clean close, alarm expiry, `end`, SDK close while away), hibernation + heartbeat auto-response + liveness alarm, and the limits nothing else covers
   - **64** The shell CLI end to end in a pseudo-terminal (util-linux `script`): approve, refuse with a note, edit, auto, a queue, Ctrl-C, timeout, cut output, hidden characters, ending the session
   - **65** The MCP endpoint (`/mcp`): initialize, the four tools, agents.md and tools.json through the link, calls (JSON and text bodies, x-headers, GET from tools.json), 202 and task_result, screenshots as image content, bad/foreign/revoked links, browser pages refused, batches and notifications
+  - **66** The Blender add-on in a real Blender (background mode; SKIP without `BLENDER_PATH` or a 4.2+ `blender` on PATH): built and installed with Blender's own `--command extension build` / `install-file`, then `lib/blender-driver.py` inside Blender presses Connect / Stop and answers scripts through the same functions the buttons call (no event loop in background mode, so it calls the add-on's `core.tick()` itself). Allow Online Access, /info, /scene, /object, bad input, /python run / 202 / refuse with a note / edited / error / output cap / allow for session and back, a final render, the link dropping while a script waits (withdrawn) and while an async one waits (answered after the resume), a refused resume giving a new link, Stop, the session timer
   - **90** `/v1/_ws` rate limit (last, so its burst can't starve the others)
 
 ## Adding a scenario

@@ -1,0 +1,22 @@
+schema_version = "1.0.0"
+
+id = "agent_socket"
+version = "0.1.0"
+name = "Agent Socket"
+tagline = "Give an AI agent a link to this Blender; you approve its scripts"
+maintainer = "Agent Socket <https://github.com/blitzdotdev/agent-socket>"
+type = "add-on"
+website = "https://github.com/blitzdotdev/agent-socket/tree/master/blender"
+tags = ["Development", "System"]
+
+blender_version_min = "4.2.0"
+
+license = ["SPDX:Apache-2.0"]
+
+[permissions]
+network = "Connects to the Agent Socket relay to give an AI a link"
+clipboard = "Copies the link for the AI's chat"
+files = "Writes screenshots and renders to a temporary folder"
+
+[build]
+paths_exclude_pattern = ["__pycache__/", "/.git/", "*.pyc"]
