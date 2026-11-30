@@ -10,9 +10,10 @@
 //   C) task_complete for an unknown taskId → silently dropped (poll stays "pending")
 //   D) task_complete with invalid status code → silently dropped
 //   E) task_complete with oversized body (> MAX_TASK_BODY_BYTES of UTF-8
-//      JSON, so also a multi-byte body under 64 Ki characters) or a
-//      content-type over 256 chars → silently dropped (tasks are stored, and
-//      a key-value-backed Durable Object caps a value at 128 KiB)
+//      JSON, so also a multi-byte body under 64 Ki characters) → the task
+//      completes with 413 result_too_large (not dropped: the agent would poll
+//      forever; tasks are stored, and a key-value-backed Durable Object caps a
+//      value at 128 KiB); a content-type over 256 chars → silently dropped
 //   F) happy-path round-trip still works (sanity)
 
 import { Assert } from "../lib/assert.mjs"
@@ -88,25 +89,27 @@ export default async function () {
   const pollAfterBadStatus = await httpGet(`/v1/t/${token}/_as_tasks/${firstTaskId}`)
   a.equal(pollAfterBadStatus.status, 202, "invalid status dropped → task stays pending")
 
-  // ── E) oversized body on task_complete → dropped ────────────────────
-  // Build a body whose JSON serialization exceeds MAX_TASK_BODY_BYTES.
+  // ── E) oversized body on task_complete → 413 result_too_large ───────
+  // A body whose JSON serialization exceeds MAX_TASK_BODY_BYTES.
   const big = "x".repeat(MAX_BODY_BYTES + 100)
   c.send({ type: "task_complete", taskId: firstTaskId, status: 200, body: { blob: big } })
   await new Promise((r) => setTimeout(r, 100))
   const pollAfterBig = await httpGet(`/v1/t/${token}/_as_tasks/${firstTaskId}`)
-  a.equal(pollAfterBig.status, 202, "oversized body dropped → task stays pending")
+  a.ok(pollAfterBig.status === 413 && JSON.parse(pollAfterBig.body).error?.code === "result_too_large", "oversized body → the task answers 413 result_too_large", { pollAfterBig })
   // 30 Ki three-byte characters: 90 KiB of UTF-8, under 64 Ki characters.
-  c.send({ type: "task_complete", taskId: firstTaskId, status: 200, body: "€".repeat(30 * 1024) })
+  const t2 = (await httpPost(`/v1/t/${token}/start`, {})).json?.taskId
+  c.send({ type: "task_complete", taskId: t2, status: 200, body: "€".repeat(30 * 1024) })
   await new Promise((r) => setTimeout(r, 100))
-  a.equal((await httpGet(`/v1/t/${token}/_as_tasks/${firstTaskId}`)).status, 202, "body counted in UTF-8 bytes → dropped")
-  c.send({ type: "task_complete", taskId: firstTaskId, status: 200, body: "x", headers: { "content-type": `text/plain; x=${"y".repeat(300)}` } })
+  a.equal((await httpGet(`/v1/t/${token}/_as_tasks/${t2}`)).status, 413, "body counted in UTF-8 bytes → 413")
+  const t3 = (await httpPost(`/v1/t/${token}/start`, {})).json?.taskId
+  c.send({ type: "task_complete", taskId: t3, status: 200, body: "x", headers: { "content-type": `text/plain; x=${"y".repeat(300)}` } })
   await new Promise((r) => setTimeout(r, 100))
-  a.equal((await httpGet(`/v1/t/${token}/_as_tasks/${firstTaskId}`)).status, 202, "over-long content-type → dropped")
+  a.equal((await httpGet(`/v1/t/${token}/_as_tasks/${t3}`)).status, 202, "over-long content-type → dropped")
 
   // F) Valid completion still works.
-  c.send({ type: "task_complete", taskId: firstTaskId, status: 200, body: { ok: true } })
+  c.send({ type: "task_complete", taskId: t3, status: 200, body: { ok: true } })
   await new Promise((r) => setTimeout(r, 100))
-  const pollDone = await httpGet(`/v1/t/${token}/_as_tasks/${firstTaskId}`)
+  const pollDone = await httpGet(`/v1/t/${token}/_as_tasks/${t3}`)
   a.equal(pollDone.status, 200, "valid completion eventually succeeds")
   let doneBody
   try { doneBody = JSON.parse(pollDone.body) } catch {}

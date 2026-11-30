@@ -48,6 +48,35 @@ const REPLACED_CLOSE = 4410
 const HANDSHAKE_ABORT_CLOSE = 4000
 
 /** Open a session. Returns a Session object once register_reply { ok } is received. */
+// The relay's limits on what an app sends back: one WebSocket message of at
+// most 4 MiB (a bigger one resets the app's connection), and async task
+// results of at most 64 KiB of JSON. A result over either is replaced by a
+// result_too_large error for that call, so the agent learns why and the
+// connection stays up.
+export const MAX_REPLY_CHARS = 4 * 1024 * 1024 - 1024
+export const MAX_TASK_BODY_BYTES = 64 * 1024
+
+function fitResult(frame: Record<string, unknown>, kind: "reply" | "task"): Record<string, unknown> {
+  let size: number
+  let limit: number
+  try {
+    if (kind === "reply") { size = JSON.stringify(frame).length; limit = MAX_REPLY_CHARS }
+    else { size = new TextEncoder().encode(JSON.stringify(frame.body ?? null)).byteLength; limit = MAX_TASK_BODY_BYTES }
+  } catch { return frame }
+  if (size <= limit) return frame
+  const mb = (n: number) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MiB` : `${Math.ceil(n / 1024)} KiB`)
+  const what = kind === "reply" ? "a reply" : "an async (202) result"
+  // A task_complete keeps its taskId (that's what it completes); a tool_reply
+  // that was a 202 becomes a plain error, so its taskId goes.
+  const { headers: _drop, ...rest } = frame
+  if (kind === "reply") delete rest.taskId
+  return {
+    ...rest,
+    status: 413,
+    body: { error: { code: "result_too_large", message: `The result was ${mb(size)}; the relay takes at most ${mb(limit)} for ${what}. Ask for less at once: a smaller or JPEG screenshot, fewer fields, or the data in parts.` } },
+  }
+}
+
 export async function connect(opts: ConnectOptions): Promise<Session> {
   const session = new SessionImpl(opts)
   const { resumed } = await session._connectAndRegister()
@@ -365,7 +394,7 @@ class SessionImpl implements Session {
     if (result?.headers && typeof result.headers === "object") {
       frame.headers = result.headers
     }
-    this._sendFrame(frame)
+    this._sendFrame(fitResult(frame, "task"))
   }
 
   ping(): void {
@@ -498,7 +527,7 @@ class SessionImpl implements Session {
       if (headers && typeof headers === "object") {
         frame.headers = headers
       }
-      this._sendFrame(frame)
+      this._sendFrame(fitResult(frame, "reply"))
     } catch (e: unknown) {
       // Prefer a duck-typed `.message` over String(e) — handlers that throw
       // plain objects like `{message, code}` (idiomatic in older JS without

@@ -453,11 +453,28 @@ async function main() {
     })
 
     // ── 6. Screenshot ──────────────────────────────────────────────
-    await step("POST /screenshot returns a PNG data URL", async () => {
+    await step("POST /screenshot returns a JPEG data URL, at most 1600 px wide, by default", async () => {
       const { status, json } = await callTool("/screenshot", {})
       if (status !== 200) throw new Error(`status ${status}`)
-      if (!json.data_url?.startsWith("data:image/png;base64,")) {
+      if (!json.data_url?.startsWith("data:image/jpeg;base64,") || json.format !== "jpeg") {
         throw new Error(`bad data url: ${String(json.data_url).slice(0, 80)}`)
+      }
+      if (!(json.width <= 1600 && json.captured?.width >= json.width && json.bytes === json.data_url.length)) throw new Error(JSON.stringify({ ...json, data_url: undefined }))
+    })
+    await step("POST /screenshot {format: png, max_width: 200} → a 200 px PNG", async () => {
+      const { status, json } = await callTool("/screenshot", { format: "png", max_width: 200 })
+      if (status !== 200 || !json.data_url?.startsWith("data:image/png;base64,") || json.width !== 200) throw new Error(JSON.stringify({ status, ...json, data_url: String(json.data_url).slice(0, 40) }))
+    })
+    await step("POST /screenshot of an incompressible full-size PNG is shrunk to fit, not sent whole", async () => {
+      // Random noise over the whole viewport: a PNG of it is ~3 bytes a pixel.
+      const add = await callTool("/eval", { code: `const c = document.createElement("canvas"); c.id = "noise"; c.width = innerWidth * devicePixelRatio; c.height = innerHeight * devicePixelRatio; Object.assign(c.style, { position: "fixed", inset: "0", width: "100vw", height: "100vh", zIndex: 99999 }); const x = c.getContext("2d"), d = x.createImageData(c.width, c.height); crypto.getRandomValues(d.data.subarray(0, 65536)); for (let i = 0; i < d.data.length; i += 65536) crypto.getRandomValues(d.data.subarray(i, Math.min(i + 65536, d.data.length))); for (let i = 3; i < d.data.length; i += 4) d.data[i] = 255; x.putImageData(d, 0, 0); document.body.append(c); return c.width + "x" + c.height` })
+      if (add.status !== 200) throw new Error(`eval ${add.status} ${JSON.stringify(add.json)}`)
+      try {
+        await new Promise((r) => setTimeout(r, 1100))  // Chrome allows 2 captures a second
+        const { status, json } = await callTool("/screenshot", { format: "png", max_width: 8192 })
+        if (status !== 200 || !(json.bytes <= 2.5 * 1024 * 1024) || !/shrunk/.test(json.note || "") || !(json.width < json.captured.width)) throw new Error(JSON.stringify({ status, ...json, data_url: undefined }))
+      } finally {
+        await callTool("/eval", { code: `document.getElementById("noise")?.remove(); return true` })
       }
     })
 

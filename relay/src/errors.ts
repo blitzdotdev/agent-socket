@@ -4,6 +4,7 @@
 export type ErrorCode =
   | "token_invalid"
   | "app_offline"
+  | "reply_too_large"
   | "tool_timeout"
   | "too_many_inflight"
   | "too_many_tokens"

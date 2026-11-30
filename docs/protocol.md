@@ -69,7 +69,7 @@ A handler that needs longer than the sync timeout (30 s) replies `status: 202` w
 - `202 {"taskId": "...", "completed": false}` while running.
 - The final status and body once the app sends `task_complete`. This answer is returned once; the task is then deleted and further polls get `404`.
 
-A session holds at most 100 pending tasks (`503 too_many_tasks` beyond that). A `task_complete` with an unknown `taskId`, a status outside 200-599, a body over 64 KiB as UTF-8 JSON, or a `content-type` over 256 characters is dropped. Tasks are stored with the session: they survive a resume and a relay restart, and are lost when the session ends.
+A session holds at most 100 pending tasks (`503 too_many_tasks` beyond that). A `task_complete` with an unknown `taskId`, a status outside 200-599, or a `content-type` over 256 characters is dropped. A body over 64 KiB as UTF-8 JSON completes the task with `413 result_too_large` instead, so the agent learns why. Tasks are stored with the session: they survive a resume and a relay restart, and are lost when the session ends.
 
 ### CSRF
 
@@ -88,9 +88,11 @@ Relay errors have the body `{"error": {"code": "...", "message": "..."}}`.
 | 403 | `csrf_denied` | See CSRF. |
 | 404 | `not_found` | Malformed token, no tool for that method and path, unknown task, unknown `/_as_*` path, or unknown route. |
 | 413 | `body_too_large` | Request body over 1 MiB. |
+| 413 | `result_too_large` | The app's result was over the frame cap (sent by the SDK instead of the result) or an async result over 64 KiB (sent by the SDK, or set by the relay). The connection stays up. |
 | 429 | `too_many_inflight` | 100 calls already in flight on this session. |
 | 429 | `rate_limited` | Too many `/v1/_ws` upgrades from one IP. |
 | 502 | `protocol_error` | The app replied with an invalid status, task id or response. |
+| 502 | `reply_too_large` | The app sent a frame over the cap, so its socket was reset. The session is held: the same link works once the app resumes. |
 | 503 | `app_offline` | No live session, or the app's socket dropped during the call. While the session is held for the app to reconnect, tool calls also get `Retry-After: 2`. |
 | 503 | `too_many_tasks` | 100 pending async tasks. |
 | 504 | `tool_timeout` | No reply within the sync timeout. |
@@ -269,7 +271,7 @@ In-flight tool calls are never stored: they fail when the app's socket drops. Wh
 |---|---|---|
 | 1000 | app | Done. Ends the session at once. |
 | 1000 | relay | The session was ended with `end`. |
-| 1009 | relay | Frame over 4 MiB. Ends the session. |
+| 1009 | relay | Frame over 4 MiB. The session is held for a resume. |
 | 4001 | relay | Invalid app id. |
 | 4400 | relay | Invalid tools, reserved path, WebSocket on the wrong path, or `resume` without `?session=`. |
 | 4401 | relay | Resume refused. |
@@ -285,7 +287,7 @@ Every limit below is read from the relay code (`relay/src/relay-do.ts`, `relay/s
 | Limit | Value | At the limit | Checked by |
 |---|---|---|---|
 | Agent request body | 1 MiB | `413 body_too_large`; nothing reaches the app | 45 |
-| Frame from the app | 4,194,304 characters (bytes for a binary frame) | Close `1009` and **the session ends**: every link dies, not just the one call. Cloudflare's own cap on a received WebSocket message is 32 MiB. | 49 |
+| Frame from the app | 4,194,304 characters (bytes for a binary frame) | Close `1009`; calls in flight get `502 reply_too_large`, and the session is held for the app to resume, so its links keep working. The SDK never sends such a frame: it answers `413 result_too_large` for that call instead. Cloudflare's own cap on a received WebSocket message is 32 MiB. | 49, 67 |
 | `agentsMd` | 65,536 characters | `register`/`resume`: `agents_md_too_large`, close `4413`. `update_tools`: error reply, nothing changes. | 56, 62 |
 | Tools | No count limit; the whole `register`/`resume` frame must fit the frame cap. Paths `^/[a-zA-Z0-9_\-/.]+$`, reserved paths refused, one tool per method and path. | `register`/`resume`: `reserved_path` or `protocol_error`, close `4400`. `update_tools`: error reply. | 16, 17, 56, 62 |
 | `appDescription` / token label | 1,024 / 256 characters | Truncated | 62 |
@@ -293,7 +295,7 @@ Every limit below is read from the relay code (`relay/src/relay-do.ts`, `relay/s
 | Calls in flight per session | 100 | `429 too_many_inflight` | 23 |
 | Sync tool timeout | 30 s (`MAX_SYNC_TOOL_MS`) | `504 tool_timeout`; a later reply is dropped | 28 |
 | Pending async tasks per session | 100 | `503 too_many_tasks` | 39 |
-| Async result | 64 KiB of UTF-8 JSON, `content-type` up to 256 characters, status 200-599 | `task_complete` dropped silently; the task stays pending | 39 |
+| Async result | 64 KiB of UTF-8 JSON, `content-type` up to 256 characters, status 200-599 | A bigger body completes the task with `413 result_too_large`; a bad status or content-type drops the `task_complete` and the task stays pending | 39, 67 |
 | Register / resume / end deadline | 10 s | Close `4408`. A socket that never sent a frame sees the close complete up to ~10 s later: the Workers runtime finishes closing an unused hibernatable socket only when the object next goes idle. | 48 |
 | Waiting resume sockets | 4 per session | Close `4409` | 62 |
 | App liveness | 50 s without a frame or heartbeat (`HEARTBEAT_TIMEOUT_MS`) | Close `4408`; the session is held | 51, 61 |
@@ -301,7 +303,7 @@ Every limit below is read from the relay code (`relay/src/relay-do.ts`, `relay/s
 | Storage per session | Usually a few KiB. Worst case about 15 MiB: a registration at the frame cap (stored as UTF-16, up to 8 MiB), 50 tokens of under 0.5 KiB, 100 task results of 64 KiB. | Within Cloudflare's limits: values are kept under the 128 KiB cap of a key-value-backed object (2 MB for SQLite-backed); 10 GB per SQLite-backed object; 50 GB per account for key-value-backed objects | 62; Durable Objects limits |
 | `/v1/_ws` upgrades | 100 per 10 s per IP | `429 rate_limited`. Best effort: counted separately in each Cloudflare location and eventually consistent ([rate limiting binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/)), so a client spread over locations, or a fast burst, can get more through. | 90 |
 
-**Tool replies.** A reply travels as one `tool_reply` frame, so its JSON (status, headers and body) has to fit in the 4,194,304-character frame cap, and going over ends the whole session (close `1009`) rather than failing one call. Binary data must be text: a screenshot returned as a base64 data URL inside the JSON grows by a third, so keep the image itself under about 3 MiB (use JPEG or a smaller viewport for big pages). Anything larger should be split across calls or served from elsewhere. Async results are stored and capped at 64 KiB. In the other direction, an agent's request body is capped at 1 MiB.
+**Tool replies.** A reply travels as one `tool_reply` frame, so its JSON (status, headers and body) has to fit in the 4,194,304-character frame cap. The SDK checks this and answers `413 result_too_large` for that call instead of sending it; a client without the SDK that sends a bigger frame gets its socket reset (close `1009`) and resumes on the same session. Binary data must be text: a screenshot returned as a base64 data URL inside the JSON grows by a third, so keep the image itself under about 3 MiB (use JPEG or a smaller viewport for big pages). Anything larger should be split across calls or served from elsewhere. Async results are stored and capped at 64 KiB. In the other direction, an agent's request body is capped at 1 MiB.
 
 ## Threat model
 

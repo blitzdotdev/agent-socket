@@ -63,7 +63,7 @@ import {
   sealToken,
   verifierId,
 } from "./tokens"
-import { errorResponse } from "./errors"
+import { errorResponse, type ErrorCode } from "./errors"
 // Source of truth for the framework's "how to call tools" reference card
 // lives in the SDK so the constant doesn't drift between served bytes and
 // the doc the SDK template emits.
@@ -437,11 +437,11 @@ export class RelayServer extends Server<Env> {
     p.catch((e) => console.error(`[DO] storage write failed sessionId=${this.sessionId}:`, e))
   }
 
-  private failPending(message: string): void {
+  private failPending(message: string, code: ErrorCode = "app_offline", status = 503): void {
     if (this.debug && this.pending.size) console.log("[DO] failing", this.pending.size, "pending")
     for (const p of this.pending.values()) {
       clearTimeout(p.timer)
-      p.resolve(errorResponse("app_offline", message, 503))
+      p.resolve(errorResponse(code, message, status))
     }
     this.pending.clear()
   }
@@ -503,7 +503,12 @@ export class RelayServer extends Server<Env> {
       if (candidate) {
         try { c.close(1009, "frame too large") } catch {}
       } else {
-        this.endSession(1009, "frame too large")
+        // One oversized message (a full-size screenshot, a big eval result)
+        // shouldn't cost the link: fail the calls in flight with a reason the
+        // agent can act on, reset this socket, and hold the session so the app
+        // resumes on the same link.
+        this.failPending(`The app sent a message over the relay's ${MAX_FRAME_BYTES / 1024 / 1024} MiB limit, so its connection was reset; it reconnects on the same link. Ask for less at once: a smaller or JPEG screenshot, or the data in parts.`, "reply_too_large", 502)
+        this.detachApp(1009, "frame too large")
       }
       return
     }
@@ -849,8 +854,13 @@ export class RelayServer extends Server<Env> {
       return
     }
     if (serialized.byteLength > MAX_TASK_BODY_BYTES) {
-      if (this.debug) console.log(`[DO] task_complete dropped: body ${serialized.byteLength} > ${MAX_TASK_BODY_BYTES} bytes`)
-      return
+      // Not dropped: the agent would poll "still running" forever. It gets
+      // the reason as the task's result instead.
+      if (this.debug) console.log(`[DO] task_complete too large: body ${serialized.byteLength} > ${MAX_TASK_BODY_BYTES} bytes`)
+      status = 413
+      body = { error: { code: "result_too_large", message: `The app's result was ${serialized.byteLength} bytes; async results are capped at ${MAX_TASK_BODY_BYTES / 1024} KiB. Ask for less, or fetch it in parts.` } }
+      serialized = new TextEncoder().encode(JSON.stringify(body))
+      headers = undefined
     }
     const contentType = extractContentType(headers)
     if (contentType !== undefined && contentType.length > MAX_TASK_CONTENT_TYPE_CHARS) {

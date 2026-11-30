@@ -564,10 +564,15 @@ export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusa
     // ── 11. Screenshot ──────────────────────────────────────────────
     {
       path: "/screenshot",
-      description: "Capture a PNG of the connected tab's visible viewport. Returns a data URL. Only works while the connected tab is the selected tab of its window (409 tab_not_visible otherwise). Use sparingly — large.",
+      description: "Capture the connected tab's visible viewport as a data URL: JPEG (quality 80) at most 1600 px wide by default. Options: format png|jpeg, quality 1-100 (jpeg), max_width in image pixels, scale 0.1-1. The capture is in device pixels (a 1920-wide window on a 2x screen is 3840 px), and the image is shrunk further if needed so the reply stays small. Only works while the connected tab is the selected tab of its window (409 tab_not_visible otherwise).",
       input_schema: {
         type: "object",
-        properties: { format: { enum: ["png", "jpeg"], default: "png" }, quality: { type: "integer", minimum: 1, maximum: 100 } },
+        properties: {
+          format: { enum: ["jpeg", "png"], default: "jpeg" },
+          quality: { type: "integer", minimum: 1, maximum: 100, default: 80 },
+          max_width: { type: "integer", minimum: 64, maximum: 8192, default: 1600 },
+          scale: { type: "number", exclusiveMinimum: 0, maximum: 1 },
+        },
       },
       handler: async ({ body }) => {
         const args = parseBody(body)
@@ -579,13 +584,10 @@ export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusa
         const tab = await chrome.tabs.get(tabId)
         if (!tab.active) return notVisible
         try {
-          const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, {
-            format: args.format ?? "png",
-            ...(args.quality ? { quality: args.quality } : {}),
-          })
+          const captured = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" })
           if (!(await chrome.tabs.get(tabId)).active) return notVisible
           if (pinTab) await pinTab(tabId)  // still on an allowed site
-          return { data_url: dataUrl, format: args.format ?? "png", bytes: dataUrl.length }
+          return await encodeShot(captured, args)
         } catch (e) { return runtimeError(e) }
       },
     },
@@ -662,4 +664,47 @@ export function buildSiteTools(profile, getTabId, pinTab) {
       try { return await runPageCode(await target(), t.code, parseBody(body), 30000) } catch (e) { return runtimeError(e) }
     },
   }))
+}
+
+// ── screenshot encoding ─────────────────────────────────────────────
+// A reply goes to the agent as one WebSocket message, which the relay caps at
+// 4 MiB; a full-size PNG of a detailed WebGL canvas easily passes that. The
+// capture is re-encoded at the asked size and format, then made smaller
+// (narrower, and for JPEG lower quality) until it fits SHOT_MAX_CHARS.
+export const SHOT_MAX_CHARS = 2.5 * 1024 * 1024
+export async function encodeShot(capturedDataUrl, args = {}) {
+  const format = args.format === "png" ? "png" : "jpeg"
+  let quality = Math.min(100, Math.max(1, Number.isFinite(args.quality) ? args.quality : 80))
+  const bmp = await createImageBitmap(await (await fetch(capturedDataUrl)).blob())
+  const srcW = bmp.width, srcH = bmp.height
+  let width = srcW
+  if (Number.isFinite(args.scale) && args.scale > 0 && args.scale < 1) width = Math.round(srcW * args.scale)
+  width = Math.max(1, Math.min(width, Number.isFinite(args.max_width) ? args.max_width : 1600))
+  let dataUrl, shrunk = false
+  for (let i = 0; i < 12; i++) {
+    const height = Math.max(1, Math.round(srcH * width / srcW))
+    const canvas = new OffscreenCanvas(width, height)
+    const ctx = canvas.getContext("2d")
+    if (format === "jpeg") { ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, width, height) }
+    ctx.drawImage(bmp, 0, 0, width, height)
+    const blob = await canvas.convertToBlob({ type: `image/${format}`, ...(format === "jpeg" ? { quality: quality / 100 } : {}) })
+    dataUrl = `data:image/${format};base64,${await base64(blob)}`
+    if (dataUrl.length <= SHOT_MAX_CHARS || width <= 320) {
+      bmp.close?.()
+      const out = { data_url: dataUrl, format, width, height, bytes: dataUrl.length, captured: { width: srcW, height: srcH } }
+      if (shrunk) out.note = `shrunk to fit the reply limit (${Math.round(SHOT_MAX_CHARS / 1024 / 1024 * 10) / 10} MB): ask for a smaller max_width or jpeg to control it`
+      return out
+    }
+    shrunk = true
+    if (format === "jpeg" && quality > 50) quality = Math.max(50, quality - 15)
+    else width = Math.round(width * 0.75)
+  }
+  bmp.close?.()
+  return { status: 413, body: { error: { code: "result_too_large", message: "The screenshot didn't fit the reply limit even shrunk; ask for a smaller max_width." } } }
+}
+async function base64(blob) {
+  const bytes = new Uint8Array(await blob.arrayBuffer())
+  let s = ""
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000))
+  return btoa(s)
 }
