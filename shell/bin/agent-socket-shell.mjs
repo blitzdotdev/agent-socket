@@ -351,6 +351,7 @@ function echoer(stream) {
   // terminal escape (an unfinished one would swallow the marker).
   const safeEnd = (seg, end) => {
     while (end > 0 && (seg[end] & 0xc0) === 0x80) end--
+    if (end <= 0) return 0  // lastIndexOf(-1) would search from the end
     const esc = seg.lastIndexOf(0x1b, end - 1)
     if (esc >= 0 && !/[@-~]/.test(seg.subarray(esc + 1, end).toString("latin1").replace(/^\[[0-?]*[ -/]*/, ""))) return esc
     return end
@@ -361,7 +362,8 @@ function echoer(stream) {
       if (i < buf.length && buf[i] !== 10) continue
       const seg = buf.subarray(start, i)
       if (col < LINE_MAX) stream.write(seg.length > LINE_MAX - col ? seg.subarray(0, safeEnd(seg, LINE_MAX - col)) : seg)
-      if (!marked && col + seg.length > LINE_MAX) { stream.write(dim(" [… long line cut here; the agent gets it]")); marked = true }
+      // The reset closes a colour the cut line left open, so it doesn't tint the marker and what follows.
+      if (!marked && col + seg.length > LINE_MAX) { stream.write((stream.isTTY ? "\x1b[0m" : "") + dim(" [… long line cut here; the agent gets it]")); marked = true }
       col += seg.length
       if (i < buf.length) { stream.write("\n"); col = 0; marked = false }
       start = i + 1

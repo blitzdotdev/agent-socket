@@ -47,7 +47,6 @@ const REPLACED_CLOSE = 4410
 // relay the app is done and ends the session.
 const HANDSHAKE_ABORT_CLOSE = 4000
 
-/** Open a session. Returns a Session object once register_reply { ok } is received. */
 // The relay's limits on what an app sends back: one WebSocket message of at
 // most 4 MiB (a bigger one resets the app's connection), and async task
 // results of at most 64 KiB of JSON. A result over either is replaced by a
@@ -56,14 +55,17 @@ const HANDSHAKE_ABORT_CLOSE = 4000
 export const MAX_REPLY_CHARS = 4 * 1024 * 1024 - 1024
 export const MAX_TASK_BODY_BYTES = 64 * 1024
 
-function fitResult(frame: Record<string, unknown>, kind: "reply" | "task"): Record<string, unknown> {
+function fitResult(frame: Record<string, unknown>, kind: "reply" | "task", text: string): Record<string, unknown> | null {
   let size: number
   let limit: number
-  try {
-    if (kind === "reply") { size = JSON.stringify(frame).length; limit = MAX_REPLY_CHARS }
-    else { size = new TextEncoder().encode(JSON.stringify(frame.body ?? null)).byteLength; limit = MAX_TASK_BODY_BYTES }
-  } catch { return frame }
-  if (size <= limit) return frame
+  if (kind === "reply") { size = text.length; limit = MAX_REPLY_CHARS }
+  else {
+    // The body's UTF-8 JSON; skip the encode when even 3 bytes a character fits.
+    if (text.length * 3 <= MAX_TASK_BODY_BYTES) return null
+    try { size = new TextEncoder().encode(JSON.stringify(frame.body ?? null)).byteLength } catch { return null }
+    limit = MAX_TASK_BODY_BYTES
+  }
+  if (size <= limit) return null
   const mb = (n: number) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MiB` : `${Math.ceil(n / 1024)} KiB`)
   const what = kind === "reply" ? "a reply" : "an async (202) result"
   // A task_complete keeps its taskId (that's what it completes); a tool_reply
@@ -77,6 +79,7 @@ function fitResult(frame: Record<string, unknown>, kind: "reply" | "task"): Reco
   }
 }
 
+/** Open a session. Returns a Session object once register_reply { ok } is received. */
 export async function connect(opts: ConnectOptions): Promise<Session> {
   const session = new SessionImpl(opts)
   const { resumed } = await session._connectAndRegister()
@@ -394,7 +397,7 @@ class SessionImpl implements Session {
     if (result?.headers && typeof result.headers === "object") {
       frame.headers = result.headers
     }
-    this._sendFrame(fitResult(frame, "task"))
+    this._sendFrame(frame)
   }
 
   ping(): void {
@@ -527,7 +530,7 @@ class SessionImpl implements Session {
       if (headers && typeof headers === "object") {
         frame.headers = headers
       }
-      this._sendFrame(fitResult(frame, "reply"))
+      this._sendFrame(frame)
     } catch (e: unknown) {
       // Prefer a duck-typed `.message` over String(e) — handlers that throw
       // plain objects like `{message, code}` (idiomatic in older JS without
@@ -643,7 +646,16 @@ class SessionImpl implements Session {
 
   _sendFrame(frame: unknown): void {
     if (!this.ws) return
-    try { this.ws.send(JSON.stringify(frame)) } catch {}
+    let text: string
+    try { text = JSON.stringify(frame) } catch { return }
+    // Every reply and task result, success or error, fits the relay's limits
+    // (see fitResult); serialized once, re-serialized only when replaced.
+    const f = frame as Record<string, unknown> | null
+    if (f && (f.type === "tool_reply" || f.type === "task_complete")) {
+      const fitted = fitResult(f, f.type === "tool_reply" ? "reply" : "task", text)
+      if (fitted) text = JSON.stringify(fitted)
+    }
+    try { this.ws.send(text) } catch {}
   }
 
   _waitForRegisterReply(ws: MinWS, timeoutMs: number): Promise<any> {

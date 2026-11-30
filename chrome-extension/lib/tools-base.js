@@ -674,33 +674,40 @@ export function buildSiteTools(profile, getTabId, pinTab) {
 export const SHOT_MAX_CHARS = 2.5 * 1024 * 1024
 export async function encodeShot(capturedDataUrl, args = {}) {
   const format = args.format === "png" ? "png" : "jpeg"
-  let quality = Math.min(100, Math.max(1, Number.isFinite(args.quality) ? args.quality : 80))
+  // The schema's ranges, enforced: numbers sent as strings are read, others fall back to the defaults.
+  const num = (v) => (typeof v === "string" && v.trim() !== "" ? Number(v) : v)
+  const clampInt = (v, lo, hi, dflt) => { v = num(v); return Number.isFinite(v) ? Math.min(hi, Math.max(lo, Math.round(v))) : dflt }
+  let quality = clampInt(args.quality, 1, 100, 80)
+  const maxWidth = clampInt(args.max_width, 64, 8192, 1600)
+  const scale = num(args.scale)
   const bmp = await createImageBitmap(await (await fetch(capturedDataUrl)).blob())
-  const srcW = bmp.width, srcH = bmp.height
-  let width = srcW
-  if (Number.isFinite(args.scale) && args.scale > 0 && args.scale < 1) width = Math.round(srcW * args.scale)
-  width = Math.max(1, Math.min(width, Number.isFinite(args.max_width) ? args.max_width : 1600))
-  let dataUrl, shrunk = false
-  for (let i = 0; i < 12; i++) {
-    const height = Math.max(1, Math.round(srcH * width / srcW))
-    const canvas = new OffscreenCanvas(width, height)
-    const ctx = canvas.getContext("2d")
-    if (format === "jpeg") { ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, width, height) }
-    ctx.drawImage(bmp, 0, 0, width, height)
-    const blob = await canvas.convertToBlob({ type: `image/${format}`, ...(format === "jpeg" ? { quality: quality / 100 } : {}) })
-    dataUrl = `data:image/${format};base64,${await base64(blob)}`
-    if (dataUrl.length <= SHOT_MAX_CHARS || width <= 320) {
-      bmp.close?.()
-      const out = { data_url: dataUrl, format, width, height, bytes: dataUrl.length, captured: { width: srcW, height: srcH } }
-      if (shrunk) out.note = `shrunk to fit the reply limit (${Math.round(SHOT_MAX_CHARS / 1024 / 1024 * 10) / 10} MB): ask for a smaller max_width or jpeg to control it`
-      return out
+  try {
+    const srcW = bmp.width, srcH = bmp.height
+    let width = srcW
+    if (Number.isFinite(scale) && scale > 0 && scale < 1) width = srcW * scale
+    width = Math.max(1, Math.round(Math.min(width, maxWidth)))
+    let shrunk = false
+    for (let i = 0; i < 12; i++) {
+      const height = Math.max(1, Math.round(srcH * width / srcW))
+      const canvas = new OffscreenCanvas(width, height)
+      const ctx = canvas.getContext("2d")
+      if (format === "jpeg") { ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, width, height) }
+      ctx.drawImage(bmp, 0, 0, width, height)
+      const blob = await canvas.convertToBlob({ type: `image/${format}`, ...(format === "jpeg" ? { quality: quality / 100 } : {}) })
+      const dataUrl = `data:image/${format};base64,${await base64(blob)}`
+      if (dataUrl.length <= SHOT_MAX_CHARS || width <= 320) {
+        const out = { data_url: dataUrl, format, width, height, bytes: dataUrl.length, captured: { width: srcW, height: srcH } }
+        if (shrunk) out.note = `shrunk to fit the reply limit (${Math.round(SHOT_MAX_CHARS / 1024 / 1024 * 10) / 10} MB): ask for a smaller max_width or jpeg to control it`
+        return out
+      }
+      shrunk = true
+      if (format === "jpeg" && quality > 50) quality = Math.max(50, quality - 15)
+      else width = Math.max(1, Math.round(width * 0.75))
     }
-    shrunk = true
-    if (format === "jpeg" && quality > 50) quality = Math.max(50, quality - 15)
-    else width = Math.round(width * 0.75)
+    return { status: 413, body: { error: { code: "result_too_large", message: "The screenshot didn't fit the reply limit even shrunk; ask for a smaller max_width." } } }
+  } finally {
+    bmp.close?.()  // a full-size capture is tens of MB in the worker
   }
-  bmp.close?.()
-  return { status: 413, body: { error: { code: "result_too_large", message: "The screenshot didn't fit the reply limit even shrunk; ask for a smaller max_width." } } }
 }
 async function base64(blob) {
   const bytes = new Uint8Array(await blob.arrayBuffer())

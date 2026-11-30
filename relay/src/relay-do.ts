@@ -507,7 +507,11 @@ export class RelayServer extends Server<Env> {
         // shouldn't cost the link: fail the calls in flight with a reason the
         // agent can act on, reset this socket, and hold the session so the app
         // resumes on the same link.
-        this.failPending(`The app sent a message over the relay's ${MAX_FRAME_BYTES / 1024 / 1024} MiB limit, so its connection was reset; it reconnects on the same link. Ask for less at once: a smaller or JPEG screenshot, or the data in parts.`, "reply_too_large", 502)
+        // detachApp holds the session only with a registration and a hold
+        // time; say what will actually happen.
+        const graceMs = parseInt(this.env.RESUME_GRACE_MS || String(DEFAULT_RESUME_GRACE_MS), 10)
+        const held = this.meta !== null && graceMs > 0
+        this.failPending(`The app sent a message over the relay's ${MAX_FRAME_BYTES / 1024 / 1024} MiB limit, so its connection was reset${held ? "; it reconnects on the same link" : " and the session ended; ask the user to reconnect the app and share the new link"}. Ask for less at once: a smaller or JPEG screenshot, or the data in parts.`, "reply_too_large", 502)
         this.detachApp(1009, "frame too large")
       }
       return

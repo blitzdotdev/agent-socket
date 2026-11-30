@@ -23,6 +23,7 @@ export default async function () {
       { path: "/ok", description: "a 3 MiB reply", handler: () => ({ data_url: "data:image/jpeg;base64," + "A".repeat(3 * 1024 * 1024) }) },
       { path: "/later", description: "async", handler: () => { pending = "t-" + Math.random().toString(36).slice(2, 10); return { status: 202, taskId: pending } } },
       { path: "/ping", description: "small", handler: () => ({ pong: true }) },
+      { path: "/throws", description: "throws with a 5 MiB message", handler: () => { throw new Error("x".repeat(5 * 1024 * 1024)) } },
     ],
   })
   try {
@@ -33,6 +34,10 @@ export default async function () {
     a.ok(huge.status === 413 && hugeBody.error?.code === "result_too_large" && /at most 4\.0 MiB/.test(hugeBody.error.message), "SDK: a 5 MiB reply → 413 result_too_large", { status: huge.status, body: hugeBody })
     a.equal((await fetch(`${base}/ping`, { method: "POST", body: "{}" })).status, 200, "SDK: the connection stays up after it")
     a.equal((await fetch(`${base}/ok`, { method: "POST", body: "{}" })).status, 200, "SDK: a 3 MiB reply still goes through")
+    const thrown = await fetch(`${base}/throws`, { method: "POST", body: "{}" })
+    const thrownBody = await thrown.json()
+    a.ok(thrown.status === 413 && thrownBody.error?.code === "result_too_large", "SDK: a handler that throws a 5 MiB message → 413, not a frame over the cap", { status: thrown.status, code: thrownBody.error?.code })
+    a.equal((await fetch(`${base}/ping`, { method: "POST", body: "{}" })).status, 200, "SDK: the connection stays up after the throw")
 
     const r202 = await fetch(`${base}/later`, { method: "POST", body: "{}" })
     a.equal(r202.status, 202, "async call → 202")
