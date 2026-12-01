@@ -1,0 +1,23 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "codex-mcp",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-05-01",
+
+  // Your ChatGPT sign-in (tokens) and conversation history live in one
+  // Durable Object, so token refreshes never overlap.
+  "durable_objects": { "bindings": [{ "name": "ACCOUNT", "class_name": "CodexAccount" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["CodexAccount"] }],
+
+  // Generated images are stored here and served at /i/<id>. Create it once:
+  //   npx wrangler r2 bucket create codex-mcp-images
+  // Optional: remove this block to run without links (images inline only).
+  "r2_buckets": [{ "binding": "IMAGES", "bucket_name": "codex-mcp-images" }],
+
+  "vars": {
+    "IMAGE_MODEL": "gpt-image-2",
+    // Empty: use the first model your plan lists (see list_models).
+    "CHAT_MODEL": ""
+  }
+  // Secret (not here): wrangler secret put MCP_SECRET
+}
