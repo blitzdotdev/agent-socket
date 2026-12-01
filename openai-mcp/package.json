@@ -1,0 +1,20 @@
+{
+  "name": "openai-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "description": "Remote MCP server on a Cloudflare Worker: OpenAI image generation and models for Claude, over the API.",
+  "main": "src/worker.ts",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "check": "tsc --noEmit",
+    "test": "node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261127.1",
+    "typescript": "^5.5.0",
+    "wrangler": "^4.0.0"
+  }
+}

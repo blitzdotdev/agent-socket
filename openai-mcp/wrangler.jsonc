@@ -1,0 +1,22 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "openai-mcp",
+  "main": "src/worker.ts",
+  "compatibility_date": "2025-05-01",
+
+  // Generated images are stored here and served at /i/<id>. Create it once:
+  //   npx wrangler r2 bucket create openai-mcp-images
+  // Optional: remove this block to run without links (images inline only).
+  // To expire old images: npx wrangler r2 bucket lifecycle add openai-mcp-images expire --expire-days 30
+  "r2_buckets": [
+    { "binding": "IMAGES", "bucket_name": "openai-mcp-images" }
+  ],
+
+  "vars": {
+    // Defaults; every tool call can override with its own `model`.
+    "IMAGE_MODEL": "gpt-image-2",
+    "CHAT_MODEL": "gpt-5"
+  }
+
+  // Secrets (not here): wrangler secret put OPENAI_API_KEY / MCP_SECRET
+}
