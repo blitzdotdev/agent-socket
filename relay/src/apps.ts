@@ -23,7 +23,7 @@ import type { Env } from "./types"
 import { errorResponse } from "./errors"
 import { readBodyCapped } from "./body"
 import { type Manifest, AppHost, appOrigin, envNum } from "./app-manifest"
-import { type AppEvent, PAGE_KINDS } from "./app-session"
+import { type AppEvent, MAX_WAKE_EVENTS, PAGE_KINDS } from "./app-session"
 import {
   type Content, type Json, type McpServer, type Rpc, TASKS_EXT,
   offersTasks, openTaskId, pullImages, rpcError, rpcResult, sealTaskId, serveMcp, taskKey, taskShape, toB64url,
@@ -222,7 +222,7 @@ function eventsResult(app: App, session: string, events: AppEvent[]): object {
     return `- ${hms(e.at)} ${e.kind}: ${typeof d.text === "string" ? d.text : ""}${extra}`
   })
   return {
-    content: [text(`From ${app.man.title} (session ${session}):\n${lines.join("\n")}\n\nCall ${app.listen} again to keep listening.`), ...images.slice(0, 4)],
+    content: [text(`From ${app.man.title} (session ${session}):\n${lines.join("\n")}${events.length >= MAX_WAKE_EVENTS ? `\n(only the first ${MAX_WAKE_EVENTS} events are shown)` : ""}\n\nCall ${app.listen} again to keep listening.`), ...images.slice(0, 4)],
     structuredContent: { events: events.map((e) => ({ seq: e.seq, kind: e.kind, at: new Date(e.at).toISOString(), ...(JSON.parse(e.data) as object) })) },
   }
 }

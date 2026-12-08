@@ -30,7 +30,7 @@ export const PAGE_KINDS = ["host", ...WAKE_KINDS] as const
 const WAKE_SQL = WAKE_KINDS.map((k) => `'${k}'`).join(", ")
 const PAGE_SQL = PAGE_KINDS.map((k) => `'${k}'`).join(", ")
 const DAY_MS = 86_400_000
-const MAX_WAKE_EVENTS = 20
+export const MAX_WAKE_EVENTS = 20
 
 /** data: the event's JSON text (kept as text across the RPC boundary). */
 export type AppEvent = { seq: number; kind: string; data: string; at: number }

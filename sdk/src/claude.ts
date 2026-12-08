@@ -77,6 +77,7 @@ const INIT_TIMEOUT_MS = 2000
 const TOOL_ANSWER_MS = 40_000
 const LISTEN_REFRESH_MS = 30_000
 const WAKE_KINDS = new Set(["opened", "action", "message", "result"])
+const MAX_EVENT_TEXT = 4000  // the relay's cap on an event's text
 
 /** Opens the app through the door the page is in. */
 export async function connect(opts: AppOptions): Promise<App> {
@@ -460,12 +461,16 @@ class ClaudeDoor implements ClaudeApp {
   /** Posts an event to the session's stream; a wake event Claude won't hear by it goes as ui/message. */
   private async post(kind: string, text: string | undefined, data?: unknown): Promise<void> {
     let heard = false
+    if (text !== undefined && text.length > MAX_EVENT_TEXT) text = text.slice(0, MAX_EVENT_TEXT - 1) + "…"
     if (this.from.events) {
+      const send = (d: unknown) => fetch(`${this.from.events}/event`, {
+        method: "POST", headers: { "content-type": "text/plain" },
+        body: JSON.stringify({ kind, ...(text !== undefined ? { text } : {}), ...(d !== undefined ? { data: d } : {}) }),
+      })
       try {
-        const res = await fetch(`${this.from.events}/event`, {
-          method: "POST", headers: { "content-type": "text/plain" },
-          body: JSON.stringify({ kind, ...(text !== undefined ? { text } : {}), ...(data !== undefined ? { data } : {}) }),
-        })
+        let res = await send(data)
+        // Over the relay's event cap (64 KiB): say so rather than lose the event.
+        if (res.status === 413) res = await send({ tooLarge: true, note: "The data was over the relay's event size limit; ask the app for it in parts." })
         const j = await res.json() as { listening?: boolean }
         if (res.ok) { heard = !!j.listening; this.setListening(!!j.listening) }
       } catch { /* the relay is out of reach: the message below still goes */ }
