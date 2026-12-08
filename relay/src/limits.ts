@@ -36,12 +36,16 @@ export function sessionLimits(env: Env): SessionLimits | null {
 
 /**
  * The counting key for a client address: IPv4 as is, IPv6 by its /64 (one
- * customer usually gets a whole /64). Hashed, so session storage never holds
+ * customer usually gets a whole /64), an IPv4-mapped IPv6 address as its IPv4. Hashed, so session storage never holds
  * the address itself.
  */
 export async function addressKey(ip: string): Promise<string> {
   let prefix = ip
-  if (ip.includes(":")) {
+  // An IPv6 address wrapping an IPv4 one (::ffff:1.2.3.4) counts as that IPv4;
+  // by /64 every such address would share one key.
+  const v4 = ip.match(/:(\d{1,3}(?:\.\d{1,3}){3})$/)
+  if (v4) prefix = v4[1]!
+  else if (ip.includes(":")) {
     const [head = "", tail] = ip.toLowerCase().split("::")
     const h = head ? head.split(":") : []
     const t = tail ? tail.split(":") : []
