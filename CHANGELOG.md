@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Relay**: `/mcp` answers a `call` that is still running (the app answered 202: a shell command waiting for approval, a long render) with an MCP task for clients that offer the tasks extension (claude.ai, Claude Code). The client polls `tasks/get` itself and hands the result to the model when it is ready, instead of the agent polling `task_result`. Other clients see no change. Protocol revision 2025-11-25 is accepted.
 - **Chrome extension**: Copy (popup and in-page bar) puts a short prompt before the link, "Access my browser tab through this link (curl or agentsocket.dev MCP)", so a chat that can't open the link still knows what it is and how to reach it. The prompt can be changed in Settings (empty copies the link alone; Default restores it).
 
 ## 0.5.0

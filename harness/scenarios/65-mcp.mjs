@@ -48,6 +48,8 @@ export default async function () {
     const init = await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "harness", version: "0" } })
     a.equal([init.result?.protocolVersion, init.result?.serverInfo?.name, !!init.result?.capabilities?.tools], ["2025-06-18", "agent-socket", true], "initialize: version, server, tools capability")
     a.ok(/agents_md/.test(init.result?.instructions ?? ""), "initialize: instructions name the tools")
+    const v1125 = await rpc("initialize", { protocolVersion: "2025-11-25", capabilities: {} })
+    a.ok(v1125.result?.protocolVersion === "2025-11-25" && "io.modelcontextprotocol/tasks" in (v1125.result?.capabilities?.extensions ?? {}), "initialize 2025-11-25: kept, and the tasks extension is declared", { r: v1125.result })
     const old = await rpc("initialize", { protocolVersion: "2024-11-05" })
     a.equal(old.result?.protocolVersion, "2024-11-05", "initialize: an older supported version is kept")
     const note = await post({ jsonrpc: "2.0", method: "notifications/initialized" })
@@ -85,6 +87,29 @@ export default async function () {
     await new Promise((r) => setTimeout(r, 150))
     const final202 = await tool("task_result", { link: link.url, task_id: pending })
     a.ok(final202.text.startsWith("HTTP 202") && /"final":true/.test(final202.text) && !/still running/.test(final202.text), "a task finished with status 202 is reported as the result", { text: final202.text })
+
+    // MCP tasks: a client that offers the extension on the call gets a task for
+    // a call that is still running, polls tasks/get, and gets the result there.
+    const taskMeta = { "io.modelcontextprotocol/clientCapabilities": { extensions: { "io.modelcontextprotocol/tasks": {} } } }
+    const quick = await rpc("tools/call", { name: "call", arguments: { link: link.url, path: "/add", body: { a: 1, b: 1 } }, _meta: taskMeta })
+    a.ok(quick.result && quick.result.resultType !== "task" && /"sum":2/.test(quick.result.content?.[0]?.text ?? ""), "tasks offered, a quick call: the plain result", { r: quick.result })
+    const started = await rpc("tools/call", { name: "call", arguments: { link: link.url, path: "/slow", body: {} }, _meta: taskMeta })
+    const t = started.result
+    a.ok(t?.resultType === "task" && t.status === "working" && /^as1\./.test(t.taskId ?? "") && t.pollIntervalMs > 0 && t.ttlMs > 0 && !Number.isNaN(Date.parse(t.createdAt)), "tasks offered, a call still running: a working task", { t })
+    const g1 = await rpc("tasks/get", { taskId: t.taskId })
+    a.ok(g1.result?.resultType === "complete" && g1.result.status === "working" && g1.result.taskId === t.taskId, "tasks/get while the app works → working", { r: g1.result })
+    session.completeTask(pending, { status: 200, body: { done: "via an MCP task" } })
+    await new Promise((r) => setTimeout(r, 150))
+    const g2 = await rpc("tasks/get", { taskId: t.taskId })
+    a.ok(g2.result?.status === "completed" && /via an MCP task/.test(g2.result.result?.content?.[0]?.text ?? "") && g2.result.result?.isError === false, "tasks/get after the app finishes → completed, with the tool result", { r: g2.result })
+    const g3 = await rpc("tasks/get", { taskId: t.taskId })
+    a.ok(g3.result?.status === "completed" && /via an MCP task/.test(g3.result.result?.content?.[0]?.text ?? ""), "a second tasks/get still has the result (kept, not read once)", { r: g3.result ?? g3.error })
+    const cancel = await rpc("tasks/cancel", { taskId: t.taskId })
+    a.equal(cancel.result?.resultType, "complete", "tasks/cancel → acknowledged")
+    a.equal((await rpc("tasks/get", { taskId: "as1.not-a-real-task-id-at-all" })).error?.code, -32602, "tasks/get of an unknown task → -32602")
+    const plain = await tool("call", { link: link.url, path: "/slow", body: {} })
+    a.ok(plain.text.startsWith("HTTP 202") && /task_result/.test(plain.text), "no tasks offered: the 202 text as before", { text: plain.text })
+    session.completeTask(pending, { status: 200, body: { ok: true } })
 
     const shot = await tool("call", { link: link.url, path: "/shot" })
     a.ok(shot.images.length === 1 && shot.images[0].mimeType === "image/png" && shot.images[0].data === PNG && shot.text.includes("[image 1, attached]") && !shot.text.includes(PNG),
