@@ -11,7 +11,7 @@ export interface Env {
   // Seals MCP task ids (they would otherwise carry the link token). Unset:
   // /mcp answers slow calls with the 202 text instead of MCP tasks.
   MCP_TASK_SECRET?: string
-  // App mode (apps.ts): apps inside Claude.
+  // App mode (apps.ts): apps inside an AI chat.
   APP_SESSION: DurableObjectNamespace<import("./app-session").AppSession>
   APP_HOST: DurableObjectNamespace<import("./app-manifest").AppHost>
   // Limits and times, in ms where named so; unset = the default, 0 turns a limit off.
@@ -24,6 +24,7 @@ export interface Env {
   APP_SESSION_TTL_MS?: string      // a session is deleted this long after its last event (7 days)
   APP_UNOPENED_TTL_MS?: string     // … or this long after it was made, if the page never opened (1 day)
   // Harness only, and only with DEBUG=1: app hosts may be 127.0.0.1:<port> over http.
+  APP_PAGE_ORIGINS?: string        // exact page origins of MCP Apps hosts beyond the known ones, comma-separated
   APP_DEV_LOCALHOST?: string
 }
 

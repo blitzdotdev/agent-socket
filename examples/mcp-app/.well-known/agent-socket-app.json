@@ -4,7 +4,7 @@
   "agentsMd": "# Counter\nA counter the person and you share. Its tools are the page's own: increment {by} adds to it, count reads it, increment_later {by, seconds} adds later (it answers at once and the result comes as an event to counter_listen). The person can press + on the page too; you hear it as an action.",
   "card": {
     "title": "Counter",
-    "subtitle": "A counter you and Claude share",
+    "subtitle": "A counter you and your AI share",
     "icon": "<svg viewBox=\"0 0 48 48\" xmlns=\"http://www.w3.org/2000/svg\"><rect x=\"6\" y=\"6\" width=\"36\" height=\"36\" rx=\"9\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"3\"/><path d=\"M24 15v18M15 24h18\" stroke=\"currentColor\" stroke-width=\"3.5\" stroke-linecap=\"round\"/></svg>"
   },
   "script": "/app.js",

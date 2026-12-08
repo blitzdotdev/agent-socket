@@ -1,10 +1,10 @@
-// 70-app-mode — apps inside Claude, the relay's side (relay/src/apps.ts):
+// 70-app-mode — apps inside an AI chat, the relay's side (relay/src/apps.ts):
 // the manifest (fetch, validation, cache), /apps/<host>/mcp in both eras, the
 // open tool making a session, the listen tool as an MCP task (working, then
 // completed by a page event) and as a wait without tasks, the loader with its
 // CSP and page domain, the page's event endpoint (origin check, CORS, caps,
 // limits), sessions per app per hour, and sessions deleted by their alarm.
-// The page itself (the SDK's Claude transport) is 71.
+// The page itself (the SDK's MCP App transport) is 71.
 
 import { Assert } from "../lib/assert.mjs"
 import { RELAY_HTTP, needsDebug } from "../lib/relay.mjs"
@@ -164,6 +164,8 @@ export default async function () {
     const wrongOrigin = await postEvent(counter.host, session, { kind: "action" }, { origin: "https://evil.example.org" })
     a.ok(wrongOrigin.status === 403 && wrongOrigin.json?.error?.code === "csrf_denied" && !wrongOrigin.headers.get("access-control-allow-origin"), "another origin → 403, no CORS")
     a.equal((await postEvent(counter.host, session, { kind: "action" }, { origin: "" })).status, 403, "no Origin → 403")
+    const listed = await postEvent(counter.host, session, { kind: "host", data: { from: "another host" } }, { origin: "https://pages.other-host.example" })
+    a.ok(listed.status === 200 && listed.headers.get("access-control-allow-origin") === "https://pages.other-host.example", "an origin in APP_PAGE_ORIGINS (another MCP Apps host) → 200, CORS for it", { status: listed.status, json: listed.json })
     a.equal((await sessionState(counter.host, session, { origin: "https://evil.example.org" })).status, 403, "state from another origin → 403")
     for (const [why, body, code] of [
       ["an unknown kind", { kind: "listen" }, 400], ["an unknown key", { kind: "action", extra: 1 }, 400], ["text not a string", { kind: "action", text: 3 }, 400],

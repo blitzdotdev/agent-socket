@@ -1,12 +1,12 @@
-// 71-claude-door — examples/claude-app through both doors, in Chromium.
+// 71-mcp-app-door — examples/mcp-app through both doors, in Chromium.
 //
-// Inside Claude: a fake chat (lib/fake-claude-host.mjs) does what claude.ai
+// Inside a chat: a fake chat (lib/fake-claude-host.mjs) does what claude.ai
 // does: the app's frame on its claudemcpcontent.com origin with the
 // resource's CSP, srcdoc = the relay's loader, ui/initialize answered with a
-// web host context. The SDK's Claude transport (the relay's /apps/runtime.js)
+// web host context. The SDK's MCP App transport (the relay's /apps/runtime.js)
 // must show the card with no app code running, list its tools at once, say
 // "not open" / "still loading" to early calls, open fullscreen on Open and
-// boot, post "opened" to a listening Claude's task, run tool calls, finish a
+// boot, post "opened" to a listening agent's task, run tool calls, finish a
 // 202 with a result event, send the person's action as ui/message when nobody
 // listens, report one height inline and none in fullscreen, show the card
 // again back in the chat, and answer teardown. A second chat refuses
@@ -26,13 +26,13 @@ import { serveApp, appClient, textOf, sleep } from "../lib/apps.mjs"
 import { openFakeHost, webContext, CHROME_ARGS } from "../lib/fake-claude-host.mjs"
 
 const CHROMIUM_PATH = process.env.CHROMIUM_PATH ?? "/usr/bin/chromium"
-const EXAMPLE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../examples/claude-app")
+const EXAMPLE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../examples/mcp-app")
 
 export default async function () {
   const skip = await needsDebug()
   if (skip) return skip
   if (!fs.existsSync(CHROMIUM_PATH)) return { skip: `${CHROMIUM_PATH} not present (set CHROMIUM_PATH)` }
-  const a = new Assert("71-claude-door")
+  const a = new Assert("71-mcp-app-door")
   const site = await serveApp({ dir: EXAMPLE })
   const c = appClient(site.host)
   const browser = await puppeteer.launch({ executablePath: CHROMIUM_PATH, headless: true, args: CHROME_ARGS })
@@ -42,7 +42,7 @@ export default async function () {
     const resource = await read()
     a.ok(resource?._meta?.ui?.domain && /apps\/runtime\.js/.test(resource.text), "the example's manifest loads: the loader and its page domain", { resource })
 
-    // ── Inside Claude, fullscreen granted, Claude listening ──
+    // ── Inside a chat, fullscreen granted, AI listening ──
     const opened = await c.call("open_counter", { start: 3 })
     const session = opened.structuredContent.session
     const chat = await openFakeHost(browser, { resource, toolResult: opened, context: webContext() })
@@ -68,9 +68,9 @@ export default async function () {
     a.ok(early.result?.isError && /isn't open yet/.test(early.result.content[0].text), "tools/call before Open → not open yet", { early })
 
     const task = await c.call("counter_listen", { session }, { tasks: true })
-    a.equal(task.status, "working", "Claude listens (a working task) before the person clicks Open")
-    await until(async () => /Claude listening/.test(await f.evaluate(() => document.querySelector(".as-listen").textContent)), "the card's chip shows Claude listening", 40_000)
-    a.pass("the card's chip shows Claude listening")
+    a.equal(task.status, "working", "the agent listens (a working task) before the person clicks Open")
+    await until(async () => /AI listening/.test(await f.evaluate(() => document.querySelector(".as-listen").textContent)), "the card's chip shows AI listening", 40_000)
+    a.pass("the card's chip shows AI listening")
 
     await H(() => { window.H.grantDelay = 800 })
     await f.click(".as-open")
@@ -121,13 +121,13 @@ export default async function () {
     a.ok(!chat.errors.some((e) => /Content Security Policy|Refused to/.test(e)), "nothing was blocked by the resource's CSP", { errors: chat.errors })
     await chat.page.close()
 
-    // ── Inside Claude, fullscreen refused, nobody listening ──
+    // ── Inside a chat, fullscreen refused, nobody listening ──
     const opened2 = await c.call("open_counter", {})
     const chat2 = await openFakeHost(browser, { resource: await read(), toolResult: opened2, context: webContext() })
     await chat2.H(() => { window.H.grant = false })
     await until(async () => !!chat2.appFrame() && await chat2.appFrame().$(".as-open").then(Boolean), "the second card", 10_000)
     const f2 = chat2.appFrame()
-    a.equal(await f2.evaluate(() => document.querySelector(".as-sub").textContent), "A counter you and Claude share", "no start option: the app's default subtitle")
+    a.equal(await f2.evaluate(() => document.querySelector(".as-sub").textContent), "A counter you and your AI share", "no start option: the app's default subtitle")
     await f2.click(".as-open")
     await until(() => f2.evaluate(() => !!document.querySelector(".counter .count")), "the inline app", 10_000)
     a.equal(await f2.evaluate(() => [document.documentElement.classList.contains("as-mode-full"), document.documentElement.classList.contains("as-mode-card")]), [false, false], "fullscreen refused: the app inline")

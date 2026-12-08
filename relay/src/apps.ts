@@ -1,7 +1,7 @@
-// App mode: an app opens inside a Claude chat as an MCP App, with no server of
+// App mode: an app opens inside an AI chat that supports MCP Apps (claude.ai, for one) as an MCP App, with no server of
 // its own. Its connector address is https://<relay>/apps/<host>/mcp, where
-// <host> serves the app's manifest (app-manifest.ts). Claude calls the open
-// tool, the chat shows the app's card, the person clicks Open, and Claude
+// <host> serves the app's manifest (app-manifest.ts). The agent calls the open
+// tool, the chat shows the app's card, the person clicks Open, and the agent
 // drives the app through the page's own tools (claude.ai sends those to the
 // page, not here). The relay serves the MCP side, a loader page and the
 // session's event stream (app-session.ts); never the app's code.
@@ -13,11 +13,12 @@
 //        tasks/get, tasks/update, tasks/cancel
 //   POST /apps/<host>/s/<session>/event      the page posts {kind, text?, data?} (text/plain JSON)
 //   GET  /apps/<host>/s/<session>/state      the page asks {listening}
-//   GET  /apps/runtime.js                     the SDK's Claude transport, a static asset (relay/public)
+//   GET  /apps/runtime.js                     the SDK's MCP App transport, a static asset (relay/public)
 //
-// The page's origin is <first 32 hex of SHA-256(connector URL)>.claudemcpcontent.com,
-// so each app gets its own. Only that origin may use the page endpoints; the
-// session id (16 random bytes) is their key.
+// Only the page may use the page endpoints, from the origin its host serves it
+// from (KNOWN_HOSTS below, plus APP_PAGE_ORIGINS); the session id (16 random
+// bytes) is their key. claude.ai serves it from <first 32 hex of SHA-256
+// (connector URL)>.claudemcpcontent.com, so each app gets its own origin there.
 
 import type { Env } from "./types"
 import { errorResponse } from "./errors"
@@ -53,7 +54,20 @@ export async function handleApps(req: Request, env: Env): Promise<Response> {
   if (m[2]) return appMcp(req, env, host, serverUrl)
   const session = m[3]!
   if (!SESSION_RE.test(session)) return errorResponse("not_found", "bad session id", 404)
-  return pageEndpoint(req, env, host, session, m[4] as "event" | "state", `https://${await sandboxHost(serverUrl)}`)
+  return pageEndpoint(req, env, host, session, m[4] as "event" | "state", await pageOrigins(serverUrl, env))
+}
+
+// The MCP Apps hosts whose page origin we know, as a function of the connector
+// URL. Add a host here once its origin rule is known; until then a relay can
+// list exact origins in APP_PAGE_ORIGINS (comma-separated).
+const KNOWN_HOSTS: { name: string; origin: (serverUrl: string) => Promise<string> }[] = [
+  { name: "claude.ai", origin: async (url) => `https://${await sandboxHost(url)}` },
+]
+
+/** The origins an app's page may call the page endpoints from, for this connector URL. */
+export async function pageOrigins(serverUrl: string, env: Env): Promise<string[]> {
+  const extra = (env.APP_PAGE_ORIGINS ?? "").split(",").map((o) => o.trim()).filter((o) => /^https:\/\/[a-z0-9.-]+(?::\d{1,5})?$/.test(o))
+  return [...await Promise.all(KNOWN_HOSTS.map((h) => h.origin(serverUrl))), ...extra]
 }
 
 /** The origin claude.ai serves an MCP App's page from: the first 32 hex of SHA-256(the connector URL), under claudemcpcontent.com. */
@@ -264,11 +278,12 @@ export function loaderHtml(man: Manifest, relay: string): string {
 
 // ── The page's endpoints ─────────────────────────────────────────────────
 
-async function pageEndpoint(req: Request, env: Env, host: string, session: string, what: "event" | "state", pageOrigin: string): Promise<Response> {
-  const cors = { "access-control-allow-origin": pageOrigin, vary: "origin" }
+async function pageEndpoint(req: Request, env: Env, host: string, session: string, what: "event" | "state", allowed: string[]): Promise<Response> {
   // A form or a script on any other site could post here (text/plain needs no
   // preflight), so the origin is checked, not only left to the browser.
-  if (req.headers.get("origin") !== pageOrigin) return errorResponse("csrf_denied", `only the app's own page (${pageOrigin}) may call this`, 403, { vary: "origin" })
+  const origin = req.headers.get("origin")
+  if (!origin || !allowed.includes(origin)) return errorResponse("csrf_denied", `only the app's own page may call this (from ${allowed.join(", ")})`, 403, { vary: "origin" })
+  const cors = { "access-control-allow-origin": origin, vary: "origin" }
   const stub = appSession(env, session)
   if (what === "state") {
     if (req.method !== "GET") return errorResponse("not_found", "GET only", 405, { ...cors, allow: "GET" })

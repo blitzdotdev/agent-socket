@@ -1,4 +1,4 @@
-// dist/runtime.js: the Claude transport (src/claude.ts) as one classic script
+// dist/runtime.js: the MCP App transport (src/mcp-app.ts) as one classic script
 // that sets window.AgentSocket = { connect, pageToolName }. The relay serves it
 // as /apps/runtime.js (relay/public/apps, copied by relay/scripts/vendor-runtime.sh),
 // and a page without a bundler can load it from anywhere. Run by `npm run build`.
@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url"
 const root = join(dirname(fileURLToPath(import.meta.url)), "..")
 const { version } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"))
 await build({
-  entryPoints: [join(root, "src/claude.ts")],
+  entryPoints: [join(root, "src/mcp-app.ts")],
   outfile: join(root, "dist/runtime.js"),
   bundle: true,
   format: "iife",
@@ -19,6 +19,6 @@ await build({
   target: "es2020",
   minify: true,
   legalComments: "none",
-  banner: { js: `/* @agent-socket/sdk ${version}: connect() for both doors (inside Claude and the link). https://github.com/blitzdotdev/agent-socket */` },
+  banner: { js: `/* @agent-socket/sdk ${version}: connect() for both doors (inside a chat and the link). https://github.com/blitzdotdev/agent-socket */` },
   logLevel: "warning",
 })

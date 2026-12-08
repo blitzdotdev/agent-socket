@@ -3,7 +3,7 @@
   Referrer-Policy: strict-origin-when-cross-origin
   X-Frame-Options: DENY
 
-# The Claude transport for apps inside Claude: revalidated on every open, so a
+# The MCP App transport for apps inside an AI chat: revalidated on every open, so a
 # deploy reaches pages at once (the loader page that loads it never changes).
 /apps/runtime.js
   Cache-Control: no-cache

@@ -1,17 +1,17 @@
-// @agent-socket/sdk/claude: one app, two doors. connect() looks at where the
-// page runs: inside a Claude chat (a parent frame that answers the MCP Apps
+// @agent-socket/sdk/mcp-app: one app, two doors. connect() looks at where the
+// page runs: inside an MCP Apps host such as a claude.ai chat (a parent frame that answers the MCP Apps
 // handshake, ui/initialize) it serves the app there; anywhere else it opens
 // the usual WebSocket session (the link door) with the same tools.
 //
-// Inside Claude the relay's app mode (relay/src/apps.ts) loads this file (as
+// Inside a host the relay's app mode (relay/src/apps.ts) loads this file (as
 // /apps/runtime.js, window.AgentSocket) and then the app's script. The page:
 //
 // - shows a card (the app's icon, name, one line, whether it is open and
-//   whether Claude listens, and Open). No app code runs before Open: boot()
+//   whether the agent listens, and Open). No app code runs before Open: boot()
 //   is called only then.
 // - Open asks the host for fullscreen (a side panel on desktop, the whole
 //   screen on a phone), then boots the app, then posts an "opened" event,
-//   which wakes a listening Claude. A host that refuses fullscreen gets the
+//   which wakes a listening agent. A host that refuses fullscreen gets the
 //   app inline. Back in the chat the app stays alive off screen and the card
 //   shows again.
 // - offers the app's tools as the page's own tools (claude.ai sends Claude's
@@ -19,17 +19,17 @@
 //   so, every call is answered within 40 s (claude.ai gives up at about 45),
 //   and a handler's {status: 202, taskId} is answered at once and finished
 //   later with completeTask(), which posts a "result" event.
-// - posts what Claude should hear to the session's event stream on the relay
-//   when Claude listens, else sends it as ui/message (the person allows it).
+// - posts what the agent should hear to the session's event stream on the relay
+//   when the agent listens, else sends it as ui/message (the person allows it).
 // - tells the host one computed height inline (the card, or the inline app)
 //   and nothing in fullscreen (a measured height grows with the frame), padded
 //   by the host's safe areas.
 
 import { connect as connectLink } from "./session.js"
 import type { ConnectOptions, Session } from "./types.js"
-import { type PageTool, callResult, listedTool, normalizeResult, pageTools } from "./claude-tools.js"
+import { type PageTool, callResult, listedTool, normalizeResult, pageTools } from "./mcp-app-tools.js"
 
-export { pageToolName } from "./claude-tools.js"
+export { pageToolName } from "./mcp-app-tools.js"
 
 export interface Card {
   title?: string
@@ -40,18 +40,18 @@ export interface Card {
 }
 
 export interface AppOptions extends ConnectOptions {
-  /** The card inside Claude. Fields left out come from the app's manifest. */
+  /** The card inside the host. Fields left out come from the app's manifest. */
   card?: Card
   /**
-   * Starts the app in `el`. Inside Claude it runs when the person clicks Open,
+   * Starts the app in `el`. Inside a host it runs when the person clicks Open,
    * with the open tool's options; in the link door at once, with {}.
    */
   boot: (el: HTMLElement, options: Record<string, unknown>) => void | Promise<void>
-  /** Inside Claude: the host is taking the page away (ui/resource-teardown). Free what the app holds. */
+  /** Inside a host: the host is taking the page away (ui/resource-teardown). Free what the app holds. */
   teardown?: () => void | Promise<void>
   /** The link door: where boot() draws. Default document.body. */
   el?: HTMLElement
-  /** Inside Claude: the inline app's height when the host refuses fullscreen. Default 600 (520 on a phone). */
+  /** Inside a host: the inline app's height when the host refuses fullscreen. Default 600 (520 on a phone). */
   inlineHeight?: number
 }
 
@@ -60,18 +60,18 @@ export interface AppResult { status?: number; body?: unknown }
 interface AppDoor {
   /** Finishes a tool call whose handler answered {status: 202, taskId}. */
   completeTask(taskId: string, result?: AppResult): void
-  /** Tells Claude something the person did ("action") or said ("message") in the app. Inside Claude only; a no-op in the link door. */
+  /** Tells the agent something the person did ("action") or said ("message") in the app. Inside a host only; a no-op in the link door. */
   tell(kind: "action" | "message", text: string, data?: unknown): Promise<void>
-  /** Replaces what Claude reads about the app on its next turn (ui/update-model-context). Inside Claude only. */
+  /** Replaces what the agent reads about the app on its next turn (ui/update-model-context). Inside a host only. */
   updateModelContext(text: string): Promise<void>
 }
 export interface LinkApp extends AppDoor { door: "link"; session: Session }
-export interface ClaudeApp extends AppDoor {
-  door: "claude"
+export interface McpApp extends AppDoor {
+  door: "mcp-app"
   /** The session id from the open tool, once the host has passed it on. */
   readonly session: string | null
 }
-export type App = LinkApp | ClaudeApp
+export type App = LinkApp | McpApp
 
 const INIT_TIMEOUT_MS = 2000
 const TOOL_ANSWER_MS = 40_000
@@ -82,8 +82,8 @@ const MAX_EVENT_TEXT = 4000  // the relay's cap on an event's text
 /** Opens the app through the door the page is in. */
 export async function connect(opts: AppOptions): Promise<App> {
   const tools = pageTools(opts.tools)  // throws on a name collision, in both doors
-  const host = await claudeHost(opts)
-  if (host) return new ClaudeDoor(host, opts, tools)
+  const host = await mcpHost(opts)
+  if (host) return new McpAppDoor(host, opts, tools)
   const el = opts.el ?? (typeof document !== "undefined" ? (await domReady(), document.body) : undefined)
   await opts.boot(el as HTMLElement, {})
   const session = await connectLink(opts)
@@ -150,7 +150,7 @@ class Host {
 }
 
 // Inside a frame whose parent answers ui/initialize: the host and its answer. Elsewhere null.
-async function claudeHost(opts: AppOptions): Promise<{ host: Host; init: Init } | null> {
+async function mcpHost(opts: AppOptions): Promise<{ host: Host; init: Init } | null> {
   if (typeof window === "undefined" || window.parent === window) return null
   const host = new Host()
   const me = { name: opts.appId, title: opts.card?.title ?? opts.appId, version: "1" }
@@ -165,7 +165,7 @@ async function claudeHost(opts: AppOptions): Promise<{ host: Host; init: Init } 
   }
 }
 
-// ── The page inside Claude ────────────────────────────────────────────────
+// ── The page inside an MCP Apps host ────────────────────────────────────────────
 
 type Phase = "card" | "opening" | "booting" | "open" | "failed"
 interface FromTool { session?: string; options?: Record<string, unknown>; app?: { name?: string; title?: string }; card?: Card; events?: string }
@@ -195,8 +195,8 @@ html, body { margin: 0; }
 .as-open:disabled { opacity: .6; cursor: default; }
 `
 
-class ClaudeDoor implements ClaudeApp {
-  readonly door = "claude" as const
+class McpAppDoor implements McpApp {
+  readonly door = "mcp-app" as const
   session: string | null = null
   private ctx: HostContext = {}
   private caps: { [k: string]: unknown }
@@ -262,7 +262,7 @@ class ClaudeDoor implements ClaudeApp {
     this.el("as-sub").textContent = this.phase === "failed" ? `Could not start: ${this.failure}` : sub
     const state = { card: this.session ? "not open" : "starting", opening: "opening…", booting: "starting…", open: "open", failed: "failed" }[this.phase]
     this.chip("as-state", state, this.phase === "open" ? "as-ok" : this.phase === "failed" ? "as-bad" : "")
-    this.chip("as-listen", this.listening === null ? "Claude: ?" : this.listening ? "Claude listening" : "Claude not listening", this.listening ? "as-ok" : "")
+    this.chip("as-listen", this.listening === null ? "AI: ?" : this.listening ? "AI listening" : "AI not listening", this.listening ? "as-ok" : "")
     ;(this.el("as-open") as HTMLButtonElement).disabled = this.phase === "opening" || this.phase === "booting"
     this.size()
   }
@@ -361,7 +361,7 @@ class ClaudeDoor implements ClaudeApp {
     this.layout()
     // The page's tools work from now on: the host may list them again.
     this.h.host.notify("notifications/tools/list_changed")
-    void this.post("opened", `The person opened ${this.title}. Use it through the page's own tools (list_widget_tools, then call_widget_tool): ${this.tools.map((t) => t.name).join(", ")}.`)
+    void this.post("opened", `The person opened ${this.title}. Use it through the page's own tools (in claude.ai: list_widget_tools, then call_widget_tool): ${this.tools.map((t) => t.name).join(", ")}.`)
   }
 
   // ── Messages from the host ──
@@ -442,7 +442,7 @@ class ClaudeDoor implements ClaudeApp {
     void this.post("result", text, { status, body })
   }
 
-  // ── Events to Claude ──
+  // ── Events to the agent ──
 
   completeTask(taskId: string, result: AppResult = {}): void {
     const status = result.status ?? 200
@@ -458,7 +458,7 @@ class ClaudeDoor implements ClaudeApp {
     await this.h.host.request("ui/update-model-context", { content: [{ type: "text", text }] }).catch(() => {})
   }
 
-  /** Posts an event to the session's stream; a wake event Claude won't hear by it goes as ui/message. */
+  /** Posts an event to the session's stream; a wake event the agent won't hear by it goes as ui/message. */
   private async post(kind: string, text: string | undefined, data?: unknown): Promise<void> {
     let heard = false
     if (text !== undefined && text.length > MAX_EVENT_TEXT) text = text.slice(0, MAX_EVENT_TEXT - 1) + "…"

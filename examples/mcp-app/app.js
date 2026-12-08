@@ -1,9 +1,9 @@
-// The counter from examples/minimal as one app with two doors. Inside a Claude
-// chat (the relay's loader page: https://agentsocket.dev/apps/<host>/mcp) it
-// shows a card, boots when the person clicks Open, and Claude calls its tools
+// The counter from examples/minimal as one app with two doors. Inside an AI chat
+// that supports MCP Apps (the relay's loader page: https://agentsocket.dev/apps/<host>/mcp) it
+// shows a card, boots when the person clicks Open, and the agent calls its tools
 // as the page's own. Anywhere else (index.html) it boots at once and gets a
 // link, as before. Both doors run this file after the relay's runtime
-// (window.AgentSocket, the browser build of @agent-socket/sdk/claude).
+// (window.AgentSocket, the browser build of @agent-socket/sdk/mcp-app).
 ;(async () => {
   const relay = new URLSearchParams(location.search).get("relay") || "https://agentsocket.dev"
   let count = 0
@@ -12,7 +12,7 @@
 
   const draw = () => {
     if (view) view.querySelector(".count").textContent = String(count)
-    // What Claude reads on its next turn, inside Claude.
+    // What the agent reads on its next turn, inside a chat.
     app?.updateModelContext(`The counter shows ${count}.`)
   }
 
@@ -47,7 +47,7 @@
     appId: "claude-app-example",
     agentsMd: "# Counter\nA page with one counter. Call /increment to add to it, GET /count to read it.",
     tools,
-    card: { subtitle: (opts) => (opts.start !== undefined ? `Starts at ${opts.start}` : "A counter you and Claude share") },
+    card: { subtitle: (opts) => (opts.start !== undefined ? `Starts at ${opts.start}` : "A counter you and your AI share") },
     boot: (el, opts) => {
       count = Number.isInteger(opts.start) ? opts.start : 0
       view = document.createElement("div")

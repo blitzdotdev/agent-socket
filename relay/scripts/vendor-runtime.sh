@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Copy the SDK's browser build of its Claude transport (sdk/dist/runtime.js)
+# Copy the SDK's browser build of its MCP App transport (sdk/dist/runtime.js)
 # to relay/public/apps/runtime.js, which the relay serves as /apps/runtime.js
-# to apps inside Claude. Checked into git like the other vendored SDK copies;
+# to apps inside an AI chat. Checked into git like the other vendored SDK copies;
 # CI fails if it drifts. Run after `npm run build -w sdk` (or `npm run build`).
 
 set -euo pipefail

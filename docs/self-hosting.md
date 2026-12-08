@@ -12,7 +12,7 @@ npm install
 
 ## Relay
 
-The relay is a Worker with three Durable Object classes and a rate-limit binding: `RelayServer` (a session of the link door), and for apps inside Claude ([protocol.md](protocol.md#apps-inside-claude)) `AppSession` (a session's event stream, SQLite-backed) and `AppHost` (an app's cached manifest, memory only). It keeps each session in Durable Object storage while it lasts, and for up to 24 hours after its app drops; see [protocol.md](protocol.md#storage).
+The relay is a Worker with three Durable Object classes and a rate-limit binding: `RelayServer` (a session of the link door), and for apps inside an AI chat ([protocol.md](protocol.md#apps-inside-claude)) `AppSession` (a session's event stream, SQLite-backed) and `AppHost` (an app's cached manifest, memory only). It keeps each session in Durable Object storage while it lasts, and for up to 24 hours after its app drops; see [protocol.md](protocol.md#storage).
 
 ### Run locally
 
@@ -51,8 +51,8 @@ Then deploy as above.
 ### Things to check
 
 - `ratelimits[0].namespace_id` (`48001`) must be unique within your Cloudflare account. Change it if another Worker already uses that number.
-- Settings are in `vars`: `MAX_SYNC_TOOL_MS`, `HEARTBEAT_TIMEOUT_MS`, `RESUME_GRACE_MS` (how long a dropped session is held, 24 h by default), and the `APP_*` limits of apps inside Claude. See [relay/README.md](../relay/README.md).
-- The `AppSession` and `AppHost` classes come with migration `v3` in `relay/wrangler.jsonc` (both the top level and `production`); `wrangler deploy` applies it. Apps inside Claude need `MCP_TASK_SECRET` for their listen tasks; without it, a listen waits 25 s instead.
+- Settings are in `vars`: `MAX_SYNC_TOOL_MS`, `HEARTBEAT_TIMEOUT_MS`, `RESUME_GRACE_MS` (how long a dropped session is held, 24 h by default), and the `APP_*` limits of apps inside an AI chat. See [relay/README.md](../relay/README.md). `APP_PAGE_ORIGINS` adds the exact page origins of MCP Apps hosts other than claude.ai (comma-separated), for the page endpoints' origin check.
+- The `AppSession` and `AppHost` classes come with migration `v3` in `relay/wrangler.jsonc` (both the top level and `production`); `wrangler deploy` applies it. Apps inside an AI chat need `MCP_TASK_SECRET` for their listen tasks; without it, a listen waits 25 s instead.
 - Sessions are kept in Durable Object storage while they last, so the relay bills for storage and an alarm per session as well as requests; an idle session hibernates and costs no duration. Each session's storage is deleted when it ends.
 - Never set `DEBUG` in `wrangler.jsonc`. It enables endpoints that close other people's sessions.
 - The relay does not know its own hostname. Minted links use the base URL the app connected with.

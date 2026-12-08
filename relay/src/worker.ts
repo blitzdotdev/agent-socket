@@ -11,7 +11,7 @@
 //   WSS  /v1/_ws?session=<sessionId>          → resume: route to that session's DO, which checks the secret
 //   *    /v1/t/<token>/<path>                 → route to existing session DO (no WS upgrades, body ≤ 1 MiB)
 //   POST /mcp                                 → the same agent surface as MCP tools (mcp.ts), forwarded to /v1/t/…
-//   *    /apps/<host>/…                       → app mode: an app inside Claude (apps.ts); /apps/runtime.js is a static asset
+//   *    /apps/<host>/…                       → app mode: an app inside an AI chat (apps.ts); /apps/runtime.js is a static asset
 //
 // The WS upgrade mints a random session-id at the edge and routes to
 // idFromName(sessionId); the DO reads it back as `this.name`. A resume names
@@ -45,7 +45,7 @@ const worker = {
     // sent back through this same routing as /v1/t/<token>/….
     if (pathname === "/mcp") return handleMcp(req, (inner) => worker.fetch(inner, env), { taskSecret: env.MCP_TASK_SECRET })
 
-    // Apps inside Claude: their MCP endpoint and the page's event stream.
+    // Apps inside an AI chat: their MCP endpoint and the page's event stream.
     if (pathname.startsWith("/apps/")) return handleApps(req, env)
 
     // ── Debug endpoints (DEBUG=1 only) ─────────────────────────────

@@ -1,11 +1,11 @@
-// The Claude transport's page tools (claude.ts), without the DOM: how a link
-// door tool becomes a tool the page offers inside Claude, and how its result
-// becomes an MCP tool result. Unit-tested on their own (test/claude.test.mjs).
+// The MCP App transport's page tools (mcp-app.ts), without the DOM: how a link
+// door tool becomes a tool the page offers inside an MCP Apps host, and how its result
+// becomes an MCP tool result. Unit-tested on their own (test/mcp-app.test.mjs).
 
 import type { Tool, ToolResult } from "./types.js"
 
 export interface PageTool {
-  /** The name Claude calls it by: from the path (/page_info → page_info, /a/b.c → a_b_c), the method in front when two tools share a path. */
+  /** The name the agent calls it by: from the path (/page_info → page_info, /a/b.c → a_b_c), the method in front when two tools share a path. */
   name: string
   tool: Tool
 }
@@ -32,7 +32,7 @@ export function pageTools(tools: Tool[]): PageTool[] {
   }
   const seen = new Set<string>()
   for (const p of out) {
-    if (seen.has(p.name)) throw new Error(`two tools would both be called ${p.name} inside Claude; give them different paths`)
+    if (seen.has(p.name)) throw new Error(`two tools would both be called ${p.name} inside a host; give them different paths`)
     seen.add(p.name)
   }
   return out

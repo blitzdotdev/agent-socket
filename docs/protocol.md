@@ -19,7 +19,7 @@ The examples use `https://agentsocket.dev`. A self-hosted relay serves the same 
 | session id | 8 chars Crockford base32 (`0-9A-Z` without `I L O U`), 40 bits. Assigned by the relay. | No. It is part of every agent URL and routes requests to the session's Durable Object. |
 | agent token | `as_<sessionId>_<verifier>`, 35 chars. The verifier is 16 random bytes as 22 chars base64url. | Yes. It is the only credential an agent needs. |
 | resume secret | 32 random bytes as 43 chars base64url. Sent to the app in `register_reply`. | Yes. Only the app should hold it. The relay stores only a value derived from it. |
-| app session id | 16 random bytes as 22 chars base64url. Made by an app's open tool ([Apps inside Claude](#apps-inside-claude)). | Yes: the only key to the session's event stream. It reaches only Claude and the app's page. |
+| app session id | 16 random bytes as 22 chars base64url. Made by an app's open tool ([Apps inside an AI chat](#apps-inside-an-ai-chat-mcp-apps)). | Yes: the only key to the session's event stream. It reaches only the agent and the app's page. |
 | app id | Free-form label, `[A-Za-z0-9_.-]{1,64}`. Shown in `tools.json`. | No, and not checked. Any app can use any app id. |
 
 A token is valid while its session lives and it has not been revoked. Tokens have no other expiry (`expiresAt` is always `null`).
@@ -122,14 +122,14 @@ Some agent harnesses block web requests but let the agent use MCP tools. For tho
 
 Add it as a remote MCP server, for example `claude mcp add --transport http agent-socket https://agentsocket.dev/mcp` in Claude Code, or a custom connector with that URL in claude.ai.
 
-## Apps inside Claude
+## Apps inside an AI chat (MCP Apps)
 
-A second way in to an app: the app opens inside a Claude chat as an [MCP App](https://github.com/modelcontextprotocol/ext-apps) and Claude calls its tools as the page's own tools (claude.ai sends those calls into the page; they never reach the relay). The relay serves the MCP side, a loader page and each session's event stream. It never serves the app's code.
+A second way in to an app: the app opens inside an AI chat that supports MCP Apps (claude.ai, for one) as an [MCP App](https://github.com/modelcontextprotocol/ext-apps) and the agent calls its tools as the page's own tools (claude.ai sends those calls into the page; they never reach the relay). The relay serves the MCP side, a loader page and each session's event stream. It never serves the app's code.
 
 ```
-Claude ──MCP──▶ relay /apps/<host>/mcp          (open, listen, the loader)
-Claude ──page tools via claude.ai──▶ the app's page (runs the tools)
-the page ──POST /apps/<host>/s/<session>/event──▶ relay ──listen task completes──▶ Claude
+the agent ──MCP──▶ relay /apps/<host>/mcp          (open, listen, the loader)
+the agent ──page tools, through the host──▶ the app's page (runs the tools)
+the page ──POST /apps/<host>/s/<session>/event──▶ relay ──listen task completes──▶ the agent
 ```
 
 ### The manifest
@@ -140,11 +140,11 @@ The app serves it at `https://<host>/.well-known/agent-socket-app.json`. The per
 |---|---|---|
 | `name` | yes | `[a-z][a-z0-9_]*`, 1-32 characters. The tools are `open_<name>` and `<name>_listen`; the loader is `ui://<name>/app`. |
 | `title` | yes | 1-64 characters: the server's title and the card's name. |
-| `agentsMd` | yes | Up to 32 KiB: what Claude should know about the app. The open tool's result carries the first 4 KiB. |
+| `agentsMd` | yes | Up to 32 KiB: what the agent should know about the app. The open tool's result carries the first 4 KiB. |
 | `card` | yes | `{title, subtitle?, icon?}`: title 1-64, subtitle up to 140 characters, icon an inline SVG (`<svg …>…</svg>`) up to 8 KiB. |
 | `script` | yes | The page's script: a path on `<host>` (`/app.js`), or an https URL on `<host>` or on a host in `csp.resourceDomains`. Loaded as a classic script after the relay's runtime. |
 | `csp` | no | `{connectDomains?, resourceDomains?}`: up to 32 origins each, `https://host` or `https://*.host`. The hosts the page may fetch from and load from. |
-| `open` | yes | `{name?, description, inputSchema}`: the open tool. `name` defaults to `open_<name>`; `inputSchema` is a JSON Schema with `type: "object"`; the options Claude passes reach the page's `boot`. |
+| `open` | yes | `{name?, description, inputSchema}`: the open tool. `name` defaults to `open_<name>`; `inputSchema` is a JSON Schema with `type: "object"`; the options the agent passes reach the page's `boot`. |
 
 Any other key, at any level, is refused.
 
@@ -152,7 +152,7 @@ Any other key, at any level, is refused.
 
 Both protocol eras, as on [`/mcp`](#mcp) (the same code: the header checks, `-32020`/`-32022`, batches only before 2026-07-28, cache hints). Capabilities: `tools`, `resources`, the MCP Apps extension (`io.modelcontextprotocol/ui`, `text/html;profile=mcp-app`) and, with `MCP_TASK_SECRET`, MCP tasks. Requests from web pages get `403 csrf_denied`.
 
-- **`open_<name>`** (`_meta.ui.resourceUri` and the legacy `_meta["ui/resourceUri"]` name the loader): makes a session (16 random bytes as 22 characters base64url, the session's only key) and stores the options (up to 8 KiB of JSON). The text tells Claude to ask the person to click Open, call `<name>_listen` and end its turn, then the manifest's `agentsMd`. `structuredContent` is `{session, options, app: {name, title}, card, events}`, where `events` is `https://<relay>/apps/<host>/s/<session>`; the page reads it from `ui/notifications/tool-result`. At most `APP_SESSIONS_PER_HOUR` (200) sessions per app in an hour; beyond that the tool answers an error.
+- **`open_<name>`** (`_meta.ui.resourceUri` and the legacy `_meta["ui/resourceUri"]` name the loader): makes a session (16 random bytes as 22 characters base64url, the session's only key) and stores the options (up to 8 KiB of JSON). The text tells the agent to ask the person to click Open, call `<name>_listen` and end its turn, then the manifest's `agentsMd`. `structuredContent` is `{session, options, app: {name, title}, card, events}`, where `events` is `https://<relay>/apps/<host>/s/<session>`; the page reads it from `ui/notifications/tool-result`. At most `APP_SESSIONS_PER_HOUR` (200) sessions per app in an hour; beyond that the tool answers an error.
 - **`<name>_listen {session}`** (no `_meta.ui`: Claude offers no MCP tasks on a tool that names a view): with the tasks extension offered on the call, a task (`pollIntervalMs` 2000, `ttlMs` 3 h) whose id is sealed like the link door's (prefix `asl.`, carrying the host, the session and the seq of this listen). `tasks/get` completes it, with the events as the result, once a wake event (below) with a higher seq exists, or after 2 hours with "nothing happened". Nothing is written per poll. `tasks/update` is acknowledged; `tasks/cancel` is an error (the task ends by itself and costs nothing). Without tasks, the call waits up to `APP_LISTEN_WAIT_MS` (25 s) for a wake event and says that tasks weren't offered.
 - **`resources/read` of `ui://<name>/app`**: the loader, a fixed page (claude.ai keeps a resource it has read, so this page never changes): it loads `https://<relay>/apps/runtime.js`, then the app's script, and says which one didn't load. `_meta.ui.csp` is the manifest's `csp` with the script's origin added to `resourceDomains` and the relay's origin to both; `_meta.ui.domain` is the page's origin.
 
@@ -165,25 +165,25 @@ Each session is one Durable Object (`AppSession`, SQLite-backed) with one table,
 | `kind` | Written by | |
 |---|---|---|
 | `open` | the open tool | `{host, options}` |
-| `listen` | the listen tool | Claude listens from this seq; `{until, task}` |
+| `listen` | the listen tool | the agent listens from this seq; `{until, task}` |
 | `host` | the page | what its host told it (display modes, sizes), for debugging |
 | `opened`, `action`, `message` | the page | wake events: the person opened the app, did or said something |
 | `result` | the page | wake event: a tool call answered 202 (or still running after 40 s) finished |
 
-"Claude listens" means: the last `listen` has no wake event after it and its `until` hasn't passed (2 hours for a task, the wait for a wait).
+"The agent listens" means: the last `listen` has no wake event after it and its `until` hasn't passed (2 hours for a task, the wait for a wait).
 
-The page's endpoints accept only its own origin (`Origin` must equal the page origin; CORS allows only it):
+The page's endpoints accept only the page's own origin: `Origin` must be one the relay knows for an MCP Apps host at this connector URL (claude.ai's above; a relay can add exact origins of other hosts in `APP_PAGE_ORIGINS`, comma-separated), and CORS allows only that origin:
 
-- `POST /apps/<host>/s/<session>/event`, a `text/plain` body (so no preflight) of JSON `{kind, text?, data?}`: `kind` one of `host`, `opened`, `action`, `message`, `result`, `text` up to 4,000 characters, `data` any JSON. Answers `{seq, listening}`, where `listening` says whether Claude was listening, so the page knows whether to send the event by `ui/message` instead.
+- `POST /apps/<host>/s/<session>/event`, a `text/plain` body (so no preflight) of JSON `{kind, text?, data?}`: `kind` one of `host`, `opened`, `action`, `message`, `result`, `text` up to 4,000 characters, `data` any JSON. Answers `{seq, listening}`, where `listening` says whether the agent was listening, so the page knows whether to send the event by `ui/message` instead.
 - `GET /apps/<host>/s/<session>/state`: `{listening}`.
 
 Errors: `403 csrf_denied` (another origin, or none), `404 not_found` (no such session, or one of another app), `400 protocol_error` (a bad event), `413 body_too_large` (over `APP_EVENT_MAX_BYTES`, 64 KiB), `429 rate_limited` (over `APP_EVENTS_PER_MIN`, 60 page events a minute), `429 too_many_events` (the session holds `APP_EVENTS_MAX`, 1,000 rows, listens included; the listen tool then answers an error too).
 
 The session's alarm deletes it `APP_SESSION_TTL_MS` (7 days) after its last event, or `APP_UNOPENED_TTL_MS` (1 day) after it was made if the page never posted `opened`.
 
-### The page: `@agent-socket/sdk/claude`
+### The page: `@agent-socket/sdk/mcp-app`
 
-`/apps/runtime.js` (no-cache, with an ETag) is the SDK's Claude transport as a classic script, `window.AgentSocket.connect`. It does the MCP Apps handshake (`ui/initialize` with `availableDisplayModes: ["inline", "fullscreen"]` and `tools.listChanged`), shows the card, asks for fullscreen on Open and only then calls the app's `boot`, posts `opened`, answers `tools/list` at once and `tools/call` within 40 s, and sends events as above. See [sdk/README.md](../sdk/README.md#inside-claude-agent-socketsdkclaude).
+`/apps/runtime.js` (no-cache, with an ETag) is the SDK's MCP App transport as a classic script, `window.AgentSocket.connect`. It does the MCP Apps handshake (`ui/initialize` with `availableDisplayModes: ["inline", "fullscreen"]` and `tools.listChanged`), shows the card, asks for fullscreen on Open and only then calls the app's `boot`, posts `opened`, answers `tools/list` at once and `tools/call` within 40 s, and sends events as above. See [sdk/README.md](../sdk/README.md#inside-claude-agent-socketsdkclaude).
 
 ## App surface (WebSocket)
 
@@ -383,5 +383,5 @@ Every limit below is read from the relay code (`relay/src/relay-do.ts`, `relay/s
 - **The relay sees traffic.** Tool calls and replies pass through the relay in plaintext after TLS. Sync calls and replies are held in memory only until they are delivered. Async results are stored until polled or the session ends.
 - **Sessions persist for up to 24 hours.** A dropped app's session (registration with `agents.md` and tool descriptions, token hashes and sealed tokens, async results) stays in Durable Object storage until the app resumes, ends it, or the hold runs out, and its `agents.md` and `tools.json` keep answering anyone with a link for that long. An app that is done should close with `1000` (or send `end`) so its links die at once. Storage holds no resume secret and no usable token: a copy of it can't resume the session or call tools, and revoked tokens are deleted, so they stay revoked through resumes, restarts and evictions.
 - **Content is untrusted in both directions.** The app receives whatever the agent sends, and the AI reads whatever the app returns. App output can contain prompt injection; agent input can be anything.
-- **Apps inside Claude.** Whoever serves `https://<host>/.well-known/agent-socket-app.json` decides what that app's connector shows and loads; the relay checks only the manifest's shape and that the script is on that host or one it lists. An app session's id is the key to its event stream and reaches only Claude and the app's page; the page endpoints also require the page's own origin, so another site can't post events into a session even with its id. What the page posts (the person's actions, tool results) is stored in the session until it is deleted, at most 7 days after its last event.
+- **Apps inside an AI chat.** Whoever serves `https://<host>/.well-known/agent-socket-app.json` decides what that app's connector shows and loads; the relay checks only the manifest's shape and that the script is on that host or one it lists. An app session's id is the key to its event stream and reaches only the agent and the app's page; the page endpoints also require the page's own origin, so another site can't post events into a session even with its id. What the page posts (the person's actions, tool results) is stored in the session until it is deleted, at most 7 days after its last event.
 - **Not covered:** a malicious app (it controls its own tools and briefing), a compromised relay operator, and DoS beyond the per-IP and per-session caps above.

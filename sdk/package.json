@@ -23,10 +23,10 @@
       "import": "./dist/index.js",
       "default": "./dist/index.js"
     },
-    "./claude": {
-      "types": "./dist/claude.d.ts",
-      "import": "./dist/claude.js",
-      "default": "./dist/claude.js"
+    "./mcp-app": {
+      "types": "./dist/mcp-app.d.ts",
+      "import": "./dist/mcp-app.js",
+      "default": "./dist/mcp-app.js"
     }
   },
   "files": [

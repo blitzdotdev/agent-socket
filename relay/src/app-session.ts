@@ -1,18 +1,18 @@
-// AppSession: one Durable Object per session of an app inside Claude
+// AppSession: one Durable Object per session of an app inside an AI chat
 // (apps.ts), SQLite-backed, named by the session id (16 random bytes,
 // base64url). It holds the session's event stream in one table:
 //
 //   events (seq INTEGER PRIMARY KEY, kind TEXT, data TEXT, at INTEGER)
 //
 //   open                          the open tool: {host, options}
-//   listen                        the listen tool: Claude listens from this seq on, {until, task}
+//   listen                        the listen tool: the agent listens from this seq on, {until, task}
 //   host                          the page: what its host told it (debug)
-//   opened, action, message,      the page: what Claude should hear ("wake" events)
+//   opened, action, message,      the page: what the agent should hear ("wake" events)
 //   result                        the page: an async tool call finished
 //
 // Everything else is read from it: a listen task completes once a wake event
 // with a higher seq exists (reads only, nothing is marked as taken), and
-// "Claude listens" means the last listen has no wake event after it and its
+// "The agent listens" means the last listen has no wake event after it and its
 // `until` hasn't passed. The poller runs on Anthropic's side and keeps polling
 // when the person's tab closes, so no poll writes anything.
 //
@@ -94,7 +94,7 @@ export class AppSession extends DurableObject<Env> {
     this.append("open", `{"host":${JSON.stringify(host)},"options":${options}}`)
   }
 
-  /** An event from the page. `listening`: whether Claude was listening when it came (so it hears this one). */
+  /** An event from the page. `listening`: whether the agent was listening when it came (so it hears this one). */
   post(host: string, kind: (typeof PAGE_KINDS)[number], data: string): PostResult {
     if (!this.owns(host)) return { ok: false, status: 404, code: "not_found", message: "no such session (it ended, or the id is wrong)" }
     const perMin = envNum(this.env.APP_EVENTS_PER_MIN, 60)
@@ -106,7 +106,7 @@ export class AppSession extends DurableObject<Env> {
     return { ok: true, seq: this.append(kind, data), listening }
   }
 
-  /** Claude listens from here on, until `until` (or a wake event). */
+  /** the agent listens from here on, until `until` (or a wake event). */
   listen(host: string, until: number, task: boolean): ListenResult {
     if (!this.owns(host)) return { ok: false, message: "no such session: it ended, or the id is wrong. Open the app again." }
     if (this.full()) return { ok: false, message: "this session holds as many events as it may: open the app again for a new session." }
@@ -120,7 +120,7 @@ export class AppSession extends DurableObject<Env> {
       .toArray().map((r) => ({ seq: r.seq, kind: r.kind, data: r.data, at: r.at }))
   }
 
-  /** Whether Claude listens now; null when there's no such session. */
+  /** Whether the agent listens now; null when there's no such session. */
   listening(host: string): boolean | null {
     return this.owns(host) ? this.isListening() : null
   }

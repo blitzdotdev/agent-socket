@@ -16,7 +16,7 @@
     "bindings": [
       { "name": "RELAY", "class_name": "RelayServer" },
       // App mode (src/apps.ts): one AppSession per session of an app inside
-      // Claude (SQLite: its event stream), one AppHost per app host (memory
+      // an AI chat (SQLite: its event stream), one AppHost per app host (memory
       // only: the cached manifest and the session count).
       { "name": "APP_SESSION", "class_name": "AppSession" },
       { "name": "APP_HOST", "class_name": "AppHost" }

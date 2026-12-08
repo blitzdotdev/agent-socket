@@ -122,12 +122,12 @@ To keep links across a page reload or a service-worker restart, save `{ sessionI
 
 `endSession({ baseUrl, sessionId, secret })` ends a saved session without reconnecting to it (e.g. the user pressed Stop while offline): the links stop at once. It resolves `true` when the relay confirmed, `false` when it refused or couldn't be reached within 10 s.
 
-## Inside Claude: `@agent-socket/sdk/claude`
+## Inside a chat: `@agent-socket/sdk/mcp-app`
 
-The same app can also open inside a Claude chat, as an MCP App, with the same tools and no server of yours. Use `connect` from `@agent-socket/sdk/claude`: inside a Claude chat (a parent frame that answers the MCP Apps handshake) it serves the app there; anywhere else it opens the link door as above.
+The same app can also open inside an AI chat that supports MCP Apps (claude.ai, for one), as an MCP App, with the same tools and no server of yours. Use `connect` from `@agent-socket/sdk/mcp-app`: inside an AI chat that supports MCP Apps (claude.ai, for one) (a parent frame that answers the MCP Apps handshake) it serves the app there; anywhere else it opens the link door as above.
 
 ```js
-import { connect } from "@agent-socket/sdk/claude"   // or window.AgentSocket from the relay's /apps/runtime.js
+import { connect } from "@agent-socket/sdk/mcp-app"   // or window.AgentSocket from the relay's /apps/runtime.js
 
 const app = await connect({
   appId: "counter", agentsMd: "…", tools,              // the same tools
@@ -137,13 +137,13 @@ const app = await connect({
 if (app.door === "link") console.log((await app.session.mintAgentToken({ label: "me" })).url)
 ```
 
-- `boot(el, options)` starts the app. Inside Claude it runs when the person clicks **Open** on the app's card, with the open tool's options; in the link door at once, with `{}`.
+- `boot(el, options)` starts the app. Inside a chat it runs when the person clicks **Open** on the app's card, with the open tool's options; in the link door at once, with `{}`.
 - Each tool becomes a page tool named from its path: `/page_info` → `page_info`, `/a/b.c` → `a_b_c`; when two tools share a name (one path, two methods) the method goes in front: `get_info`, `post_info`. The schema is `input_schema`, the body the handler gets is the call's arguments as JSON.
-- A handler that answers `{ status: 202, taskId }` is answered at once ("started"); `app.completeTask(taskId, { status, body })` sends the outcome to Claude later. A call still running after 40 s is answered then and finished the same way (Claude gives up on a page tool at about 45 s).
-- `app.tell("action" | "message", text, data?)` tells Claude what the person did; `app.updateModelContext(text)` replaces what Claude reads about the app on its next turn. Both do nothing in the link door.
+- A handler that answers `{ status: 202, taskId }` is answered at once ("started"); `app.completeTask(taskId, { status, body })` sends the outcome to the agent later. A call still running after 40 s is answered then and finished the same way (Claude gives up on a page tool at about 45 s).
+- `app.tell("action" | "message", text, data?)` tells the agent what the person did; `app.updateModelContext(text)` replaces what the agent reads about the app on its next turn. Both do nothing in the link door.
 - `card` (`title`, `subtitle`, `icon`) overrides the card from the app's manifest; `teardown` runs when the host takes the page away; `inlineHeight` (600) is the app's height when the host refuses fullscreen.
 
-The app also needs a manifest at `https://<your host>/.well-known/agent-socket-app.json`; the person adds `https://agentsocket.dev/apps/<your host>/mcp` as a connector. See [Open your app inside Claude](https://github.com/blitzdotdev/agent-socket#open-your-app-inside-claude) and [examples/claude-app](https://github.com/blitzdotdev/agent-socket/tree/master/examples/claude-app).
+The app also needs a manifest at `https://<your host>/.well-known/agent-socket-app.json`; the person adds `https://agentsocket.dev/apps/<your host>/mcp` as a connector. See [Open your app inside an AI chat](https://github.com/blitzdotdev/agent-socket#open-your-app-inside-claude) and [examples/mcp-app](https://github.com/blitzdotdev/agent-socket/tree/master/examples/mcp-app).
 
 ## `defaultAgentsMd(options)`
 

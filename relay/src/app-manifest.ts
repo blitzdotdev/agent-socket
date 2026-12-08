@@ -1,11 +1,11 @@
-// An app's manifest: what the relay needs to serve an app inside Claude
+// An app's manifest: what the relay needs to serve an app inside an AI chat
 // (apps.ts). The app serves it at https://<host>/.well-known/agent-socket-app.json;
 // the domain is the proof of who owns the app, so nothing is registered.
 //
 // {
 //   "name": "counter",                       // [a-z][a-z0-9_]{0,31}: tools open_<name>, <name>_listen
 //   "title": "Counter",                      // 1-64 characters: the connector's and the card's name
-//   "agentsMd": "# Counter\n…",              // what Claude should know (up to 32 KiB; the open tool's result carries the first 4 KiB)
+//   "agentsMd": "# Counter\n…",              // what the agent should know (up to 32 KiB; the open tool's result carries the first 4 KiB)
 //   "card": { "title": "Counter", "subtitle": "…", "icon": "<svg …>…</svg>" },   // subtitle ≤ 140, icon ≤ 8 KiB
 //   "script": "/claude-app.js",              // the page's script: a path on <host>, or an https URL on <host> or a resourceDomains host
 //   "csp": { "connectDomains": ["https://api.example.com"], "resourceDomains": ["https://cdn.example.com"] },

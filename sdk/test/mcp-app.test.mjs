@@ -1,7 +1,7 @@
-// The Claude transport (@agent-socket/sdk/claude) without a browser: page tool
+// The MCP App transport (@agent-socket/sdk/mcp-app) without a browser: page tool
 // names and results (claude-tools), the door choice (no frame, or a frame
 // whose parent never answers ui/initialize, means the link door), and the
-// runtime bundle. The page inside a Claude host is driven in a real browser
+// runtime bundle. The page inside an MCP Apps host is driven in a real browser
 // by harness scenario 71.
 // Run: npm test -w sdk   (builds first; imports ../dist)
 

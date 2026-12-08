@@ -6,7 +6,7 @@ The Cloudflare Worker and Durable Object behind agentsocket.dev. Apps hold a Web
 
 - `src/worker.ts` routes requests. A new `/v1/_ws` connection gets a fresh 8-character session id, and every request for that session goes to the Durable Object named by it (`idFromName`).
 - `src/relay-do.ts` is the Durable Object, built on [PartyServer](https://github.com/cloudflare/partykit/tree/main/packages/partyserver), one per session. It holds the app's socket and in-flight calls in memory, and the registration (tools, `agents.md`), the session's tokens, async tasks and the hold deadline in its storage through the key-value API, reloaded in `onStart`, so a session survives hibernation, eviction and restarts. One alarm drives the hold's expiry and the liveness check. It hibernates (`hibernate: true`): the runtime answers the SDK's heartbeat frame itself (`setWebSocketAutoResponse`), so an idle session costs no duration. The storage layout is in the file's header and in [docs/protocol.md](../docs/protocol.md#storage).
-- `src/mcp.ts` and `src/apps.ts` are the two MCP servers: `/mcp` (the link door's tools) and `/apps/<host>/mcp` (an app inside Claude). Both use `src/mcp-core.ts`: the two protocol eras and MCP tasks with sealed ids. App mode adds `src/app-manifest.ts` (the app's manifest, and `AppHost`, one Durable Object per app host that caches it in memory) and `src/app-session.ts` (`AppSession`, one SQLite-backed Durable Object per session, holding its event stream).
+- `src/mcp.ts` and `src/apps.ts` are the two MCP servers: `/mcp` (the link door's tools) and `/apps/<host>/mcp` (an app inside an AI chat). Both use `src/mcp-core.ts`: the two protocol eras and MCP tasks with sealed ids. App mode adds `src/app-manifest.ts` (the app's manifest, and `AppHost`, one Durable Object per app host that caches it in memory) and `src/app-session.ts` (`AppSession`, one SQLite-backed Durable Object per session, holding its event stream).
 - `src/tokens.ts` generates and parses session ids, tokens and resume secrets, and derives what is stored in their place: verifier hashes, sealed tokens, the resume check value.
 - `public/` holds the landing and privacy pages, served as static assets before the Worker runs. `public/privacy.html` is generated from `PRIVACY.md` by `npm run privacy:html` at the repo root.
 
@@ -23,9 +23,9 @@ The Cloudflare Worker and Durable Object behind agentsocket.dev. Apps hold a Web
 | `<METHOD> /v1/t/<token>/<path>` | Call a tool. Body up to 1 MiB. |
 | `GET /v1/t/<token>/_as_tasks/<id>` | Poll an async call. |
 | `POST /mcp` | The link door's tools over MCP. |
-| `POST /apps/<host>/mcp` | An app inside Claude: its open and listen tools and its loader page, from `https://<host>/.well-known/agent-socket-app.json`. |
-| `POST /apps/<host>/s/<session>/event`, `GET /apps/<host>/s/<session>/state` | The app's page posts events and asks whether Claude listens. Only from the page's own origin. |
-| `GET /apps/runtime.js` | The SDK's Claude transport (`@agent-socket/sdk/claude`), a static asset in `public/apps/`. |
+| `POST /apps/<host>/mcp` | An app inside an AI chat: its open and listen tools and its loader page, from `https://<host>/.well-known/agent-socket-app.json`. |
+| `POST /apps/<host>/s/<session>/event`, `GET /apps/<host>/s/<session>/state` | The app's page posts events and asks whether the agent listens. Only from the page's own origin. |
+| `GET /apps/runtime.js` | The SDK's MCP App transport (`@agent-socket/sdk/mcp-app`), a static asset in `public/apps/`. |
 | `GET /_debug/health`, `POST /_debug/kill-ws/<id>[?end=1\|?hold=<ms>]`, `GET /_debug/state/<id>`, `POST /_debug/evict/<id>` | Only with `DEBUG=1`. |
 
 ## Configuration

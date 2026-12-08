@@ -1,4 +1,4 @@
-// A fake Claude chat for app mode (71): a top page that speaks the MCP Apps
+// A fake claude.ai chat for app mode (71): a top page that speaks the MCP Apps
 // host side over postMessage, and in it the app's frame on the page origin
 // claude.ai would give it (<hash>.claudemcpcontent.com, from the connector
 // URL), with the CSP from the resource's _meta.ui.csp. Like claude.ai, that
