@@ -64,6 +64,7 @@ import {
   verifierId,
 } from "./tokens"
 import { errorResponse, type ErrorCode } from "./errors"
+import { LIMIT_KEY_HEADER } from "./limits"
 // Source of truth for the framework's "how to call tools" reference card
 // lives in the SDK so the constant doesn't drift between served bytes and
 // the doc the SDK template emits.
@@ -148,6 +149,8 @@ interface SessionMeta {
   heldUntil: number | null
   /** When the app's socket went away (for the agent's "offline for" message). */
   detachedAt: number | null
+  /** The address key this session counts against (limits.ts), told to the limits object when it ends. */
+  limitKey?: string
 }
 
 interface StoredToken {
@@ -175,6 +178,8 @@ interface SocketState {
   seenAt?: number
   /** The session's token-sealing key, once registered or resumed. */
   key?: string
+  /** Before register: the address key from the worker (limits.ts). */
+  limitKey?: string
 }
 
 function stateOf(c: Connection): SocketState | null {
@@ -204,6 +209,9 @@ export class RelayServer extends Server<Env> {
   // Register/resume deadlines by connection id. Cleared as soon as the socket
   // registers or resumes: a pending timer keeps the object from hibernating.
   deadlines: Map<string, ReturnType<typeof setTimeout>> = new Map()
+  // LINK_CALLS_PER_SEC token buckets by verifierId. Lost when the object is
+  // reset, which only ever lets a few more calls through.
+  linkBuckets: Map<string, { tokens: number; at: number }> = new Map()
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
@@ -333,7 +341,8 @@ export class RelayServer extends Server<Env> {
       })
       return
     }
-    c.setState({ role: "app", since: Date.now() } satisfies SocketState)
+    const limitKey = ctx.request.headers.get(LIMIT_KEY_HEADER) ?? undefined
+    c.setState({ role: "app", since: Date.now(), limitKey } satisfies SocketState)
     this.appWs = c
     // Don't let a socket that never registers pin this DO.
     this.setDeadline(c, () => {
@@ -409,10 +418,16 @@ export class RelayServer extends Server<Env> {
   // End the session: close the app socket (if asked), fail in-flight calls,
   // and wipe memory and storage, so a later socket on this DO starts from scratch.
   private endSession(code?: number, reason?: string): void {
+    const limitKey = this.meta?.limitKey ?? (this.appWs ? stateOf(this.appWs)?.limitKey : undefined)
+    if (limitKey) {
+      // Best effort: an entry that is never closed stops counting after 25 h.
+      this.ctx.waitUntil(this.env.LIMITS.get(this.env.LIMITS.idFromName(limitKey)).closeSession(this.sessionId).catch(() => {}))
+    }
     if (code !== undefined) {
       try { this.appWs?.close(code, reason) } catch {}
     }
     this.appWs = null
+    this.linkBuckets.clear()
     this.failPending("App's WebSocket dropped")
     this.meta = null
     this.reg = null
@@ -612,7 +627,8 @@ export class RelayServer extends Server<Env> {
     }
     const resumeSecret = generateResumeSecret()
     const keys = deriveResumeKeys(resumeSecret)
-    this.meta = { v: 1, check: keys.check, regChunks: 0, heldUntil: null, detachedAt: null }
+    const limitKey = stateOf(c)?.limitKey
+    this.meta = { v: 1, check: keys.check, regChunks: 0, heldUntil: null, detachedAt: null, ...(limitKey ? { limitKey } : {}) }
     this.setRegistration(v.registration)
     this.attachApp(c, keys.tokenKey)
     this.send({ type: "register_reply", ok: true, sessionId: this.sessionId, resumeSecret })
@@ -762,9 +778,29 @@ export class RelayServer extends Server<Env> {
     this.send(reply)
   }
 
+  // LINK_CALLS_PER_SEC (average) with bursts of LINK_CALL_BURST per link. Takes
+  // one call from the link's bucket: 0 if it was there, else the seconds until
+  // one is.
+  private linkWait(linkId: string): number {
+    const rate = parseFloat(this.env.LINK_CALLS_PER_SEC || "0")
+    if (!(rate > 0)) return 0
+    const burst = Math.max(1, parseInt(this.env.LINK_CALL_BURST || "0", 10) || Math.ceil(rate))
+    const now = Date.now()
+    const b = this.linkBuckets.get(linkId) ?? { tokens: burst, at: now }
+    b.tokens = Math.min(burst, b.tokens + ((now - b.at) / 1000) * rate)
+    b.at = now
+    this.linkBuckets.set(linkId, b)
+    if (b.tokens >= 1) {
+      b.tokens -= 1
+      return 0
+    }
+    return Math.max(1, Math.ceil((1 - b.tokens) / rate))
+  }
+
   private revoke(verifier: string): boolean {
     const id = verifierId(verifier)
     if (!this.tokens.delete(id)) return false
+    this.linkBuckets.delete(id)
     this.write(this.ctx.storage.delete(`t:${id}`))
     return true
   }
@@ -908,8 +944,13 @@ export class RelayServer extends Server<Env> {
     if (!parsed || parsed.sessionId !== this.sessionId) {
       return errorResponse("token_invalid", "token format or session mismatch", 401)
     }
-    if (!this.tokens.has(verifierId(parsed.verifier))) {
+    const linkId = verifierId(parsed.verifier)
+    if (!this.tokens.has(linkId)) {
       return errorResponse("token_invalid", "agent-token unknown or revoked", 401)
+    }
+    const waitS = this.linkWait(linkId)
+    if (waitS > 0) {
+      return errorResponse("rate_limited", `too many calls on this link; retry in ${waitS} s`, 429, { "retry-after": String(waitS) })
     }
 
     // The worker already buffered (and capped) the body, so returning above

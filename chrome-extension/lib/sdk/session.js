@@ -707,7 +707,9 @@ class SessionImpl {
             };
             const onClose = (...args) => {
                 const closeCode = args[0] ?? 1006;
-                done(Object.assign(new Error(`ws closed before register_reply (${closeCode})`), { closeCode }));
+                // The relay's reason, e.g. "too many sessions: … per address" (close 4429).
+                const reason = args[1] == null ? "" : String(args[1]);
+                done(Object.assign(new Error(`ws closed before register_reply (${closeCode}${reason ? `: ${reason}` : ""})`), { closeCode }));
             };
             const timer = setTimeout(() => done(new Error(`register_reply timeout after ${timeoutMs}ms`)), timeoutMs);
             ws.addListener("message", onMessage);

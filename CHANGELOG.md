@@ -3,6 +3,8 @@
 ## Unreleased
 
 - **Chrome extension**: Copy (popup and in-page bar) puts a short prompt before the link, "Access my browser tab through this link (curl or agentsocket.dev MCP)", so a chat that can't open the link still knows what it is and how to reach it. The prompt can be changed in Settings (empty copies the link alone; Default restores it).
+- **Relay**: optional limits for a hosted relay, off unless set in `vars`, on for agentsocket.dev: at most 5,000 new sessions per address in a rolling 24 h and 50 open at once (`SESSIONS_PER_IP_DAY`, `LIVE_SESSIONS_PER_IP`; counted exactly in a Durable Object per address, unlike the approximate upgrade limiter; IPv6 by /64; a resume isn't counted), and 25 calls a second per link with bursts of 100 (`LINK_CALLS_PER_SEC`, `LINK_CALL_BURST`). A refused session is closed with `4429` and a reason; a limited call gets `429 rate_limited` with `Retry-After`. The limits keep anonymous use free while bounding what one client can cost.
+- **SDK**: the connect error for a socket the relay closed before `register_reply` includes the relay's reason (e.g. the `4429` limit message), so the extension and the shell show it.
 
 ## 0.5.0
 

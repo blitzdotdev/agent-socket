@@ -16,65 +16,39 @@
 // RELAY_URL, uses that relay.
 // A scenario can return { skip: "reason" } to report SKIP.
 
-import { readdirSync, openSync, mkdtempSync, rmSync } from "node:fs"
+import { readdirSync } from "node:fs"
 import { join, dirname } from "node:path"
-import { tmpdir } from "node:os"
 import { fileURLToPath } from "node:url"
-import { spawn } from "node:child_process"
-import net from "node:net"
 import { HarnessFailure } from "./lib/assert.mjs"
+import { bootRelay } from "./lib/boot.mjs"
 import { sliceSince } from "./lib/logs.mjs"
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const SCENARIOS_DIR = join(__dirname, "scenarios")
-const RELAY_DIR = join(__dirname, "..", "relay")
-const WRANGLER_BIN = join(__dirname, "..", "node_modules", ".bin", "wrangler")
 // Short timeouts so 28-tool-timeout, 51-app-liveness and the resume-expiry
 // scenarios run fast. HEARTBEAT_TIMEOUT_MS stays above workerd's ~10 s idle
 // time before it hibernates an object, so 61 can see a liveness alarm wake a
 // hibernated session.
-const BOOT_VARS = { DEBUG: "1", MAX_SYNC_TOOL_MS: "3000", HEARTBEAT_TIMEOUT_MS: "15000", RESUME_GRACE_MS: "3000" }
-
-function freePort() {
-  return new Promise((resolve) => {
-    const srv = net.createServer().listen(0, "127.0.0.1", () => {
-      const { port } = srv.address()
-      srv.close(() => resolve(port))
-    })
-  })
+// The hosted-relay limits are off here, also under HARNESS_ENV=production
+// (scenarios hammer one link and open many sessions from one address);
+// 68-hosted-limits boots its own relay with small ones.
+const BOOT_VARS = {
+  DEBUG: "1", MAX_SYNC_TOOL_MS: "3000", HEARTBEAT_TIMEOUT_MS: "15000", RESUME_GRACE_MS: "3000",
+  SESSIONS_PER_IP_DAY: "0", LIVE_SESSIONS_PER_IP: "0", LINK_CALLS_PER_SEC: "0",
 }
 
-async function bootRelay() {
-  const port = process.env.HARNESS_PORT ? parseInt(process.env.HARNESS_PORT, 10) : await freePort()
-  const log = process.env.WRANGLER_LOG ?? `/tmp/as-harness-wrangler-${port}.log`
-  const out = openSync(log, "w")
-  const vars = Object.entries(BOOT_VARS).flatMap(([k, v]) => ["--var", `${k}:${v}`])
-  // Sessions persist in DO storage; a fresh dir keeps runs independent.
-  const state = mkdtempSync(join(tmpdir(), "as-harness-state-"))
-  const inspector = process.env.HARNESS_INSPECTOR_PORT ? ["--inspector-port", process.env.HARNESS_INSPECTOR_PORT] : []
+async function bootMainRelay() {
+  const port = process.env.HARNESS_PORT ? parseInt(process.env.HARNESS_PORT, 10) : undefined
   // HARNESS_ENV=production runs the production config, whose Durable Object
   // class is key-value backed (the top level is SQLite backed).
-  const wenv = process.env.HARNESS_ENV ? ["--env", process.env.HARNESS_ENV] : []
-  const child = spawn(WRANGLER_BIN, ["dev", "--port", String(port), "--ip", "127.0.0.1", "--persist-to", state, ...inspector, ...wenv, ...vars], {
-    cwd: RELAY_DIR,
-    stdio: ["ignore", out, out],
-    detached: true,  // own process group, so teardown also kills workerd
-    env: { ...process.env, FORCE_COLOR: "0" },
+  const { url, log } = await bootRelay({
+    vars: BOOT_VARS,
+    port,
+    log: process.env.WRANGLER_LOG,
+    env: process.env.HARNESS_ENV,
+    inspectorPort: process.env.HARNESS_INSPECTOR_PORT,
   })
-  const url = `http://127.0.0.1:${port}`
-  const stop = () => {
-    try { process.kill(-child.pid, "SIGTERM") } catch {}
-    try { rmSync(state, { recursive: true, force: true }) } catch {}
-  }
-  process.on("exit", stop)
   process.on("SIGINT", () => process.exit(130))
-  const deadline = Date.now() + 60_000
-  for (;;) {
-    if (child.exitCode !== null) throw new Error(`wrangler dev exited early; see ${log}`)
-    try { if ((await fetch(`${url}/_debug/health`)).ok) break } catch {}
-    if (Date.now() > deadline) throw new Error(`wrangler dev not ready after 60 s; see ${log}`)
-    await new Promise((r) => setTimeout(r, 250))
-  }
   Object.assign(process.env, { RELAY_URL: url, WRANGLER_LOG: log }, BOOT_VARS)
   console.log(`relay: wrangler dev on ${url} (log: ${log})`)
 }
@@ -177,7 +151,7 @@ async function main() {
     process.exit(2)
   }
 
-  if (!process.env.RELAY_URL) await bootRelay()
+  if (!process.env.RELAY_URL) await bootMainRelay()
 
   let passed = 0, failed = 0, skipped = 0
   let firstFailureIdx = -1
