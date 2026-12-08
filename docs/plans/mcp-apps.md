@@ -134,7 +134,13 @@ loading"), `tools/call` answered within 40 s, events (the stream if Claude liste
 
 ## Steps (one PR each)
 
-1. **Relay `/mcp` on 2026-07-28** (both eras), on top of `mcp-tasks`: so claude.ai offers tasks. Harness scenario.
+1. **Relay `/mcp` on 2026-07-28** (both eras), on top of `mcp-tasks`, so Claude offers tasks. Review of `mcp-tasks`
+   (`bbbac67`): it reads the tasks capability from a request's `_meta` but speaks only the `initialize` era, and in our
+   logs no client sent that `_meta` on the `initialize` era (claude-code sent it on 2026-07-28); harness 65 passes
+   because it sends the `_meta` itself. Also: a finished result is kept in the Workers cache, which is per data center,
+   so a poll that lands elsewhere misses it, finds the app's task already read (404) and the result is lost: keep a
+   completed task in the session's Durable Object for an hour instead. Then a live test in claude.ai from a preview
+   relay. Harness scenario for both eras.
 2. **Relay app mode**: manifest fetch and cache, `/apps/<host>/mcp`, the loader, `app.js`, the stream Durable Object,
    the listen task. Harness scenarios with a fake host page.
 3. **SDK Claude transport**: `connect()` picks the door; card, Open, sizing, page tools, events, `ui/message` fallback.
