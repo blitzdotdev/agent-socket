@@ -27,6 +27,7 @@ export default async function () {
       { method: "GET", path: "/info", description: "A GET tool.", handler: ({ method }) => ({ method }) },
       { path: "/echo", description: "Echoes the text body and the x-why header.", handler: ({ body, headers }) => { seenWhy = headers["x-why"] ?? null; return { text: body, why: seenWhy } } },
       { path: "/slow", description: "Answers later.", handler: () => { pending = "t-" + Math.random().toString(36).slice(2, 10); return { status: 202, taskId: pending } } },
+      { path: "/queued", description: "Its own final reply is a 202 that mentions a taskId.", handler: () => ({ status: 202, body: { taskId: "job-42", queued: true } }) },
       { path: "/shot", description: "A screenshot.", handler: () => ({ data_url: `data:image/png;base64,${PNG}`, format: "png" }) },
     ],
     baseUrl: RELAY_HTTP,
@@ -95,7 +96,9 @@ export default async function () {
     a.ok(quick.result && quick.result.resultType !== "task" && /"sum":2/.test(quick.result.content?.[0]?.text ?? ""), "tasks offered, a quick call: the plain result", { r: quick.result })
     const started = await rpc("tools/call", { name: "call", arguments: { link: link.url, path: "/slow", body: {} }, _meta: taskMeta })
     const t = started.result
-    a.ok(t?.resultType === "task" && t.status === "working" && /^as1\./.test(t.taskId ?? "") && t.pollIntervalMs > 0 && t.ttlMs > 0 && !Number.isNaN(Date.parse(t.createdAt)), "tasks offered, a call still running: a working task", { t })
+    a.ok(t?.resultType === "task" && t.status === "working" && /^as2\./.test(t.taskId ?? "") && t.pollIntervalMs > 0 && t.ttlMs === null && !Number.isNaN(Date.parse(t.createdAt)), "tasks offered, a call still running: a working task", { t })
+    const idBytes = Buffer.from(t.taskId.slice(4), "base64url").toString("latin1")
+    a.ok(!idBytes.includes(link.token) && !idBytes.includes("as_"), "the task id is sealed: the link token can't be read from it")
     const g1 = await rpc("tasks/get", { taskId: t.taskId })
     a.ok(g1.result?.resultType === "complete" && g1.result.status === "working" && g1.result.taskId === t.taskId, "tasks/get while the app works → working", { r: g1.result })
     session.completeTask(pending, { status: 200, body: { done: "via an MCP task" } })
@@ -105,8 +108,19 @@ export default async function () {
     const g3 = await rpc("tasks/get", { taskId: t.taskId })
     a.ok(g3.result?.status === "completed" && /via an MCP task/.test(g3.result.result?.content?.[0]?.text ?? ""), "a second tasks/get still has the result (kept, not read once)", { r: g3.result ?? g3.error })
     const cancel = await rpc("tasks/cancel", { taskId: t.taskId })
-    a.equal(cancel.result?.resultType, "complete", "tasks/cancel → acknowledged")
-    a.equal((await rpc("tasks/get", { taskId: "as1.not-a-real-task-id-at-all" })).error?.code, -32602, "tasks/get of an unknown task → -32602")
+    a.ok(cancel.error && /can't cancel/.test(cancel.error.message), "tasks/cancel → an error saying the call can't be stopped from here", { r: cancel })
+    a.equal((await rpc("tasks/get", { taskId: "as2." + "A".repeat(60) })).error?.code, -32602, "tasks/get of a forged task id → -32602")
+    // An app that finishes with its own 202: completed, with its body (not "working").
+    const t2 = (await rpc("tools/call", { name: "call", arguments: { link: link.url, path: "/slow", body: {} }, _meta: taskMeta })).result
+    session.completeTask(pending, { status: 202, body: { final: "a 202 result" } })
+    await new Promise((r) => setTimeout(r, 150))
+    const f202 = await rpc("tasks/get", { taskId: t2.taskId })
+    a.ok(f202.result?.status === "completed" && /a 202 result/.test(f202.result.result?.content?.[0]?.text ?? ""), "a task finished with the app's own 202 → completed with its body", { r: f202.result })
+    // A tool whose own reply is a 202 mentioning a taskId stays a plain result.
+    const q = await rpc("tools/call", { name: "call", arguments: { link: link.url, path: "/queued", body: {} }, _meta: taskMeta })
+    a.ok(q.result && q.result.resultType !== "task" && /job-42/.test(q.result.content?.[0]?.text ?? ""), "an app's own 202 with a taskId in its body is not taken for an async start", { r: q.result })
+    // One more running task, polled after the link is revoked (below).
+    var t3 = (await rpc("tools/call", { name: "call", arguments: { link: link.url, path: "/slow", body: {} }, _meta: taskMeta })).result
     const plain = await tool("call", { link: link.url, path: "/slow", body: {} })
     a.ok(plain.text.startsWith("HTTP 202") && /task_result/.test(plain.text), "no tasks offered: the 202 text as before", { text: plain.text })
     session.completeTask(pending, { status: 200, body: { ok: true } })
@@ -144,6 +158,8 @@ export default async function () {
     a.ok(Array.isArray(mixedBody) && mixedBody.length === 2 && mixedBody[0].result?.isError && mixedBody[1].id === "ok" && mixedBody[1].result,
       "a batch with a bad method still answers every message", { status: mixed.status, body: mixedBody })
     await session.revokeAgentToken(link.token)
+    const afterRevoke = await rpc("tasks/get", { taskId: t3.taskId })
+    a.ok(afterRevoke.result?.status === "completed" && afterRevoke.result.result?.isError === true && /HTTP 401/.test(afterRevoke.result.result?.content?.[0]?.text ?? ""), "a task polled after its link is revoked → completed with the 401 as an error result", { r: afterRevoke.result ?? afterRevoke.error })
     const revoked = await tool("agents_md", { link: link.url })
     a.ok(revoked.isError && revoked.text.startsWith("HTTP 401"), "a revoked link → isError 401", { text: revoked.text })
 
@@ -160,5 +176,17 @@ export default async function () {
   } finally {
     await session.close()
   }
+
+  // A task polled after its session ended: an error result, not a crash.
+  let pending2 = null
+  const s2 = await connect({ appId: "as_app_anon", agentsMd: "# ended", baseUrl: RELAY_HTTP, autoReconnect: false,
+    tools: [{ path: "/slow", description: "Answers later.", handler: () => { pending2 = "e-" + Math.random().toString(36).slice(2, 10); return { status: 202, taskId: pending2 } } }] })
+  const link2 = await s2.mintAgentToken({ label: "ended" })
+  const taskMeta2 = { "io.modelcontextprotocol/clientCapabilities": { extensions: { "io.modelcontextprotocol/tasks": {} } } }
+  const r2 = await (await post({ jsonrpc: "2.0", id: 900, method: "tools/call", params: { name: "call", arguments: { link: link2.url, path: "/slow", body: {} }, _meta: taskMeta2 } })).json()
+  await s2.close()
+  await new Promise((r) => setTimeout(r, 300))
+  const ended = await (await post({ jsonrpc: "2.0", id: 901, method: "tasks/get", params: { taskId: r2.result?.taskId } })).json()
+  a.ok(ended.result?.status === "completed" && ended.result.result?.isError === true && /HTTP 503/.test(ended.result.result?.content?.[0]?.text ?? ""), "a task polled after its session ended → completed with the 503 as an error result", { r: ended.result ?? ended.error })
   return a
 }

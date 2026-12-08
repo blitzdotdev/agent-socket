@@ -19,7 +19,7 @@ You are working for them on their machine, so:
 - `GET $BASE/info`: the OS, user, home folder, starting folder, shell, mode (`step` or `auto`) and when the session ends.
 - `POST $BASE/run`: run one command. Body: the command itself as plain text, with the `why` in an `x-why` header (optional `x-cwd`, and `x-timeout` in seconds, default 300). A JSON body `{"cmd", "why", "cwd", "timeout_s"}` works too.
 
-`/run` answers within about 25 s. If the person hasn't answered by then, or the command is still running, you get `202 {"taskId": "…"}`. Poll `GET $BASE/_as_tasks/<taskId>` every couple of seconds: it answers `202` until the result is ready, then gives the result once.
+`/run` answers within about 25 s. If the person hasn't answered by then, or the command is still running, you get `202 {"taskId": "…"}`. Poll `GET $BASE/_as_tasks/<taskId>` every couple of seconds: it answers `202` until the result is ready, then gives the result (again for an hour if you poll twice).
 
 The result is plain text, a few header lines and then the output:
 

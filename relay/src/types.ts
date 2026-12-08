@@ -8,6 +8,9 @@ export interface Env {
   // How long a dropped app's session is held for resume. 0 disables resume.
   RESUME_GRACE_MS?: string
   DEBUG?: string
+  // Seals MCP task ids (they would otherwise carry the link token). Unset:
+  // /mcp answers slow calls with the 202 text instead of MCP tasks.
+  MCP_TASK_SECRET?: string
 }
 
 // Tool definition (as sent in the register frame).
