@@ -23,6 +23,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import puppeteer from "puppeteer-core"
 import { EXT_DIR, testExtensionDir } from "./ext-dir.mjs"
+import { DEFAULT_COPY_PREFIX } from "../lib/copy-text.js"
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(__dirname, "../..")
@@ -830,13 +831,14 @@ async function main() {
       if (r.status !== 503 || j.error?.code !== "app_offline" || !/ask the user to reconnect/.test(j.error.message)) throw new Error(`old link: ${r.status} ${JSON.stringify(j)}`)
     })
 
-    await step("Copy link in the pill (http page) copies it and clears the state", async () => {
+    await step("Copy link in the pill (http page) copies the prompt and the link, and clears the state", async () => {
       await testPage.bringToFront()
       const { cdp, copy } = await pillNodes(testPage)
       const at = await center(cdp, copy)
       await testPage.mouse.click(at.x, at.y)
       await assertNormalUi()
-      if (await readClipboard() !== changedUrl) throw new Error("clipboard doesn't hold the new link")
+      const got = await readClipboard()
+      if (got !== `${DEFAULT_COPY_PREFIX} ${changedUrl}`) throw new Error(`clipboard: ${got}`)
     })
 
     await step("a tool call on a changed link clears the state", async () => {
@@ -846,14 +848,28 @@ async function main() {
       await assertNormalUi()
     })
 
-    await step("Copy in the popup banner clears the state", async () => {
+    await step("Copy in the popup banner clears the state and uses the prompt set in Settings", async () => {
       changedUrl = await endSession(changedUrl)
       await assertChangedUi(changedUrl)
       await popupPage.bringToFront()
+      // A custom prompt, typed into Settings and saved like a user would.
+      await popupPage.evaluate(() => { document.querySelector("#advanced").open = true })
+      await popupPage.$eval("#copy-prefix", (i) => { i.value = "" })
+      await popupPage.type("#copy-prefix", "Drive my tab:")
+      await popupPage.click("#save-copy-prefix")
+      await popupPage.waitForFunction(() => document.querySelector("#save-copy-prefix").textContent === "Saved")
       await popupPage.click("#changed-copy")
       await testPage.bringToFront()
       await assertNormalUi()
-      if (await readClipboard() !== changedUrl) throw new Error("clipboard doesn't hold the new link")
+      const got = await readClipboard()
+      if (got !== `Drive my tab: ${changedUrl}`) throw new Error(`clipboard: ${got}`)
+      // Default puts the built-in prompt back (and unsets the setting).
+      await popupPage.bringToFront()
+      await popupPage.click("#reset-copy-prefix")
+      const back = await popupPage.$eval("#copy-prefix", (i) => i.value)
+      const stored = await popupPage.evaluate(() => chrome.storage.local.get("copy_prefix"))
+      await testPage.bringToFront()
+      if (back !== DEFAULT_COPY_PREFIX || "copy_prefix" in stored) throw new Error(`after Default: ${back} ${JSON.stringify(stored)}`)
     })
 
     // ── 11. Session timer + site lock ──────────────────────────────

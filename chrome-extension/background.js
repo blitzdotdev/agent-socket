@@ -11,6 +11,7 @@
 // session event goes into a local activity log (lib/activity.js, activity.html).
 
 import { connect, endSession, exponentialBackoff } from "./lib/sdk/index.js"
+import { copyText, storedCopyPrefix } from "./lib/copy-text.js"
 import { BASE_TOOL_PATHS, buildBaseTools, buildSiteTools, userScriptsAvailable } from "./lib/tools-base.js"
 import { buildAgentsMd, findLocalProfile, mergeSiteTools, sourceLabel } from "./lib/profiles.js"
 import { DEFAULT_REGISTRY_BASE, buildRegistryTools, fetchSiteProfile } from "./lib/registry.js"
@@ -1091,7 +1092,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         // Only to the pill in its own tab's top frame (our content script;
         // page scripts can't message the extension). It never enters the DOM.
         const ts = sessions.get(pillTabId(sender))
-        sendResponse(ts?.url ? { ok: true, url: ts.url } : { ok: false })
+        sendResponse(ts?.url ? { ok: true, url: ts.url, text: copyText(ts.url, await storedCopyPrefix()) } : { ok: false })
       } else if (msg?.type === "ack_link") {
         const ts = await sessionFor(msg, sender, { pill: true }).catch(() => null)
         if (ts) await clearLinkChanged(ts, msg.via === "pill" ? "pill" : "popup")

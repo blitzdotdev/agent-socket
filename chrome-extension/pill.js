@@ -181,7 +181,7 @@
     copy.disabled = true
     try {
       const r = await chrome.runtime.sendMessage({ type: "pill_link" }).catch(() => null)
-      if (r?.url && await writeClipboard(r.url)) {
+      if (r?.url && await writeClipboard(r.text ?? r.url)) {
         await chrome.runtime.sendMessage({ type: "ack_link", via: "pill" }).catch(() => {})
         note = { text: "New link copied — paste it into your AI chat", until: Date.now() + 3000 }
       } else {

@@ -140,6 +140,14 @@
     </div>
     <label class="check small"><input type="checkbox" id="any-default"> Let the AI use other sites by default</label>
     <div class="row">
+      <label for="copy-prefix" class="muted small">Copy puts this before the link (empty: the link alone)</label>
+    </div>
+    <div class="url-row">
+      <input id="copy-prefix" maxlength="500" />
+      <button id="save-copy-prefix">Save</button>
+      <button id="reset-copy-prefix" class="ghost small">Default</button>
+    </div>
+    <div class="row">
       <label for="activity-level" class="muted small">Activity log detail</label>
     </div>
     <select id="activity-level" class="wide"></select>

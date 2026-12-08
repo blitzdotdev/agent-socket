@@ -150,7 +150,7 @@ connection events (drops, close codes, resumes), kept in memory only.
 2. User clicks **Connect this tab** → Chrome asks once for site access
    (an optional permission, not granted at install) → background opens the
    WS, registers the tools (base + site profile), mints a paste link.
-3. User copies the link, pastes into their AI chat.
+3. User copies the link, pastes into their AI chat. Copy puts a short prompt before it, "Access my browser tab through this link (curl or agentsocket.dev MCP)", so a chat that can't open the link still knows what to do; Settings changes the prompt (empty: the link alone).
 4. AI fetches `/agents.md` and `/tools.json`, then calls tools as it works.
 
 On a **new** site, the AI first checks `/registry_search` / `/registry_get`,

@@ -4,6 +4,7 @@
 // link, timer and sites), else Connect, plus the other connected tabs.
 
 import { DEFAULT_SESSION_MINUTES, TIMER_CHOICES, clock, lengthLabel, originLabel, sessionMinutes, timeLeft } from "./lib/limits.js"
+import { COPY_PREFIX_MAX, DEFAULT_COPY_PREFIX, copyText, storedCopyPrefix } from "./lib/copy-text.js"
 import { LEVELS, createActivityStore, isEntryKey, levelOf } from "./lib/activity.js"
 import { SNAPSHOT_VERSION } from "./lib/messages.js"
 
@@ -64,6 +65,9 @@ const activityList = $("#activity-list")
 const activityLabel = $("#activity-label")
 const openActivity = $("#open-activity")
 const activityLevel = $("#activity-level")
+const copyPrefixInput = $("#copy-prefix")
+const saveCopyPrefixBtn = $("#save-copy-prefix")
+const resetCopyPrefixBtn = $("#reset-copy-prefix")
 const othersCard = $("#others-card")
 const othersLabel = $("#others-label")
 const othersList = $("#others-list")
@@ -484,7 +488,8 @@ async function renderProfiles() {
 }
 
 async function loadSettings() {
-  const stored = await chrome.storage.local.get(["relay_base", "registry_base", "session_minutes", "default_any_site", "activity_level"])
+  const stored = await chrome.storage.local.get(["relay_base", "registry_base", "session_minutes", "default_any_site", "activity_level", "copy_prefix"])
+  copyPrefixInput.value = typeof stored.copy_prefix === "string" ? stored.copy_prefix : DEFAULT_COPY_PREFIX
   relayInput.value = stored.relay_base ?? ""
   registryInput.value = stored.registry_base ?? ""
   lengthSelect.replaceChildren(...[...TIMER_CHOICES, 0].map((m) => el("option", { value: String(m), text: lengthLabel(m) + (m === DEFAULT_SESSION_MINUTES ? " (default)" : "") })))
@@ -497,6 +502,16 @@ async function loadSettings() {
 lengthSelect.addEventListener("change", () => chrome.storage.local.set({ session_minutes: Number(lengthSelect.value) }))
 anyDefault.addEventListener("change", () => chrome.storage.local.set({ default_any_site: anyDefault.checked }))
 activityLevel.addEventListener("change", () => chrome.storage.local.set({ activity_level: activityLevel.value }))
+saveCopyPrefixBtn.addEventListener("click", async () => {
+  copyPrefixInput.value = copyPrefixInput.value.replace(/\s+/g, " ").trim().slice(0, COPY_PREFIX_MAX)
+  await chrome.storage.local.set({ copy_prefix: copyPrefixInput.value })
+  saveCopyPrefixBtn.textContent = "Saved"
+  setTimeout(() => (saveCopyPrefixBtn.textContent = "Save"), 1500)
+})
+resetCopyPrefixBtn.addEventListener("click", async () => {
+  await chrome.storage.local.remove("copy_prefix")
+  copyPrefixInput.value = DEFAULT_COPY_PREFIX
+})
 
 // Shown only for a connected tab whose page blocks /eval without user scripts.
 async function checkUserScripts(recheck = false) {
@@ -527,12 +542,16 @@ recheckUserScriptsBtn.addEventListener("click", async () => {
 })
 
 async function copyLinkToClipboard(input = linkInput) {
+  const text = copyText(input.value, await storedCopyPrefix())
   try {
-    await navigator.clipboard.writeText(input.value)
+    await navigator.clipboard.writeText(text)
     return true
   } catch {
+    // Without clipboard access, copy the field after putting the full text in it.
+    const shown = input.value
+    input.value = text
     input.select()
-    return document.execCommand("copy")
+    try { return document.execCommand("copy") } finally { input.value = shown }
   }
 }
 

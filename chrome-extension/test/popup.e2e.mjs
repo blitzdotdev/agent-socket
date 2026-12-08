@@ -246,6 +246,16 @@ try {
     if (v.link !== linkA || !v.stop || v.connect || !/^Connected/.test(v.status ?? "")) throw new Error(JSON.stringify(v))
   })
 
+  await step("Settings: the copy prompt field shows the default prompt", async () => {
+    const p = await openPopup(env)
+    await p.page.evaluate(() => { const d = document.querySelector("#advanced"); d.open = true; d.scrollIntoView() })
+    await p.shot("3b-settings")
+    const field = await p.page.$eval("#copy-prefix", (i) => ({ value: i.value, visible: i.offsetWidth > 0 }))
+    await p.close()
+    noErrors(p)
+    if (field.value !== "Access my browser tab through this link (curl or agentsocket.dev MCP)" || !field.visible) throw new Error(JSON.stringify(field))
+  })
+
   const tabB = await openTab(env, "B")
   await step("second tab: Connect offered, first tab listed", async () => {
     const p = await openPopup(env, "4-second-tab")

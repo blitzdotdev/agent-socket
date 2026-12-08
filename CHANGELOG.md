@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Chrome extension**: Copy (popup and in-page bar) puts a short prompt before the link, "Access my browser tab through this link (curl or agentsocket.dev MCP)", so a chat that can't open the link still knows what it is and how to reach it. The prompt can be changed in Settings (empty copies the link alone; Default restores it).
+
 ## 0.5.0
 
 SDK `@agent-socket/sdk` 0.2.4, shell `@agent-socket/shell` 0.1.2, Chrome extension 0.7.0, Blender add-on 0.1.0 (build its zip from the repo).
