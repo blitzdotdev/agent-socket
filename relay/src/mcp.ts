@@ -6,6 +6,15 @@
 //
 //   POST /mcp   JSON-RPC 2.0 (MCP Streamable HTTP, stateless, JSON replies)
 //
+// Both protocol eras: 2026-07-28 (no initialize; each request names its
+// version and the client's capabilities in params._meta, the MCP-Protocol-
+// Version / Mcp-Method / Mcp-Name headers must match the body, results carry
+// resultType, server/discover describes the server) and the initialize-based
+// revisions up to 2025-11-25. The era is the request's: a body whose _meta
+// names a version (and isn't initialize) is 2026-07-28. Clients offer the MCP
+// tasks capability per request on 2026-07-28 (claude.ai and Claude Code did;
+// on the older era they offered none), so tasks need this era.
+//
 // Tools: agents_md {link}, tools_json {link}, call {link, path, …},
 // task_result {link, task_id}. The link is the key, as over HTTP; there is
 // no other auth.
@@ -15,7 +24,17 @@ import { errorResponse } from "./errors"
 /** Sends a request through the Worker's normal routing (worker.ts). */
 export type Forward = (req: Request) => Promise<Response>
 
-const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
+const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]  // the initialize-based ones
+const MODERN_VERSION = "2026-07-28"
+const SUPPORTED_VERSIONS = [MODERN_VERSION, ...PROTOCOL_VERSIONS]
+// The _meta keys of a 2026-07-28 request and result.
+const META_VERSION = "io.modelcontextprotocol/protocolVersion"
+const META_CLIENT_CAPS = "io.modelcontextprotocol/clientCapabilities"
+const META_SERVER = "io.modelcontextprotocol/serverInfo"
+const SERVER_INFO = { name: "agent-socket", title: "Agent Socket", version: "v1" }
+// How long a 2026-07-28 client may keep discover's and tools/list's answers: the four tools change only with a deploy.
+const LIST_TTL_MS = 3_600_000
+const metaOf = (m: Rpc | undefined) => (m?.params?._meta && typeof m.params._meta === "object" && !Array.isArray(m.params._meta) ? m.params._meta : {}) as { [k: string]: Json }
 // Hosts whose links this relay serves, besides the one the request came to.
 const RELAY_HOSTS = new Set(["agentsocket.dev", "www.agentsocket.dev", "aisocket.dev", "www.aisocket.dev"])
 const TOKEN_RE = /^as_[0-9A-HJKMNP-TV-Z]{8}_[A-Za-z0-9_-]{22}$/
@@ -86,10 +105,18 @@ export async function handleMcp(req: Request, forward: Forward, opts: { taskSecr
   let parsed: unknown
   try { parsed = await req.json() } catch { return rpcReply(rpcError(null, -32700, "parse error: the body is not JSON")) }
   const batch = Array.isArray(parsed)
+  const key = opts.taskSecret ? await taskKey(opts.taskSecret) : null
+  const origin = new URL(req.url)
+  const one = parsed as Rpc
+  if (!batch && typeof metaOf(one)[META_VERSION] === "string" && one.method !== "initialize") {
+    return handleModern(req, one, origin, forward, key)
+  }
   const messages = (batch ? parsed : [parsed]) as Rpc[]
+  if (batch && messages.some((m) => typeof metaOf(m)[META_VERSION] === "string" && m.method !== "initialize")) {
+    return rpcReply(rpcError(null, -32600, `a batch is not allowed on ${MODERN_VERSION}`), 400)
+  }
   if (!messages.length || messages.length > MAX_MESSAGES) return rpcReply(rpcError(null, -32600, `send 1 to ${MAX_MESSAGES} messages`))
 
-  const origin = new URL(req.url)
   const replies: object[] = []
   for (const m of messages) {
     if (!m || typeof m !== "object" || m.jsonrpc !== "2.0" || typeof m.method !== "string") {
@@ -97,10 +124,70 @@ export async function handleMcp(req: Request, forward: Forward, opts: { taskSecr
       continue
     }
     if (m.id === undefined) continue  // a notification (e.g. notifications/initialized): no reply
-    replies.push(await answer(m, origin, forward, opts.taskSecret ? await taskKey(opts.taskSecret) : null))
+    replies.push(await answer(m, origin, forward, key))
   }
   if (!replies.length) return new Response(null, { status: 202 })
   return rpcReply(batch ? replies : replies[0]!)
+}
+
+// One request of protocol 2026-07-28 (batches aren't allowed there). Errors in
+// the version or the headers are HTTP 400 with a JSON-RPC error; an unknown
+// method is 404.
+async function handleModern(req: Request, m: Rpc, origin: URL, forward: Forward, key: CryptoKey | null): Promise<Response> {
+  const id = m.id ?? null
+  const version = metaOf(m)[META_VERSION]
+  if (version !== MODERN_VERSION) {
+    return rpcReply(rpcError(id, -32022, "Unsupported protocol version", { supported: SUPPORTED_VERSIONS, requested: version ?? null }), 400)
+  }
+  const mismatch = headerMismatch(req.headers, m)
+  if (mismatch) return rpcReply(rpcError(id, -32020, `Header mismatch: ${mismatch}`), 400)
+  if (m.jsonrpc !== "2.0" || typeof m.method !== "string") return rpcReply(rpcError(id, -32600, "not a JSON-RPC 2.0 request"), 400)
+  if (m.id === undefined || m.id === null) return new Response(null, { status: 202 })
+  const listed = { ttlMs: LIST_TTL_MS, cacheScope: "public" }
+  switch (m.method) {
+    case "server/discover":
+      return rpcReply(rpcResult(id, {
+        resultType: "complete", supportedVersions: SUPPORTED_VERSIONS,
+        capabilities: { tools: {}, ...(key ? { extensions: { [TASKS_EXT]: {} } } : {}) },
+        _meta: { [META_SERVER]: SERVER_INFO }, instructions: INSTRUCTIONS, ...listed,
+      }))
+    case "tools/list":
+      return rpcReply(rpcResult(id, { resultType: "complete", tools: TOOLS, ...listed }))
+    case "ping":
+    case "tools/call":
+    case "tasks/get":
+    case "tasks/update":
+    case "tasks/cancel": {
+      // The same answers as the older era; results say what they are.
+      const out = await answer(m, origin, forward, key) as { result?: { resultType?: string } }
+      if (out.result && !out.result.resultType) out.result = { resultType: "complete", ...out.result }
+      return rpcReply(out)
+    }
+    default:
+      return rpcReply(rpcError(id, -32601, `method not found: ${m.method}`), 404)
+  }
+}
+
+// Why a 2026-07-28 request's headers don't match its body, or null.
+function headerMismatch(headers: Headers, m: Rpc): string | null {
+  const version = metaOf(m)[META_VERSION]
+  const got = headers.get("mcp-protocol-version")
+  if (got !== version) return `MCP-Protocol-Version header ${got ?? "(missing)"} does not match the body's ${String(version)}`
+  if (m.id === undefined || m.id === null) return null  // no headers are defined for a notification
+  if (headers.get("mcp-method") !== m.method) return `Mcp-Method header ${headers.get("mcp-method") ?? "(missing)"} does not match the body's ${String(m.method)}`
+  if (m.method === "tools/call" || m.method === "resources/read" || m.method === "prompts/get") {
+    const want = m.method === "resources/read" ? m.params?.uri : m.params?.name
+    const name = headerValue(headers.get("mcp-name"))
+    if (name !== want) return `Mcp-Name header ${name ?? "(missing)"} does not match the body's ${String(want)}`
+  }
+  return null
+}
+
+// A header value, decoded from the "=?base64?…?=" form Streamable HTTP uses for non-ASCII values.
+function headerValue(v: string | null): string | null {
+  const m = v?.match(/^=\?base64\?([A-Za-z0-9+/=]*)\?=$/)
+  if (!m) return v
+  try { return new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(Uint8Array.from(atob(m[1]!), (c) => c.charCodeAt(0))) } catch { return null }
 }
 
 async function answer(m: Rpc, origin: URL, forward: Forward, key: CryptoKey | null): Promise<object> {
@@ -111,7 +198,7 @@ async function answer(m: Rpc, origin: URL, forward: Forward, key: CryptoKey | nu
       return rpcResult(id, {
         protocolVersion: PROTOCOL_VERSIONS.includes(asked) ? asked : PROTOCOL_VERSIONS[0],
         capabilities: { tools: {}, ...(key ? { extensions: { [TASKS_EXT]: {} } } : {}) },
-        serverInfo: { name: "agent-socket", title: "Agent Socket", version: "v1" },
+        serverInfo: SERVER_INFO,
         instructions: INSTRUCTIONS,
       })
     }
@@ -173,7 +260,7 @@ class TaskGone extends Error {}
 
 function offersTasks(m: Rpc): boolean {
   const meta = m.params?._meta as { [k: string]: Json } | undefined
-  const caps = meta?.["io.modelcontextprotocol/clientCapabilities"] as { extensions?: { [k: string]: Json } } | undefined
+  const caps = meta?.[META_CLIENT_CAPS] as { extensions?: { [k: string]: Json } } | undefined
   return !!caps && typeof caps === "object" && !!caps.extensions && typeof caps.extensions === "object" && TASKS_EXT in caps.extensions
 }
 
@@ -354,5 +441,5 @@ function pullImages(v: Json, out: Content[]): Json {
 }
 
 const rpcResult = (id: Rpc["id"], result: object) => ({ jsonrpc: "2.0", id, result })
-const rpcError = (id: Rpc["id"], code: number, message: string) => ({ jsonrpc: "2.0", id, error: { code, message } })
-const rpcReply = (body: object) => new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json; charset=utf-8", "x-content-type-options": "nosniff" } })
+const rpcError = (id: Rpc["id"], code: number, message: string, data?: Json) => ({ jsonrpc: "2.0", id, error: { code, message, ...(data !== undefined ? { data } : {}) } })
+const rpcReply = (body: object, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json; charset=utf-8", "x-content-type-options": "nosniff" } })

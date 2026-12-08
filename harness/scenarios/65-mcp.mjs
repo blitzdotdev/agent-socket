@@ -5,7 +5,8 @@
 // agents.md and tools.json through the link, calls each tool, polls the async
 // one with task_result, and gets images back as image content. Also: bad and
 // foreign links, a revoked link, browser pages refused, GET 405, batches,
-// notifications, unknown methods.
+// notifications, unknown methods. And protocol 2026-07-28: server/discover,
+// per-request version and capabilities, the header checks, tasks.
 
 import { Assert } from "../lib/assert.mjs"
 import { RELAY_HTTP } from "../lib/relay.mjs"
@@ -124,6 +125,56 @@ export default async function () {
     const plain = await tool("call", { link: link.url, path: "/slow", body: {} })
     a.ok(plain.text.startsWith("HTTP 202") && /task_result/.test(plain.text), "no tasks offered: the 202 text as before", { text: plain.text })
     session.completeTask(pending, { status: 200, body: { ok: true } })
+
+    // Protocol 2026-07-28: no initialize; each request names its version and
+    // the client's capabilities in _meta, the headers match the body, results
+    // carry resultType. Clients offer MCP tasks this way (claude.ai did only here).
+    const MODERN = "2026-07-28"
+    const VERSION_KEY = "io.modelcontextprotocol/protocolVersion"
+    const modern = (method, params = {}, { headers = {}, meta = {}, id = nextId++ } = {}) => {
+      const h = { "mcp-protocol-version": MODERN, "mcp-method": method, ...(method === "tools/call" ? { "mcp-name": params.name } : {}) }
+      return post({ jsonrpc: "2.0", ...(id === null ? {} : { id }), method, params: { ...params, _meta: { [VERSION_KEY]: MODERN, ...meta } } }, { ...h, ...headers })
+    }
+    const mjson = async (res) => ({ status: res.status, body: await res.json().catch(() => null) })
+    const disc = await mjson(await modern("server/discover"))
+    const d = disc.body?.result
+    a.ok(disc.status === 200 && d?.resultType === "complete" && d.supportedVersions?.[0] === MODERN && d.supportedVersions.includes("2025-11-25") &&
+      "io.modelcontextprotocol/tasks" in (d.capabilities?.extensions ?? {}) && d._meta?.["io.modelcontextprotocol/serverInfo"]?.name === "agent-socket" && /agents_md/.test(d.instructions ?? "") && d.ttlMs > 0,
+      "2026-07-28 server/discover: both eras, tools, the tasks extension, server info, instructions, a cache hint", { r: disc })
+    const mlist = (await mjson(await modern("tools/list"))).body?.result
+    a.ok(mlist?.resultType === "complete" && mlist.tools?.length === 4, "2026-07-28 tools/list: resultType complete, the four tools", { r: mlist })
+    a.equal((await mjson(await modern("ping"))).body?.result?.resultType, "complete", "2026-07-28 ping: resultType complete")
+    const mquick = (await mjson(await modern("tools/call", { name: "call", arguments: { link: link.url, path: "/add", body: { a: 2, b: 3 } } }, { meta: taskMeta }))).body?.result
+    a.ok(mquick?.resultType === "complete" && /"sum":5/.test(mquick.content?.[0]?.text ?? ""), "2026-07-28, tasks offered, a quick call: a complete result", { r: mquick })
+    const mstart = (await mjson(await modern("tools/call", { name: "call", arguments: { link: link.url, path: "/slow", body: {} } }, { meta: taskMeta }))).body?.result
+    a.ok(mstart?.resultType === "task" && mstart.status === "working" && /^as2\./.test(mstart.taskId ?? ""), "2026-07-28, tasks offered, a call still running: a working task", { r: mstart })
+    const mg1 = (await mjson(await modern("tasks/get", { taskId: mstart?.taskId }))).body?.result
+    a.ok(mg1?.resultType === "complete" && mg1.status === "working", "2026-07-28 tasks/get while the app works → working", { r: mg1 })
+    session.completeTask(pending, { status: 200, body: { done: "via a 2026-07-28 task" } })
+    await new Promise((r) => setTimeout(r, 150))
+    const mg2 = (await mjson(await modern("tasks/get", { taskId: mstart?.taskId }))).body?.result
+    a.ok(mg2?.status === "completed" && /via a 2026-07-28 task/.test(mg2.result?.content?.[0]?.text ?? ""), "2026-07-28 tasks/get after the app finishes → completed, with the tool result", { r: mg2 })
+    const mplain = (await mjson(await modern("tools/call", { name: "call", arguments: { link: link.url, path: "/slow", body: {} } }))).body?.result
+    a.ok(mplain?.resultType === "complete" && /^HTTP 202/.test(mplain.content?.[0]?.text ?? ""), "2026-07-28, no tasks offered: the 202 text, resultType complete", { r: mplain })
+    session.completeTask(pending, { status: 200, body: { ok: true } })
+    const enc = (await mjson(await modern("tools/call", { name: "call", arguments: { link: link.url, path: "/add", body: { a: 1, b: 2 } } }, { headers: { "mcp-name": "=?base64?" + btoa("call") + "?=" } }))).body?.result
+    a.ok(/"sum":3/.test(enc?.content?.[0]?.text ?? ""), "2026-07-28: an Mcp-Name in the =?base64?…?= form is decoded", { r: enc })
+    for (const [why, opts] of [
+      ["Mcp-Method differs", { headers: { "mcp-method": "tools/call" } }],
+      ["MCP-Protocol-Version differs", { headers: { "mcp-protocol-version": "2025-11-25" } }],
+    ]) {
+      const r = await mjson(await modern("tools/list", {}, opts))
+      a.ok(r.status === 400 && r.body?.error?.code === -32020, `2026-07-28: ${why} → 400, -32020`, { r })
+    }
+    const noName = await mjson(await modern("tools/call", { name: "call", arguments: { link: link.url, path: "/add", body: { a: 1, b: 1 } } }, { headers: { "mcp-name": "agents_md" } }))
+    a.ok(noName.status === 400 && noName.body?.error?.code === -32020, "2026-07-28: an Mcp-Name that isn't the tool → 400, -32020", { r: noName })
+    const future = await mjson(await post({ jsonrpc: "2.0", id: nextId++, method: "tools/list", params: { _meta: { [VERSION_KEY]: "2099-01-01" } } }, { "mcp-protocol-version": "2099-01-01", "mcp-method": "tools/list" }))
+    a.ok(future.status === 400 && future.body?.error?.code === -32022 && future.body.error.data?.supported?.includes(MODERN), "a version this relay doesn't speak → 400, -32022 with the supported list", { r: future })
+    const munknown = await mjson(await modern("resources/list"))
+    a.ok(munknown.status === 404 && munknown.body?.error?.code === -32601, "2026-07-28: an unknown method → 404, -32601", { r: munknown })
+    a.equal((await modern("notifications/whatever", {}, { id: null })).status, 202, "2026-07-28: a notification → 202")
+    const mbatch = await mjson(await post([{ jsonrpc: "2.0", id: "m", method: "ping", params: { _meta: { [VERSION_KEY]: MODERN } } }]))
+    a.ok(mbatch.status === 400 && mbatch.body?.error?.code === -32600, "2026-07-28: a batch → 400, -32600", { r: mbatch })
 
     const shot = await tool("call", { link: link.url, path: "/shot" })
     a.ok(shot.images.length === 1 && shot.images[0].mimeType === "image/png" && shot.images[0].data === PNG && shot.text.includes("[image 1, attached]") && !shot.text.includes(PNG),
