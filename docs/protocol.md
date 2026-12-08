@@ -19,6 +19,7 @@ The examples use `https://agentsocket.dev`. A self-hosted relay serves the same 
 | session id | 8 chars Crockford base32 (`0-9A-Z` without `I L O U`), 40 bits. Assigned by the relay. | No. It is part of every agent URL and routes requests to the session's Durable Object. |
 | agent token | `as_<sessionId>_<verifier>`, 35 chars. The verifier is 16 random bytes as 22 chars base64url. | Yes. It is the only credential an agent needs. |
 | resume secret | 32 random bytes as 43 chars base64url. Sent to the app in `register_reply`. | Yes. Only the app should hold it. The relay stores only a value derived from it. |
+| app session id | 16 random bytes as 22 chars base64url. Made by an app's open tool ([Apps inside Claude](#apps-inside-claude)). | Yes: the only key to the session's event stream. It reaches only Claude and the app's page. |
 | app id | Free-form label, `[A-Za-z0-9_.-]{1,64}`. Shown in `tools.json`. | No, and not checked. Any app can use any app id. |
 
 A token is valid while its session lives and it has not been revoked. Tokens have no other expiry (`expiresAt` is always `null`).
@@ -120,6 +121,69 @@ Some agent harnesses block web requests but let the agent use MCP tools. For tho
 - The link is the only key, as over HTTP. Requests from web pages (`Sec-Fetch-Site` present and not `none`) get `403 csrf_denied`.
 
 Add it as a remote MCP server, for example `claude mcp add --transport http agent-socket https://agentsocket.dev/mcp` in Claude Code, or a custom connector with that URL in claude.ai.
+
+## Apps inside Claude
+
+A second way in to an app: the app opens inside a Claude chat as an [MCP App](https://github.com/modelcontextprotocol/ext-apps) and Claude calls its tools as the page's own tools (claude.ai sends those calls into the page; they never reach the relay). The relay serves the MCP side, a loader page and each session's event stream. It never serves the app's code.
+
+```
+Claude ──MCP──▶ relay /apps/<host>/mcp          (open, listen, the loader)
+Claude ──page tools via claude.ai──▶ the app's page (runs the tools)
+the page ──POST /apps/<host>/s/<session>/event──▶ relay ──listen task completes──▶ Claude
+```
+
+### The manifest
+
+The app serves it at `https://<host>/.well-known/agent-socket-app.json`. The person adds `https://<relay>/apps/<host>/mcp` as a connector; `<host>` is a lowercase domain name (no IP address, no port). The relay fetches the manifest with a 5 s timeout, no redirects and a 64 KiB cap, and caches it for an hour (`APP_MANIFEST_TTL_MS`; a manifest that fails to load is retried after a minute at most). Every MCP request on a manifest that doesn't load gets a JSON-RPC error (`-32603`) saying what is wrong.
+
+| Key | Required | |
+|---|---|---|
+| `name` | yes | `[a-z][a-z0-9_]*`, 1-32 characters. The tools are `open_<name>` and `<name>_listen`; the loader is `ui://<name>/app`. |
+| `title` | yes | 1-64 characters: the server's title and the card's name. |
+| `agentsMd` | yes | Up to 32 KiB: what Claude should know about the app. The open tool's result carries the first 4 KiB. |
+| `card` | yes | `{title, subtitle?, icon?}`: title 1-64, subtitle up to 140 characters, icon an inline SVG (`<svg …>…</svg>`) up to 8 KiB. |
+| `script` | yes | The page's script: a path on `<host>` (`/app.js`), or an https URL on `<host>` or on a host in `csp.resourceDomains`. Loaded as a classic script after the relay's runtime. |
+| `csp` | no | `{connectDomains?, resourceDomains?}`: up to 32 origins each, `https://host` or `https://*.host`. The hosts the page may fetch from and load from. |
+| `open` | yes | `{name?, description, inputSchema}`: the open tool. `name` defaults to `open_<name>`; `inputSchema` is a JSON Schema with `type: "object"`; the options Claude passes reach the page's `boot`. |
+
+Any other key, at any level, is refused.
+
+### MCP: `POST /apps/<host>/mcp`
+
+Both protocol eras, as on [`/mcp`](#mcp) (the same code: the header checks, `-32020`/`-32022`, batches only before 2026-07-28, cache hints). Capabilities: `tools`, `resources`, the MCP Apps extension (`io.modelcontextprotocol/ui`, `text/html;profile=mcp-app`) and, with `MCP_TASK_SECRET`, MCP tasks. Requests from web pages get `403 csrf_denied`.
+
+- **`open_<name>`** (`_meta.ui.resourceUri` and the legacy `_meta["ui/resourceUri"]` name the loader): makes a session (16 random bytes as 22 characters base64url, the session's only key) and stores the options (up to 8 KiB of JSON). The text tells Claude to ask the person to click Open, call `<name>_listen` and end its turn, then the manifest's `agentsMd`. `structuredContent` is `{session, options, app: {name, title}, card, events}`, where `events` is `https://<relay>/apps/<host>/s/<session>`; the page reads it from `ui/notifications/tool-result`. At most `APP_SESSIONS_PER_HOUR` (200) sessions per app in an hour; beyond that the tool answers an error.
+- **`<name>_listen {session}`** (no `_meta.ui`: Claude offers no MCP tasks on a tool that names a view): with the tasks extension offered on the call, a task (`pollIntervalMs` 2000, `ttlMs` 3 h) whose id is sealed like the link door's (prefix `asl.`, carrying the host, the session and the seq of this listen). `tasks/get` completes it, with the events as the result, once a wake event (below) with a higher seq exists, or after 2 hours with "nothing happened". Nothing is written per poll. `tasks/update` is acknowledged; `tasks/cancel` is an error (the task ends by itself and costs nothing). Without tasks, the call waits up to `APP_LISTEN_WAIT_MS` (25 s) for a wake event and says that tasks weren't offered.
+- **`resources/read` of `ui://<name>/app`**: the loader, a fixed page (claude.ai keeps a resource it has read, so this page never changes): it loads `https://<relay>/apps/runtime.js`, then the app's script, and says which one didn't load. `_meta.ui.csp` is the manifest's `csp` with the script's origin added to `resourceDomains` and the relay's origin to both; `_meta.ui.domain` is the page's origin.
+
+The page's origin is `<first 32 hex digits of SHA-256(the connector URL)>.claudemcpcontent.com`, the origin claude.ai serves the page from: one per app, so apps don't share storage.
+
+### The event stream
+
+Each session is one Durable Object (`AppSession`, SQLite-backed) with one table, `events (seq INTEGER PRIMARY KEY, kind TEXT, data TEXT, at INTEGER)`:
+
+| `kind` | Written by | |
+|---|---|---|
+| `open` | the open tool | `{host, options}` |
+| `listen` | the listen tool | Claude listens from this seq; `{until, task}` |
+| `host` | the page | what its host told it (display modes, sizes), for debugging |
+| `opened`, `action`, `message` | the page | wake events: the person opened the app, did or said something |
+| `result` | the page | wake event: a tool call answered 202 (or still running after 40 s) finished |
+
+"Claude listens" means: the last `listen` has no wake event after it and its `until` hasn't passed (2 hours for a task, the wait for a wait).
+
+The page's endpoints accept only its own origin (`Origin` must equal the page origin; CORS allows only it):
+
+- `POST /apps/<host>/s/<session>/event`, a `text/plain` body (so no preflight) of JSON `{kind, text?, data?}`: `kind` one of `host`, `opened`, `action`, `message`, `result`, `text` up to 4,000 characters, `data` any JSON. Answers `{seq, listening}`, where `listening` says whether Claude was listening, so the page knows whether to send the event by `ui/message` instead.
+- `GET /apps/<host>/s/<session>/state`: `{listening}`.
+
+Errors: `403 csrf_denied` (another origin, or none), `404 not_found` (no such session, or one of another app), `400 protocol_error` (a bad event), `413 body_too_large` (over `APP_EVENT_MAX_BYTES`, 64 KiB), `429 rate_limited` (over `APP_EVENTS_PER_MIN`, 60 page events a minute), `429 too_many_events` (the session holds `APP_EVENTS_MAX`, 1,000 rows, listens included; the listen tool then answers an error too).
+
+The session's alarm deletes it `APP_SESSION_TTL_MS` (7 days) after its last event, or `APP_UNOPENED_TTL_MS` (1 day) after it was made if the page never posted `opened`.
+
+### The page: `@agent-socket/sdk/claude`
+
+`/apps/runtime.js` (no-cache, with an ETag) is the SDK's Claude transport as a classic script, `window.AgentSocket.connect`. It does the MCP Apps handshake (`ui/initialize` with `availableDisplayModes: ["inline", "fullscreen"]` and `tools.listChanged`), shows the card, asks for fullscreen on Open and only then calls the app's `boot`, posts `opened`, answers `tools/list` at once and `tools/call` within 40 s, and sends events as above. See [sdk/README.md](../sdk/README.md#inside-claude-agent-socketsdkclaude).
 
 ## App surface (WebSocket)
 
@@ -303,6 +367,10 @@ Every limit below is read from the relay code (`relay/src/relay-do.ts`, `relay/s
 | App liveness | 50 s without a frame or heartbeat (`HEARTBEAT_TIMEOUT_MS`) | Close `4408`; the session is held | 51, 61 |
 | Resume hold | 24 hours (`RESUME_GRACE_MS`; `0` turns resume off) | The session ends: storage and alarm deleted, links get `503 app_offline`, a resume gets `4401` | 54, 58, 60 |
 | Storage per session | Usually a few KiB. Worst case about 15 MiB: a registration at the frame cap (stored as UTF-16, up to 8 MiB), 50 tokens of under 0.5 KiB, 100 task results of 64 KiB. | Within Cloudflare's limits: values are kept under the 128 KiB cap of a key-value-backed object (2 MB for SQLite-backed); 10 GB per SQLite-backed object; 50 GB per account for key-value-backed objects | 62; Durable Objects limits |
+| App manifest | 64 KiB, fetched with a 5 s timeout and no redirects, cached 1 hour (`APP_MANIFEST_TTL_MS`); a failure is retried after a minute | A JSON-RPC error naming the problem on every MCP request | 70 |
+| App sessions | 200 per app per hour (`APP_SESSIONS_PER_HOUR`), counted in the app's `AppHost` object | The open tool answers an error | 70 |
+| App events | 64 KiB each (`APP_EVENT_MAX_BYTES`), 60 page events per session per minute (`APP_EVENTS_PER_MIN`), 1,000 rows per session (`APP_EVENTS_MAX`) | `413 body_too_large`, `429 rate_limited`, `429 too_many_events` | 70 |
+| App session life | 7 days after the last event (`APP_SESSION_TTL_MS`), 1 day if the page never opened (`APP_UNOPENED_TTL_MS`) | The alarm deletes the session's storage; its endpoints answer `404`, its listen tasks `-32602` | 70 |
 | `/v1/_ws` upgrades | 100 per 10 s per IP | `429 rate_limited`. Best effort: counted separately in each Cloudflare location and eventually consistent ([rate limiting binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/)), so a client spread over locations, or a fast burst, can get more through. | 90 |
 
 **Tool replies.** A reply travels as one `tool_reply` frame, so its JSON (status, headers and body) has to fit in the 4,194,304-character frame cap. The SDK checks this and answers `413 result_too_large` for that call instead of sending it; a client without the SDK that sends a bigger frame gets its socket reset (close `1009`) and resumes on the same session. Binary data must be text: a screenshot returned as a base64 data URL inside the JSON grows by a third, so keep the image itself under about 3 MiB (use JPEG or a smaller viewport for big pages). Anything larger should be split across calls or served from elsewhere. Async results are stored and capped at 64 KiB. In the other direction, an agent's request body is capped at 1 MiB.
@@ -315,4 +383,5 @@ Every limit below is read from the relay code (`relay/src/relay-do.ts`, `relay/s
 - **The relay sees traffic.** Tool calls and replies pass through the relay in plaintext after TLS. Sync calls and replies are held in memory only until they are delivered. Async results are stored until polled or the session ends.
 - **Sessions persist for up to 24 hours.** A dropped app's session (registration with `agents.md` and tool descriptions, token hashes and sealed tokens, async results) stays in Durable Object storage until the app resumes, ends it, or the hold runs out, and its `agents.md` and `tools.json` keep answering anyone with a link for that long. An app that is done should close with `1000` (or send `end`) so its links die at once. Storage holds no resume secret and no usable token: a copy of it can't resume the session or call tools, and revoked tokens are deleted, so they stay revoked through resumes, restarts and evictions.
 - **Content is untrusted in both directions.** The app receives whatever the agent sends, and the AI reads whatever the app returns. App output can contain prompt injection; agent input can be anything.
+- **Apps inside Claude.** Whoever serves `https://<host>/.well-known/agent-socket-app.json` decides what that app's connector shows and loads; the relay checks only the manifest's shape and that the script is on that host or one it lists. An app session's id is the key to its event stream and reaches only Claude and the app's page; the page endpoints also require the page's own origin, so another site can't post events into a session even with its id. What the page posts (the person's actions, tool results) is stored in the session until it is deleted, at most 7 days after its last event.
 - **Not covered:** a malicious app (it controls its own tools and briefing), a compromised relay operator, and DoS beyond the per-IP and per-session caps above.

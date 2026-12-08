@@ -28,8 +28,8 @@ export function goodManifest(over = {}) {
 
 /**
  * An app host on 127.0.0.1:<free port>. manifest: an object (sent as JSON), a
- * string (sent as is), or {status, headers?, body?} for a raw answer. dir: a
- * directory served for every other path. Returns {host, origin, hits(),
+ * string (sent as is), or {status, headers?, body?} for a raw answer; left out,
+ * the directory's own file. dir: a directory served for every other path. Returns {host, origin, hits(),
  * setManifest(m), close()}; hits() counts manifest fetches.
  */
 export async function serveApp({ manifest, dir } = {}) {
@@ -37,7 +37,7 @@ export async function serveApp({ manifest, dir } = {}) {
   let hits = 0
   const server = http.createServer((req, res) => {
     const p = new URL(req.url, "http://x").pathname
-    if (p === "/.well-known/agent-socket-app.json") {
+    if (p === "/.well-known/agent-socket-app.json" && current !== undefined) {
       hits++
       const m = current
       if (m && typeof m === "object" && "status" in m) { res.writeHead(m.status, m.headers ?? {}); res.end(m.body ?? ""); return }
