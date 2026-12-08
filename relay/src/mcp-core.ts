@@ -1,0 +1,220 @@
+// What every MCP endpoint of the relay shares: the two protocol eras, the
+// JSON-RPC plumbing, and MCP tasks with sealed ids. Two servers use it: /mcp
+// (mcp.ts, the link door) and /apps/<host>/mcp (apps.ts, apps inside Claude).
+//
+// Both protocol eras: 2026-07-28 (no initialize; each request names its
+// version and the client's capabilities in params._meta, the MCP-Protocol-
+// Version / Mcp-Method / Mcp-Name headers must match the body, results carry
+// resultType, server/discover describes the server) and the initialize-based
+// revisions up to 2025-11-25. The era is the request's: a body whose _meta
+// names a version (and isn't initialize) is 2026-07-28. Clients offer the MCP
+// tasks capability per request on 2026-07-28 (claude.ai and Claude Code did;
+// on the older era they offered none), so tasks need this era.
+
+import { errorResponse } from "./errors"
+
+export type Json = null | boolean | number | string | Json[] | { [k: string]: Json }
+export type Rpc = { jsonrpc?: string; id?: string | number | null; method?: string; params?: { [k: string]: Json } }
+
+export const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]  // the initialize-based ones
+export const MODERN_VERSION = "2026-07-28"
+export const SUPPORTED_VERSIONS = [MODERN_VERSION, ...PROTOCOL_VERSIONS]
+// The _meta keys of a 2026-07-28 request and result.
+const META_VERSION = "io.modelcontextprotocol/protocolVersion"
+const META_CLIENT_CAPS = "io.modelcontextprotocol/clientCapabilities"
+const META_SERVER = "io.modelcontextprotocol/serverInfo"
+// How long a 2026-07-28 client may keep a listing: what these servers list changes only with a deploy (or an app's manifest, cached as long).
+const LIST_TTL_MS = 3_600_000
+const LISTED = new Set(["server/discover", "tools/list", "resources/list", "resources/templates/list", "resources/read"])
+const MAX_MESSAGES = 20
+
+export const TASKS_EXT = "io.modelcontextprotocol/tasks"
+
+/** One MCP server: what it says about itself, and its answer to each request the core doesn't answer itself. */
+export interface McpServer {
+  serverInfo: { name: string; title: string; version: string }
+  instructions: string
+  /** The capabilities, extensions included (the core adds nothing). */
+  capabilities: { [k: string]: Json }
+  /**
+   * Any request but initialize, server/discover and ping: a JSON-RPC result or
+   * error (rpcResult / rpcError). An unknown method is -32601.
+   */
+  answer(m: Rpc): Promise<object>
+}
+
+const metaOf = (m: Rpc | undefined) => (m?.params?._meta && typeof m.params._meta === "object" && !Array.isArray(m.params._meta) ? m.params._meta : {}) as { [k: string]: Json }
+
+/** POST <endpoint>: JSON-RPC 2.0 over Streamable HTTP, stateless, JSON replies. */
+export async function serveMcp(req: Request, server: McpServer): Promise<Response> {
+  if (req.method !== "POST") {
+    return new Response("This MCP endpoint takes JSON-RPC over POST.", { status: 405, headers: { allow: "POST", "content-type": "text/plain; charset=utf-8" } })
+  }
+  // Browser pages can't use it: the same rule as tool calls (a browser always
+  // sends Sec-Fetch-Site; MCP clients run outside one). This also covers the
+  // DNS-rebinding concern the MCP spec raises about Origin.
+  const sfs = req.headers.get("sec-fetch-site")
+  if (sfs && sfs !== "none") return errorResponse("csrf_denied", "MCP calls are not allowed from browser pages", 403)
+
+  let parsed: unknown
+  try { parsed = await req.json() } catch { return rpcReply(rpcError(null, -32700, "parse error: the body is not JSON")) }
+  const batch = Array.isArray(parsed)
+  const one = parsed as Rpc
+  if (!batch && typeof metaOf(one)[META_VERSION] === "string" && one.method !== "initialize") {
+    return handleModern(req, one, server)
+  }
+  const messages = (batch ? parsed : [parsed]) as Rpc[]
+  if (batch && messages.some((m) => typeof metaOf(m)[META_VERSION] === "string" && m.method !== "initialize")) {
+    return rpcReply(rpcError(null, -32600, `a batch is not allowed on ${MODERN_VERSION}`), 400)
+  }
+  if (!messages.length || messages.length > MAX_MESSAGES) return rpcReply(rpcError(null, -32600, `send 1 to ${MAX_MESSAGES} messages`))
+
+  const replies: object[] = []
+  for (const m of messages) {
+    if (!m || typeof m !== "object" || m.jsonrpc !== "2.0" || typeof m.method !== "string") {
+      replies.push(rpcError(m?.id ?? null, -32600, "not a JSON-RPC 2.0 request"))
+      continue
+    }
+    if (m.id === undefined) continue  // a notification (e.g. notifications/initialized): no reply
+    replies.push(await answerOne(m, server))
+  }
+  if (!replies.length) return new Response(null, { status: 202 })
+  return rpcReply(batch ? replies : replies[0]!)
+}
+
+// One request of the initialize-based era (or, from handleModern, of either).
+async function answerOne(m: Rpc, server: McpServer): Promise<object> {
+  const id = m.id ?? null
+  switch (m.method) {
+    case "initialize": {
+      const asked = typeof m.params?.protocolVersion === "string" ? m.params.protocolVersion : ""
+      return rpcResult(id, {
+        protocolVersion: PROTOCOL_VERSIONS.includes(asked) ? asked : PROTOCOL_VERSIONS[0],
+        capabilities: server.capabilities, serverInfo: server.serverInfo, instructions: server.instructions,
+      })
+    }
+    case "ping":
+      return rpcResult(id, {})
+    default:
+      try {
+        return await server.answer(m)
+      } catch (e) {
+        // Anything unexpected fails this message only, not the whole batch.
+        return rpcError(id, -32603, `internal error: ${e instanceof Error ? e.message : String(e)}`)
+      }
+  }
+}
+
+// One request of protocol 2026-07-28 (batches aren't allowed there). Errors in
+// the version or the headers are HTTP 400 with a JSON-RPC error; an unknown
+// method is 404.
+async function handleModern(req: Request, m: Rpc, server: McpServer): Promise<Response> {
+  const id = m.id ?? null
+  const version = metaOf(m)[META_VERSION]
+  if (version !== MODERN_VERSION) {
+    return rpcReply(rpcError(id, -32022, "Unsupported protocol version", { supported: SUPPORTED_VERSIONS, requested: version ?? null }), 400)
+  }
+  const mismatch = headerMismatch(req.headers, m)
+  if (mismatch) return rpcReply(rpcError(id, -32020, `Header mismatch: ${mismatch}`), 400)
+  if (m.jsonrpc !== "2.0" || typeof m.method !== "string") return rpcReply(rpcError(id, -32600, "not a JSON-RPC 2.0 request"), 400)
+  if (m.id === undefined || m.id === null) return new Response(null, { status: 202 })
+  const cache = LISTED.has(m.method) ? { ttlMs: LIST_TTL_MS, cacheScope: "public" } : {}
+  if (m.method === "server/discover") {
+    return rpcReply(rpcResult(id, {
+      resultType: "complete", supportedVersions: SUPPORTED_VERSIONS, capabilities: server.capabilities,
+      _meta: { [META_SERVER]: server.serverInfo }, instructions: server.instructions, ...cache,
+    }))
+  }
+  // The same answers as the older era; results say what they are.
+  const out = await answerOne(m, server) as { result?: { resultType?: string }; error?: { code?: number } }
+  if (out.error?.code === -32601) return rpcReply(out, 404)
+  if (out.result && !out.result.resultType) out.result = { resultType: "complete", ...out.result, ...cache }
+  return rpcReply(out)
+}
+
+// Why a 2026-07-28 request's headers don't match its body, or null.
+function headerMismatch(headers: Headers, m: Rpc): string | null {
+  const version = metaOf(m)[META_VERSION]
+  const got = headers.get("mcp-protocol-version")
+  if (got !== version) return `MCP-Protocol-Version header ${got ?? "(missing)"} does not match the body's ${String(version)}`
+  if (m.id === undefined || m.id === null) return null  // no headers are defined for a notification
+  if (headers.get("mcp-method") !== m.method) return `Mcp-Method header ${headers.get("mcp-method") ?? "(missing)"} does not match the body's ${String(m.method)}`
+  if (m.method === "tools/call" || m.method === "resources/read" || m.method === "prompts/get") {
+    const want = m.method === "resources/read" ? m.params?.uri : m.params?.name
+    const name = headerValue(headers.get("mcp-name"))
+    if (name !== want) return `Mcp-Name header ${name ?? "(missing)"} does not match the body's ${String(want)}`
+  }
+  return null
+}
+
+// A header value, decoded from the "=?base64?…?=" form Streamable HTTP uses for non-ASCII values.
+function headerValue(v: string | null): string | null {
+  const m = v?.match(/^=\?base64\?([A-Za-z0-9+/=]*)\?=$/)
+  if (!m) return v
+  try { return new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(Uint8Array.from(atob(m[1]!), (c) => c.charCodeAt(0))) } catch { return null }
+}
+
+export const rpcResult = (id: Rpc["id"], result: object) => ({ jsonrpc: "2.0", id, result })
+export const rpcError = (id: Rpc["id"], code: number, message: string, data?: Json) => ({ jsonrpc: "2.0", id, error: { code, message, ...(data !== undefined ? { data } : {}) } })
+export const rpcReply = (body: object, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json; charset=utf-8", "x-content-type-options": "nosniff" } })
+
+// ── MCP tasks (the io.modelcontextprotocol/tasks extension) ─────────────
+// A client that offers the extension on a tools/call can get a task instead
+// of a result; it then polls tasks/get by itself and hands the result to the
+// model when it's done (claude.ai, Claude Code). The relay keeps no task
+// table: a task id is sealed (AES-GCM, key from MCP_TASK_SECRET) and carries
+// what tasks/get needs to find the outcome. Each kind of task has its own
+// prefix, which is also the cipher's associated data, so an id of one kind
+// never opens as another.
+
+/** Whether this tools/call offers the tasks extension (2026-07-28: in _meta's client capabilities). */
+export function offersTasks(m: Rpc): boolean {
+  const caps = metaOf(m)[META_CLIENT_CAPS] as { extensions?: { [k: string]: Json } } | undefined
+  return !!caps && typeof caps === "object" && !!caps.extensions && typeof caps.extensions === "object" && TASKS_EXT in caps.extensions
+}
+
+const keys = new Map<string, Promise<CryptoKey>>()
+/** The AES-GCM key for task ids, from MCP_TASK_SECRET; null without one (then no server offers tasks). */
+export function taskKey(secret: string | undefined): Promise<CryptoKey> | null {
+  if (!secret) return null
+  let k = keys.get(secret)
+  if (!k) {
+    k = crypto.subtle.digest("SHA-256", new TextEncoder().encode("agent-socket mcp task id\n" + secret))
+      .then((raw) => crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]))
+    keys.set(secret, k)
+  }
+  return k
+}
+export const toB64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
+const fromB64url = (s: string) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0))
+
+/** A task id: prefix + "." + base64url(iv ‖ AES-GCM(JSON parts)). */
+export async function sealTaskId(prefix: string, parts: Json[], key: CryptoKey): Promise<string> {
+  const iv = crypto.getRandomValues(new Uint8Array(12))
+  const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: new TextEncoder().encode(prefix) }, key, new TextEncoder().encode(JSON.stringify(parts))))
+  const out = new Uint8Array(iv.length + sealed.length)
+  out.set(iv); out.set(sealed, iv.length)
+  return `${prefix}.${toB64url(out)}`
+}
+
+/** The parts sealed in a task id of this prefix, or null (not one, forged, or another kind). */
+export async function openTaskId(prefix: string, id: Json | undefined, key: CryptoKey): Promise<Json[] | null> {
+  if (typeof id !== "string" || !id.startsWith(prefix + ".") || !/^[A-Za-z0-9_-]{40,600}$/.test(id.slice(prefix.length + 1))) return null
+  try {
+    const bytes = fromB64url(id.slice(prefix.length + 1))
+    const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes.slice(0, 12), additionalData: new TextEncoder().encode(prefix) }, key, bytes.slice(12))
+    const parts = JSON.parse(new TextDecoder().decode(plain)) as unknown
+    return Array.isArray(parts) ? parts as Json[] : null
+  } catch { return null }
+}
+
+export type TaskStatus = "working" | "completed"
+export const TASK_POLL_MS = 2000
+
+/** A task as tools/call (with resultType "task") and tasks/get answer it. */
+export function taskShape(taskId: string, created: number, status: TaskStatus, ttlMs: number | null, extra: object = {}): object {
+  return {
+    taskId, status, createdAt: new Date(created).toISOString(), lastUpdatedAt: new Date().toISOString(), ttlMs,
+    ...(status === "working" ? { pollIntervalMs: TASK_POLL_MS } : {}), ...extra,
+  }
+}
