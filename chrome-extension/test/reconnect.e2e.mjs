@@ -46,6 +46,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import puppeteer from "puppeteer-core"
 import { testExtensionDir } from "./ext-dir.mjs"
+import { copyText } from "../lib/copy-text.js"
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(__dirname, "../..")
@@ -162,9 +163,11 @@ async function sendToSW(popupPage, msg, timeoutMs = 10000) {
 
 // Clipboard read from the popup page (an extension page with clipboard-read).
 let readClipboard = async () => { throw new Error("clipboard reader not set up") }
-async function assertClipboard(want) {
+// Copy puts the default prompt before the link (lib/copy-text.js).
+async function assertClipboard(link) {
   const got = await readClipboard()
-  if (got !== want) throw new Error(`clipboard has ${JSON.stringify(got)}, want ${want}`)
+  const want = copyText(link)
+  if (got !== want) throw new Error(`clipboard has ${JSON.stringify(got)}, want ${JSON.stringify(want)}`)
 }
 
 function parseSessionId(url) {
