@@ -15,7 +15,7 @@ import { errorResponse } from "./errors"
 /** Sends a request through the Worker's normal routing (worker.ts). */
 export type Forward = (req: Request) => Promise<Response>
 
-const PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"]
+const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
 // Hosts whose links this relay serves, besides the one the request came to.
 const RELAY_HOSTS = new Set(["agentsocket.dev", "www.agentsocket.dev", "aisocket.dev", "www.aisocket.dev"])
 const TOKEN_RE = /^as_[0-9A-HJKMNP-TV-Z]{8}_[A-Za-z0-9_-]{22}$/
@@ -110,7 +110,7 @@ async function answer(m: Rpc, origin: URL, forward: Forward): Promise<object> {
       const asked = typeof m.params?.protocolVersion === "string" ? m.params.protocolVersion : ""
       return rpcResult(id, {
         protocolVersion: PROTOCOL_VERSIONS.includes(asked) ? asked : PROTOCOL_VERSIONS[0],
-        capabilities: { tools: {} },
+        capabilities: { tools: {}, extensions: { [TASKS_EXT]: {} } },
         serverInfo: { name: "agent-socket", title: "Agent Socket", version: "v1" },
         instructions: INSTRUCTIONS,
       })
@@ -125,10 +125,23 @@ async function answer(m: Rpc, origin: URL, forward: Forward): Promise<object> {
       if (!TOOLS.some((t) => t.name === name)) return rpcError(id, -32602, `unknown tool: ${String(name)}`)
       if (!args || typeof args !== "object" || Array.isArray(args)) return rpcError(id, -32602, "arguments must be an object")
       try {
-        return rpcResult(id, await callTool(String(name), args, origin, forward))
+        return rpcResult(id, await callTool(String(name), args, origin, forward, { tasks: offersTasks(m) }))
       } catch (e) {
         if (e instanceof ToolError) return rpcResult(id, { content: [{ type: "text", text: e.message }], isError: true })
         // Anything unexpected fails this message only, not the whole batch.
+        return rpcError(id, -32603, `internal error: ${e instanceof Error ? e.message : String(e)}`)
+      }
+    }
+    case "tasks/get":
+    case "tasks/update":
+    case "tasks/cancel": {
+      const task = decodeTaskId(m.params?.taskId)
+      if (!task) return rpcError(id, -32602, `unknown task: ${String(m.params?.taskId).slice(0, 80)}`)
+      if (m.method !== "tasks/get") return rpcResult(id, { resultType: "complete" })
+      try {
+        return rpcResult(id, { resultType: "complete", ...await getTask(String(m.params!.taskId), task, origin, forward) })
+      } catch (e) {
+        if (e instanceof TaskGone) return rpcError(id, -32602, e.message)
         return rpcError(id, -32603, `internal error: ${e instanceof Error ? e.message : String(e)}`)
       }
     }
@@ -137,7 +150,71 @@ async function answer(m: Rpc, origin: URL, forward: Forward): Promise<object> {
   }
 }
 
-async function callTool(name: string, args: { [k: string]: Json }, origin: URL, forward: Forward): Promise<object> {
+// ── MCP tasks (the io.modelcontextprotocol/tasks extension) ─────────────
+// A client that offers the extension on a tools/call can get a task instead
+// of a result; it then polls tasks/get by itself and hands the result to the
+// model when it's done (claude.ai, Claude Code). A `call` whose app answers
+// 202 (still working: a shell command waiting for approval, a long render)
+// becomes a task. The relay keeps no state for it: the task id carries the
+// link's token, the app's task id and when it started, and tasks/get asks
+// /_as_tasks/<id> under the link. The app's result can be read once, so a
+// finished one is kept in the Workers cache for an hour for repeated polls.
+const TASKS_EXT = "io.modelcontextprotocol/tasks"
+const TASK_TTL_MS = 24 * 3_600_000      // a session is held at most 24 h, and its tasks with it
+const TASK_POLL_MS = 2000
+const TASK_DONE_KEEP_S = 3600
+const TASK_ID_RE = /^as1\.[A-Za-z0-9_-]{20,400}$/
+type TaskRef = { token: string; task: string; created: number }
+class TaskGone extends Error {}
+
+function offersTasks(m: Rpc): boolean {
+  const meta = m.params?._meta as { [k: string]: Json } | undefined
+  const caps = meta?.["io.modelcontextprotocol/clientCapabilities"] as { extensions?: { [k: string]: Json } } | undefined
+  return !!caps && typeof caps === "object" && !!caps.extensions && typeof caps.extensions === "object" && TASKS_EXT in caps.extensions
+}
+
+const b64url = (s: string) => btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
+function encodeTaskId(ref: TaskRef): string {
+  return "as1." + b64url(JSON.stringify([ref.token, ref.task, ref.created]))
+}
+function decodeTaskId(id: Json | undefined): TaskRef | null {
+  if (typeof id !== "string" || !TASK_ID_RE.test(id)) return null
+  try {
+    const [token, task, created] = JSON.parse(atob(id.slice(4).replace(/-/g, "+").replace(/_/g, "/"))) as [unknown, unknown, unknown]
+    if (typeof token !== "string" || !TOKEN_RE.test(token) || typeof task !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(task) || typeof created !== "number") return null
+    return { token, task, created }
+  } catch { return null }
+}
+
+function taskShape(taskId: string, ref: TaskRef, status: "working" | "completed", extra: object = {}): object {
+  return {
+    taskId, status, createdAt: new Date(ref.created).toISOString(), lastUpdatedAt: new Date().toISOString(), ttlMs: TASK_TTL_MS,
+    ...(status === "working" ? { pollIntervalMs: TASK_POLL_MS } : {}), ...extra,
+  }
+}
+
+// Keyed on this relay's own origin: the Workers cache keeps URLs of the zone the Worker serves.
+const doneKey = (origin: URL, taskId: string) => new Request(`${origin.origin}/_as_mcp_task/${encodeURIComponent(taskId)}`)
+const doneCache = (): Cache | null => (typeof caches !== "undefined" ? (caches as unknown as { default: Cache }).default : null)
+
+async function getTask(taskId: string, ref: TaskRef, origin: URL, forward: Forward): Promise<object> {
+  const cache = doneCache()
+  const kept = await cache?.match(doneKey(origin, taskId)).catch(() => undefined)
+  if (kept) return taskShape(taskId, ref, "completed", { result: await kept.json(), statusMessage: "The app finished this call." })
+  const res = await forward(new Request(`${origin.origin}/v1/t/${ref.token}/_as_tasks/${ref.task}`))
+  if (res.status === 202) return taskShape(taskId, ref, "working", { statusMessage: "The app is still working on this call (for example, waiting for the user to approve it)." })
+  if (res.status === 503) {
+    // The app's link dropped; the session is held while it reconnects.
+    const body = (await res.json().catch(() => null)) as { error?: { message?: string } } | null
+    if (res.headers.get("retry-after")) return taskShape(taskId, ref, "working", { statusMessage: body?.error?.message ?? "The app is reconnecting." })
+  }
+  if (res.status === 404) throw new TaskGone(`task ${taskId.slice(0, 40)}… is gone: its result was already read, or the session ended`)
+  const result = await toResult(res)
+  await cache?.put(doneKey(origin, taskId), new Response(JSON.stringify(result), { headers: { "content-type": "application/json", "cache-control": `max-age=${TASK_DONE_KEEP_S}` } })).catch(() => {})
+  return taskShape(taskId, ref, "completed", { result, statusMessage: "The app finished this call." })
+}
+
+async function callTool(name: string, args: { [k: string]: Json }, origin: URL, forward: Forward, ctx: { tasks?: boolean } = {}): Promise<object> {
   const base = linkBase(args.link, origin)
   const send = (path: string, init: RequestInit = {}) => {
     // The URL parser resolves "..", "." (also as %2e) and turns "\" into "/".
@@ -189,7 +266,17 @@ async function callTool(name: string, args: { [k: string]: Json }, origin: URL, 
       if (!headers.has("content-type")) headers.set("content-type", "application/json")
     }
   }
-  return toResult(await send(path, { method, headers, body }))
+  const res = await send(path, { method, headers, body })
+  if (ctx.tasks && res.status === 202) {
+    // Still running, and the client takes MCP tasks: hand it one to poll.
+    const started = (await res.clone().json().catch(() => null)) as { taskId?: unknown } | null
+    if (typeof started?.taskId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(started.taskId)) {
+      const ref = { token: base.slice(base.lastIndexOf("/") + 1), task: started.taskId, created: Date.now() }
+      const taskId = encodeTaskId(ref)
+      return { resultType: "task", ...taskShape(taskId, ref, "working", { statusMessage: "The app is still working on this call (for example, waiting for the user to approve it)." }) }
+    }
+  }
+  return toResult(res)
 }
 
 // "https://agentsocket.dev/v1/t/<token>[/…]" or a bare token → the link's
