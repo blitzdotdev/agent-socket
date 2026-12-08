@@ -183,7 +183,7 @@ The session's alarm deletes it `APP_SESSION_TTL_MS` (7 days) after its last even
 
 ### The page: `@agent-socket/sdk/mcp-app`
 
-`/apps/runtime.js` (no-cache, with an ETag) is the SDK's MCP App transport as a classic script, `window.AgentSocket.connect`. It does the MCP Apps handshake (`ui/initialize` with `availableDisplayModes: ["inline", "fullscreen"]` and `tools.listChanged`), shows the card, asks for fullscreen on Open and only then calls the app's `boot`, posts `opened`, answers `tools/list` at once and `tools/call` within 40 s, and sends events as above. See [sdk/README.md](../sdk/README.md#inside-claude-agent-socketsdkclaude).
+`/apps/runtime.js` (no-cache, with an ETag) is the SDK's MCP App transport as a classic script, `window.AgentSocket.connect`. It does the MCP Apps handshake (`ui/initialize` with `availableDisplayModes: ["inline", "fullscreen"]` and `tools.listChanged`), shows the card, asks for fullscreen on Open and only then calls the app's `boot`, posts `opened`, answers `tools/list` at once and `tools/call` within 40 s, and sends events as above. See [sdk/README.md](../sdk/README.md#inside-a-chat-agent-socketsdkmcp-app).
 
 ## App surface (WebSocket)
 

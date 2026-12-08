@@ -143,7 +143,7 @@ if (app.door === "link") console.log((await app.session.mintAgentToken({ label: 
 - `app.tell("action" | "message", text, data?)` tells the agent what the person did; `app.updateModelContext(text)` replaces what the agent reads about the app on its next turn. Both do nothing in the link door.
 - `card` (`title`, `subtitle`, `icon`) overrides the card from the app's manifest; `teardown` runs when the host takes the page away; `inlineHeight` (600) is the app's height when the host refuses fullscreen.
 
-The app also needs a manifest at `https://<your host>/.well-known/agent-socket-app.json`; the person adds `https://agentsocket.dev/apps/<your host>/mcp` as a connector. See [Open your app inside an AI chat](https://github.com/blitzdotdev/agent-socket#open-your-app-inside-claude) and [examples/mcp-app](https://github.com/blitzdotdev/agent-socket/tree/master/examples/mcp-app).
+The app also needs a manifest at `https://<your host>/.well-known/agent-socket-app.json`; the person adds `https://agentsocket.dev/apps/<your host>/mcp` as a connector. See [Open your app inside an AI chat](https://github.com/blitzdotdev/agent-socket#open-your-app-inside-an-ai-chat-mcp-apps) and [examples/mcp-app](https://github.com/blitzdotdev/agent-socket/tree/master/examples/mcp-app).
 
 ## `defaultAgentsMd(options)`
 

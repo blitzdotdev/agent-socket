@@ -12,7 +12,7 @@ npm install
 
 ## Relay
 
-The relay is a Worker with three Durable Object classes and a rate-limit binding: `RelayServer` (a session of the link door), and for apps inside an AI chat ([protocol.md](protocol.md#apps-inside-claude)) `AppSession` (a session's event stream, SQLite-backed) and `AppHost` (an app's cached manifest, memory only). It keeps each session in Durable Object storage while it lasts, and for up to 24 hours after its app drops; see [protocol.md](protocol.md#storage).
+The relay is a Worker with three Durable Object classes and a rate-limit binding: `RelayServer` (a session of the link door), and for apps inside an AI chat ([protocol.md](protocol.md#apps-inside-an-ai-chat-mcp-apps)) `AppSession` (a session's event stream, SQLite-backed) and `AppHost` (an app's cached manifest, memory only). It keeps each session in Durable Object storage while it lasts, and for up to 24 hours after its app drops; see [protocol.md](protocol.md#storage).
 
 ### Run locally
 

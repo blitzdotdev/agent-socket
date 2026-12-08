@@ -44,7 +44,7 @@
 
   app = await AgentSocket.connect({
     baseUrl: relay,
-    appId: "claude-app-example",
+    appId: "mcp-app-example",
     agentsMd: "# Counter\nA page with one counter. Call /increment to add to it, GET /count to read it.",
     tools,
     card: { subtitle: (opts) => (opts.start !== undefined ? `Starts at ${opts.start}` : "A counter you and your AI share") },
@@ -65,7 +65,7 @@
   })
 
   if (app.door === "link") {
-    const link = await app.session.mintAgentToken({ label: "claude-app" })
+    const link = await app.session.mintAgentToken({ label: "mcp-app" })
     const p = document.createElement("p")
     p.className = "link"
     p.textContent = `Paste this into your AI chat: ${link.url}`

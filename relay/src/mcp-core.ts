@@ -114,6 +114,8 @@ async function answerOne(m: Rpc, server: McpServer): Promise<object> {
 // One request of protocol 2026-07-28 (batches aren't allowed there). Errors in
 // the version or the headers are HTTP 400 with a JSON-RPC error; an unknown
 // method is 404.
+const TASK_METHODS = new Set(["tasks/get", "tasks/update", "tasks/cancel"])
+
 async function handleModern(req: Request, m: Rpc, server: McpServer): Promise<Response> {
   const id = m.id ?? null
   const version = metaOf(m)[META_VERSION]
@@ -133,7 +135,8 @@ async function handleModern(req: Request, m: Rpc, server: McpServer): Promise<Re
   }
   // The same answers as the older era; results say what they are.
   const out = await answerOne(m, server) as { result?: { resultType?: string }; error?: { code?: number } }
-  if (out.error?.code === -32601) return rpcReply(out, 404)
+  // 404 only for a method the server doesn't have: tasks/cancel answers -32601 ("can't cancel") in a 200, as PR #5 did.
+  if (out.error?.code === -32601 && !TASK_METHODS.has(m.method)) return rpcReply(out, 404)
   if (out.result && !out.result.resultType) out.result = { resultType: "complete", ...out.result, ...cache }
   return rpcReply(out)
 }

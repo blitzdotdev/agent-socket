@@ -154,6 +154,8 @@ export default async function () {
     await new Promise((r) => setTimeout(r, 150))
     const mg2 = (await mjson(await modern("tasks/get", { taskId: mstart?.taskId }))).body?.result
     a.ok(mg2?.status === "completed" && /via a 2026-07-28 task/.test(mg2.result?.content?.[0]?.text ?? ""), "2026-07-28 tasks/get after the app finishes → completed, with the tool result", { r: mg2 })
+    const mcancel = await mjson(await modern("tasks/cancel", { taskId: mstart?.taskId }))
+    a.ok(mcancel.status === 200 && mcancel.body?.error?.code === -32601 && /can't cancel/.test(mcancel.body.error.message ?? ""), "2026-07-28 tasks/cancel → 200 with an error saying it can't be stopped (not 404: the method exists)", { r: mcancel })
     const mplain = (await mjson(await modern("tools/call", { name: "call", arguments: { link: link.url, path: "/slow", body: {} } }))).body?.result
     a.ok(mplain?.resultType === "complete" && /^HTTP 202/.test(mplain.content?.[0]?.text ?? ""), "2026-07-28, no tasks offered: the 202 text, resultType complete", { r: mplain })
     session.completeTask(pending, { status: 200, body: { ok: true } })

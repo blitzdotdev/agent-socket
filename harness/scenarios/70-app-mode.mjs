@@ -60,6 +60,7 @@ export default async function () {
     const content = read.json?.result?.contents?.[0]
     const ui = content?._meta?.ui
     a.ok(read.status === 200 && content?.mimeType === "text/html;profile=mcp-app" && /^<!DOCTYPE html>/.test(content.text), "resources/read: the loader HTML", { r: read.json })
+    a.ok(content.text.includes(`window.AgentSocketLoader = { relay: ${JSON.stringify(relayOrigin)} }`) && content.text.indexOf("AgentSocketLoader") < content.text.indexOf("/apps/runtime.js"), "the loader marks itself before the runtime loads (the SDK takes the MCP App door only there)")
     a.ok(content.text.includes(`<script src="${relayOrigin}/apps/runtime.js"`) && content.text.includes(`<script src="${counter.origin}/app.js"`) &&
       content.text.indexOf("/apps/runtime.js") < content.text.indexOf("/app.js"), "the loader loads the relay's runtime, then the app's script from its own host", { text: content.text })
     a.equal(ui?.domain, new URL(sandboxOrigin(c.url)).host, "_meta.ui.domain = first 32 hex of SHA-256(the connector URL).claudemcpcontent.com")

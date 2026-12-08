@@ -7,7 +7,7 @@
 //   "title": "Counter",                      // 1-64 characters: the connector's and the card's name
 //   "agentsMd": "# Counter\n…",              // what the agent should know (up to 32 KiB; the open tool's result carries the first 4 KiB)
 //   "card": { "title": "Counter", "subtitle": "…", "icon": "<svg …>…</svg>" },   // subtitle ≤ 140, icon ≤ 8 KiB
-//   "script": "/claude-app.js",              // the page's script: a path on <host>, or an https URL on <host> or a resourceDomains host
+//   "script": "/app.js",              // the page's script: a path on <host>, or an https URL on <host> or a resourceDomains host
 //   "csp": { "connectDomains": ["https://api.example.com"], "resourceDomains": ["https://cdn.example.com"] },
 //   "open": { "name": "open_counter", "description": "…", "inputSchema": { "type": "object", … } }   // name optional
 // }

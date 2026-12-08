@@ -150,8 +150,17 @@ class Host {
 }
 
 // Inside a frame whose parent answers ui/initialize: the host and its answer. Elsewhere null.
+// The relay's loader page sets this before it loads the runtime and the app's
+// script. Only there does connect() take the MCP App door: any other page in a
+// frame (the app's own page framed by another site) stays on the link door, so
+// a framing site that answers ui/initialize can't drive the app's tools.
+const loaderRelay = (): string | null => {
+  const l = (globalThis as { AgentSocketLoader?: { relay?: unknown } }).AgentSocketLoader
+  return l && typeof l.relay === "string" && /^https?:\/\/[^/]+$/.test(l.relay) ? l.relay : null
+}
+
 async function mcpHost(opts: AppOptions): Promise<{ host: Host; init: Init } | null> {
-  if (typeof window === "undefined" || window.parent === window) return null
+  if (typeof window === "undefined" || window.parent === window || !loaderRelay()) return null
   const host = new Host()
   const me = { name: opts.appId, title: opts.card?.title ?? opts.appId, version: "1" }
   try {
@@ -263,7 +272,7 @@ class McpAppDoor implements McpApp {
     const state = { card: this.session ? "not open" : "starting", opening: "opening…", booting: "starting…", open: "open", failed: "failed" }[this.phase]
     this.chip("as-state", state, this.phase === "open" ? "as-ok" : this.phase === "failed" ? "as-bad" : "")
     this.chip("as-listen", this.listening === null ? "AI: ?" : this.listening ? "AI listening" : "AI not listening", this.listening ? "as-ok" : "")
-    ;(this.el("as-open") as HTMLButtonElement).disabled = this.phase === "opening" || this.phase === "booting"
+    ;(this.el("as-open") as HTMLButtonElement).disabled = !this.session || this.phase === "opening" || this.phase === "booting"
     this.size()
   }
   private chip(cls: string, text: string, state: string): void {
@@ -339,6 +348,8 @@ class McpAppDoor implements McpApp {
   private async open(): Promise<void> {
     if (this.phase === "open") { await this.requestMode("fullscreen"); return }
     if (this.phase !== "card" && this.phase !== "failed") return
+    // Before the open tool's result arrives the app would start without its options and session.
+    if (!this.session) return
     this.phase = "opening"
     this.cardInfo()
     await this.requestMode("fullscreen")
@@ -370,6 +381,9 @@ class McpAppDoor implements McpApp {
     if (m.method === "ui/notifications/host-context-changed") this.applyContext(m.params)
     else if (m.method === "ui/notifications/tool-result") {
       const sc = (m.params?.structuredContent ?? {}) as FromTool
+      // The event stream must be on the relay that served the loader, whatever the host sends.
+      const relay = loaderRelay()
+      if (sc.events !== undefined && (typeof sc.events !== "string" || !relay || !sc.events.startsWith(`${relay}/apps/`))) return
       if (typeof sc.session === "string" && !this.session) {
         this.session = sc.session
         this.from = sc

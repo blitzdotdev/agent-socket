@@ -1,5 +1,5 @@
 // The MCP App transport (@agent-socket/sdk/mcp-app) without a browser: page tool
-// names and results (claude-tools), the door choice (no frame, or a frame
+// names and results (mcp-app-tools), the door choice (no frame, or a frame
 // whose parent never answers ui/initialize, means the link door), and the
 // runtime bundle. The page inside an MCP Apps host is driven in a real browser
 // by harness scenario 71.
@@ -9,7 +9,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import vm from "node:vm"
-import { pageToolName, pageTools, listedTool, normalizeResult, callResult } from "../dist/claude-tools.js"
+import { pageToolName, pageTools, listedTool, normalizeResult, callResult } from "../dist/mcp-app-tools.js"
 
 const tool = (path, method) => ({ path, method, description: `${method ?? "POST"} ${path}`, handler: () => ({}) })
 
@@ -76,7 +76,7 @@ const appOptions = (booted) => ({
 
 test("outside a frame (Node): boot at once, then the link door", async () => {
   globalThis.WebSocket = MockWebSocket
-  const { connect } = await import("../dist/claude.js")
+  const { connect } = await import("../dist/mcp-app.js")
   const booted = []
   const app = await connect(appOptions(booted))
   assert.equal(app.door, "link")
@@ -88,13 +88,31 @@ test("outside a frame (Node): boot at once, then the link door", async () => {
   app.session.close()
 })
 
+test("in a frame but not under the relay's loader: the link door at once, no handshake (a framing site can't take the MCP App door)", async () => {
+  globalThis.WebSocket = MockWebSocket
+  const posted = []
+  globalThis.window = { parent: { postMessage: (m) => posted.push(m) }, addEventListener: () => {} }
+  try {
+    const { connect } = await import("../dist/mcp-app.js")
+    const t0 = Date.now()
+    const app = await connect(appOptions([]))
+    assert.equal(app.door, "link")
+    assert.ok(Date.now() - t0 < 1500, "no handshake wait")
+    assert.equal(posted.length, 0, "nothing posted to the parent")
+    app.session.close()
+  } finally {
+    delete globalThis.window
+  }
+})
+
 test("in a frame whose parent never answers ui/initialize: the link door after the handshake times out", async () => {
   globalThis.WebSocket = MockWebSocket
   const posted = []
   const listeners = []
   globalThis.window = { parent: { postMessage: (m) => posted.push(m) }, addEventListener: (t, fn) => listeners.push(fn) }
+  globalThis.AgentSocketLoader = { relay: "https://relay.example" }
   try {
-    const { connect } = await import("../dist/claude.js")
+    const { connect } = await import("../dist/mcp-app.js")
     const booted = []
     const t0 = Date.now()
     const app = await connect(appOptions(booted))
@@ -105,11 +123,12 @@ test("in a frame whose parent never answers ui/initialize: the link door after t
     app.session.close()
   } finally {
     delete globalThis.window
+    delete globalThis.AgentSocketLoader
   }
 })
 
 test("a tool name collision fails connect() before anything starts", async () => {
-  const { connect } = await import("../dist/claude.js")
+  const { connect } = await import("../dist/mcp-app.js")
   const booted = []
   await assert.rejects(connect({ ...appOptions(booted), tools: [tool("/a.b"), tool("/a_b")] }), /both be called/)
   assert.equal(booted.length, 0)

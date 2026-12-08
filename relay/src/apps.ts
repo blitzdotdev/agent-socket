@@ -261,6 +261,7 @@ export function loaderHtml(man: Manifest, relay: string): string {
 <meta name="color-scheme" content="light dark">
 <title>${esc(man.title)}</title>
 <style>html, body { margin: 0; background: transparent; } .as-boot { padding: 16px; color: #8c8f96; font: 13px/1.4 system-ui, -apple-system, sans-serif; }</style>
+<script>window.AgentSocketLoader = { relay: ${js(relay)} }</script>
 <script src="${esc(relay)}/apps/runtime.js" onerror="window.__asFail = 1"></script>
 <script src="${esc(man.script)}" onerror="window.__asFail = window.__asFail || 2"></script>
 </head>

@@ -84,7 +84,7 @@ The same app can also open inside an AI chat that supports MCP Apps (claude.ai o
 
 3. The person adds `https://agentsocket.dev/apps/<your host>/mcp` as a custom connector in claude.ai.
 
-The agent calls `open_counter`, asks the person to click Open and calls `counter_listen`, which wakes it when the app is open (an MCP task: no second message needed). It then calls your tools as the page's own (`/increment` becomes `increment`); what the person does in the app reaches Claude the same way. The relay keeps only the session's event stream, never your code. A working example with both doors: [examples/mcp-app](examples/mcp-app). Details: [docs/protocol.md](docs/protocol.md#apps-inside-claude).
+The agent calls `open_counter`, asks the person to click Open and calls `counter_listen`, which wakes it when the app is open (an MCP task: no second message needed). It then calls your tools as the page's own (`/increment` becomes `increment`); what the person does in the app reaches the agent the same way. The relay keeps only the session's event stream, never your code. A working example with both doors: [examples/mcp-app](examples/mcp-app). Details: [docs/protocol.md](docs/protocol.md#apps-inside-an-ai-chat-mcp-apps).
 
 ## How it works
 
