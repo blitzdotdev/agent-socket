@@ -22,13 +22,14 @@
 import { RelayServer } from "./relay-do"
 import { AppSession } from "./app-session"
 import { AppHost, handleApps } from "./apps"
+import { AppAddress } from "./app-address"
 import type { Env } from "./types"
 import { SESSION_ID_RE, generateSessionId, parseAgentToken } from "./tokens"
 import { errorResponse } from "./errors"
 import { handleMcp } from "./mcp"
 import { readBodyCapped } from "./body"
 
-export { RelayServer, AppSession, AppHost }
+export { RelayServer, AppSession, AppHost, AppAddress }
 
 const MAX_REQUEST_BODY_BYTES = 1024 * 1024
 // GitHub serves the newest release's asset at this URL, so the zip name must stay fixed.

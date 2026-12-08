@@ -17,9 +17,11 @@
       { "name": "RELAY", "class_name": "RelayServer" },
       // App mode (src/apps.ts): one AppSession per session of an app inside
       // an AI chat (SQLite: its event stream), one AppHost per app host (memory
-      // only: the cached manifest and the session count).
+      // only: the cached manifest), one AppAddress per client address (memory
+      // only: new sessions an hour, app-address.ts).
       { "name": "APP_SESSION", "class_name": "AppSession" },
-      { "name": "APP_HOST", "class_name": "AppHost" }
+      { "name": "APP_HOST", "class_name": "AppHost" },
+      { "name": "APP_ADDRESS", "class_name": "AppAddress" }
     ]
   },
 
@@ -36,7 +38,7 @@
   // second must append its migration after the other's, under a new tag.
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["RelayServer"] },
-    { "tag": "v3", "new_sqlite_classes": ["AppSession", "AppHost"] }
+    { "tag": "v3", "new_sqlite_classes": ["AppSession", "AppHost", "AppAddress"] }
   ],
 
   "vars": {
@@ -71,7 +73,7 @@
       // can't change that, so production keeps its original v1 migration.
       "migrations": [
         { "tag": "v1", "new_classes": ["RelayServer"] },
-        { "tag": "v3", "new_sqlite_classes": ["AppSession", "AppHost"] }
+        { "tag": "v3", "new_sqlite_classes": ["AppSession", "AppHost", "AppAddress"] }
       ],
       // agentsocket.dev is canonical; aisocket.dev is an alias on the same Worker.
       "routes": [
@@ -84,7 +86,8 @@
         "bindings": [
           { "name": "RELAY", "class_name": "RelayServer" },
           { "name": "APP_SESSION", "class_name": "AppSession" },
-          { "name": "APP_HOST", "class_name": "AppHost" }
+          { "name": "APP_HOST", "class_name": "AppHost" },
+      { "name": "APP_ADDRESS", "class_name": "AppAddress" }
         ]
       },
       "ratelimits": [

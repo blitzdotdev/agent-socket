@@ -19,11 +19,9 @@
 // It caches the manifest (APP_MANIFEST_TTL_MS, an hour; a failure for a
 // minute at most), so every location and isolate shares one copy and the
 // app's host sees at most one fetch an hour, or one a minute while it fails.
-// It also counts the app's new sessions (APP_SESSIONS_PER_HOUR). The Cache
-// API would keep a copy per location and doesn't count; storing nothing
-// means a request for a made-up host leaves nothing behind once the object
-// is evicted, and an evicted object only refetches (its counter restarts,
-// which a steady flood of sessions never lets happen).
+// The Cache API would keep a copy per location; storing nothing means a
+// request for a made-up host leaves nothing behind once the object is
+// evicted, and an evicted object only refetches.
 
 import { DurableObject } from "cloudflare:workers"
 import type { Env } from "./types"
@@ -177,7 +175,6 @@ export type ManifestResult = { manifest: Manifest } | { error: string }
 export class AppHost extends DurableObject<Env> {
   private cached: { result: ManifestResult; until: number } | null = null
   private loading: Promise<ManifestResult> | null = null
-  private opens: number[] = []
 
   /** The app's manifest, from memory while fresh. */
   async manifest(host: string): Promise<ManifestResult> {
@@ -199,14 +196,4 @@ export class AppHost extends DurableObject<Env> {
     return result
   }
 
-  /** Counts a new session; false when the app has had APP_SESSIONS_PER_HOUR in the last hour (0 = no limit). */
-  allowSession(): boolean {
-    const cap = envNum(this.env.APP_SESSIONS_PER_HOUR, 200)
-    if (!cap) return true
-    const now = Date.now()
-    this.opens = this.opens.filter((t) => t > now - HOUR_MS)
-    if (this.opens.length >= cap) return false
-    this.opens.push(now)
-    return true
-  }
 }

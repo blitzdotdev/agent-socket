@@ -102,11 +102,12 @@ export function appClient(host) {
 }
 
 /** Posts a page event for a session (origin defaults to the app's page origin). Returns {status, json, headers}. */
-export async function postEvent(host, session, event, { origin, raw } = {}) {
+export async function postEvent(host, session, event, { origin, raw, ip } = {}) {
   const url = `${RELAY_HTTP}/apps/${host}/s/${session}/event`
   const headers = { "content-type": "text/plain;charset=UTF-8" }
   const o = origin === undefined ? sandboxOrigin(`${RELAY_HTTP}/apps/${host}/mcp`) : origin
   if (o) headers.origin = o
+  if (ip) headers["cf-connecting-ip"] = ip
   const res = await fetch(url, { method: "POST", headers, body: raw ?? JSON.stringify(event) })
   return { status: res.status, json: await res.json().catch(() => null), headers: res.headers }
 }

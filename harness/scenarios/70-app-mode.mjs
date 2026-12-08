@@ -3,7 +3,8 @@
 // open tool making a session, the listen tool as an MCP task (working, then
 // completed by a page event) and as a wait without tasks, the loader with its
 // CSP and page domain, the page's event endpoint (origin check, CORS, caps,
-// limits), sessions per app per hour, and sessions deleted by their alarm.
+// limits, the rolling window), new sessions per address, and sessions deleted
+// by their alarm.
 // The page itself (the SDK's MCP App transport) is 71.
 
 import { Assert } from "../lib/assert.mjs"
@@ -102,8 +103,8 @@ export default async function () {
     const opened = await c.call("open_counter", { start: 5 })
     const sc = opened.structuredContent ?? {}
     const session = sc.session
-    a.ok(/^[A-Za-z0-9_-]{22}$/.test(session ?? "") && sc.options?.start === 5 && sc.card?.title === "Counter" && sc.events === `${relayOrigin}/apps/${counter.host}/s/${session}`,
-      "open_counter: a 16-byte session, the options, the card and the event URL", { sc })
+    a.ok(/^ass\.[A-Za-z0-9_-]{40,}$/.test(session ?? "") && sc.options?.start === 5 && sc.card?.title === "Counter" && sc.events === `${relayOrigin}/apps/${counter.host}/s/${session}`,
+      "open_counter: a sealed session id (nothing stored), the options, the card and the event URL", { sc })
     const ot = textOf(opened)
     a.ok(ot.includes("click Open") && ot.includes(`counter_listen {"session": "${session}"}`) && ot.includes("end your turn") && ot.includes("A counter the person and you share"),
       "open_counter's text: click Open, listen, end the turn, and the app's agentsMd", { ot })
@@ -139,8 +140,8 @@ export default async function () {
     a.equal((await c.modern("tasks/get", { taskId: task.taskId.replace(/^asl\./, "as2.") })).json?.error?.code, -32602, "a listen id passed off as a link task id → -32602")
     const linkSide = await fetch(`${RELAY_HTTP}/mcp`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tasks/get", params: { taskId: task.taskId } }) })
     a.equal((await linkSide.json()).error?.code, -32602, "/mcp doesn't open a listen task id")
-    const nosess = await c.call("counter_listen", { session: "A".repeat(22) }, { tasks: true })
-    a.ok(nosess.isError && /no such session/.test(textOf(nosess)), "listen on an unknown session → a tool error")
+    const nosess = await c.call("counter_listen", { session: "ass." + "A".repeat(60) }, { tasks: true })
+    a.ok(nosess.isError && /session id/.test(textOf(nosess)), "listen on a session id the relay didn't seal → a tool error")
 
     // A result event (an async page tool call that finished) wakes a new listen, with its data.
     const t2 = await c.call("counter_listen", { session }, { tasks: true })
@@ -173,44 +174,49 @@ export default async function () {
     ]) a.equal((await postEvent(counter.host, session, body)).status, code, `an event with ${why} → ${code}`)
     a.equal((await postEvent(counter.host, session, null, { raw: "{nope" })).status, 400, "an event that isn't JSON → 400")
     a.equal((await postEvent(counter.host, session, { kind: "action", data: "x".repeat(70_000) })).status, 413, "an event over APP_EVENT_MAX_BYTES (64 KiB) → 413")
-    a.equal((await postEvent(counter.host, "B".repeat(22), { kind: "action" })).status, 404, "an unknown session → 404")
+    a.equal((await postEvent(counter.host, "ass." + "B".repeat(60), { kind: "action" })).status, 404, "a session id the relay didn't seal → 404")
     const other = await app(goodManifest({ name: "other" }))
     a.equal((await postEvent(other.host, session, { kind: "action" })).status, 404, "a session of another app, at that app's URL → 404")
 
-    // ── Limits: events per minute, events per session ──
+    // ── Limits: events per minute, the rolling window ──
     const rs = (await c.call("open_counter", {})).structuredContent.session
     let codes = []
     for (let i = 0; i < 31; i++) codes.push((await postEvent(counter.host, rs, { kind: "action", text: `#${i}` })).status)
     const last = await postEvent(counter.host, rs, { kind: "action" })
     a.ok(codes.slice(0, 30).every((s) => s === 200) && codes[30] === 429 && last.json?.error?.code === "rate_limited", "the 31st event in a minute → 429 rate_limited (APP_EVENTS_PER_MIN=30)", { codes })
-    const fs1 = (await c.call("open_counter", {})).structuredContent.session
-    for (let i = 0; i < 30; i++) await c.call("counter_listen", { session: fs1 }, { tasks: true })   // open + 30 listens = 31 rows
+    const ws = (await c.call("open_counter", {})).structuredContent.session
+    const wt = await c.call("counter_listen", { session: ws }, { tasks: true })   // its cursor is before the events
     codes = []
-    for (let i = 0; i < 10; i++) codes.push((await postEvent(counter.host, fs1, { kind: "action" })).status)
-    a.ok(codes.slice(0, 9).every((s) => s === 200) && codes[9] === 429, "row 41 → 429 too_many_events (APP_EVENTS_MAX=40, listens included)", { codes })
-    const fullListen = await c.call("counter_listen", { session: fs1 }, { tasks: true })
-    a.ok(fullListen.isError && /as many events/.test(textOf(fullListen)), "listen on a full session → a tool error")
+    for (let i = 0; i < 15; i++) codes.push((await postEvent(counter.host, ws, { kind: "action", text: `w${i}` })).status)
+    const seen = ((await c.modern("tasks/get", { taskId: wt.taskId })).json?.result?.result?.structuredContent?.events ?? []).map((e) => e.text)
+    a.ok(codes.every((s) => s === 200) && seen.length === 10 && seen[0] === "w5" && seen[9] === "w14",
+      "a rolling window: all 15 events accepted, the oldest 5 gone (APP_EVENTS_MAX=10), so a long session never stops", { codes, seen })
+    const pastWindow = await c.call("counter_listen", { session: ws }, { tasks: true })
+    a.ok(!pastWindow.isError && pastWindow.resultType === "task", "listen still works on a session past its window", { pastWindow })
 
-    // ── Sessions per app per hour ──
-    const busy = await app(goodManifest({ name: "busy" }))
-    const b = appClient(busy.host)
-    let made = 0
-    for (let i = 0; i < 20; i++) if (!(await b.call("open_busy", {})).isError) made++
-    const over = await b.call("open_busy", {})
-    a.ok(made === 20 && over.isError && /too many sessions/.test(textOf(over)), "the 21st session of an app in an hour → a tool error (APP_SESSIONS_PER_HOUR=20)", { made, text: textOf(over) })
+    // ── New sessions per address, counted at a page's first event; open has no cap ──
+    const many = []
+    for (let i = 0; i < 41; i++) many.push((await c.call("open_counter", {})).structuredContent?.session)
+    a.ok(new Set(many).size === 41 && many.every(Boolean), "open stores nothing and has no per-app cap: 41 sessions in a row")
+    const ipCodes = []
+    for (const sess of many) ipCodes.push((await postEvent(counter.host, sess, { kind: "host" }, { ip: "203.0.113.7" })).status)
+    a.ok(ipCodes.slice(0, 40).every((s) => s === 200) && ipCodes[40] === 429, "the 41st new session from one address in an hour → 429 (APP_SESSIONS_PER_ADDRESS_HOUR=40)", { ipCodes: ipCodes.slice(36) })
+    a.equal((await postEvent(counter.host, many[0], { kind: "host" }, { ip: "203.0.113.7" })).status, 200, "a later event of a session already started isn't counted again")
+    a.equal((await postEvent(counter.host, many[40], { kind: "host" }, { ip: "198.51.100.9" })).status, 200, "another address may still start it")
 
     // ── Expiry by alarm: a session never opened after APP_UNOPENED_TTL_MS (8 s), one opened APP_SESSION_TTL_MS (15 s) after its last event ──
     const quiet = (await c.call("open_counter", {})).structuredContent.session
     const quietTask = await c.call("counter_listen", { session: quiet }, { tasks: true })
     const used = (await c.call("open_counter", {})).structuredContent.session
     await postEvent(counter.host, used, { kind: "opened", text: "opened" })
+    const usedTask = await c.call("counter_listen", { session: used }, { tasks: true })
     await sleep(9500)
-    a.equal((await sessionState(counter.host, quiet)).status, 404, "a session never opened is deleted after APP_UNOPENED_TTL_MS")
-    a.equal((await sessionState(counter.host, used)).status, 200, "an opened session is still there")
-    await sleep(6500)
-    a.equal((await sessionState(counter.host, used)).status, 404, "an opened session is deleted APP_SESSION_TTL_MS after its last event")
     const gone = (await c.modern("tasks/get", { taskId: quietTask.taskId })).json
-    a.ok(gone?.error?.code === -32602 && /session ended/.test(gone.error.message), "tasks/get of a listen task whose session expired → -32602", { gone })
+    a.ok(gone?.error?.code === -32602 && /session ended/.test(gone.error.message), "a session never opened is deleted after APP_UNOPENED_TTL_MS: its listen task → -32602", { gone })
+    a.equal((await c.modern("tasks/get", { taskId: usedTask.taskId })).json?.result?.status, "working", "an opened session is still there")
+    await sleep(6500)
+    const gone2 = (await c.modern("tasks/get", { taskId: usedTask.taskId })).json
+    a.ok(gone2?.error?.code === -32602, "an opened session is deleted APP_SESSION_TTL_MS after its last event: its listen task → -32602", { gone2 })
   } finally {
     await Promise.all(servers.map((s) => s.close()))
   }

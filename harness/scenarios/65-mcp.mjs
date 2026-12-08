@@ -224,6 +224,8 @@ export default async function () {
     const junk = await (await fetch(`${RELAY_HTTP}/mcp`, { method: "POST", body: "{nope" })).json()
     a.equal(junk.error?.code, -32700, "a body that isn't JSON → -32700")
     a.equal((await fetch(`${RELAY_HTTP}/mcp`)).status, 405, "GET /mcp → 405")
+    const huge = await fetch(`${RELAY_HTTP}/mcp`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping", params: { pad: "x".repeat(1024 * 1024) } }) })
+    a.ok(huge.status === 413 && (await huge.json()).error?.code === -32600, "a body over 1 MiB → 413, not parsed")
     const browser = await post({ jsonrpc: "2.0", id: 1, method: "tools/list" }, { "sec-fetch-site": "cross-site" })
     a.equal(browser.status, 403, "a browser page (Sec-Fetch-Site: cross-site) → 403")
   } finally {

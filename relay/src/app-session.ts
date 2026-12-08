@@ -1,11 +1,14 @@
 // AppSession: one Durable Object per session of an app inside an AI chat
-// (apps.ts), SQLite-backed, named by the session id (16 random bytes,
-// base64url). It holds the session's event stream in one table:
+// (apps.ts), SQLite-backed, named by the session id (sealed by the relay:
+// apps.ts checks it before it reaches this object). The open tool stores
+// nothing; the table is made by the first listen or the first page event (the
+// worker counts a page's first event against its address). It holds the
+// session's event stream in one table:
 //
 //   events (seq INTEGER PRIMARY KEY, kind TEXT, data TEXT, at INTEGER)
 //
-//   open                          the open tool: {host, options}
-//   listen                        the listen tool: the agent listens from this seq on, {until, task}
+//   open                          the first row: {host} (the options stay in the open tool's result)
+//   listen                        the listen tool: the agent listens from this seq on, {until, task}; only the latest is kept
 //   host                          the page: what its host told it (debug)
 //   opened, action, message,      the page: what the agent should hear ("wake" events)
 //   result                        the page: an async tool call finished
@@ -16,10 +19,11 @@
 // `until` hasn't passed. The poller runs on Anthropic's side and keeps polling
 // when the person's tab closes, so no poll writes anything.
 //
-// Limits (vars; 0 turns one off): APP_EVENTS_PER_MIN page events a minute,
-// APP_EVENTS_MAX rows in all (listens included). The alarm deletes the
-// session APP_SESSION_TTL_MS (7 days) after its last event, or
-// APP_UNOPENED_TTL_MS (1 day) after it was made if the page never opened.
+// Limits (vars; 0 turns one off): APP_EVENTS_PER_MIN page events a minute;
+// a rolling window of APP_EVENTS_MAX page events (200) and APP_SESSION_MAX_BYTES
+// in all (1 MiB): the oldest go first, so a long session never stops. The
+// alarm deletes the session APP_SESSION_TTL_MS (7 days) after its last event,
+// or APP_UNOPENED_TTL_MS (1 hour) after it was made if the page never opened.
 
 import { DurableObject } from "cloudflare:workers"
 import type { Env } from "./types"
@@ -28,19 +32,20 @@ import { envNum } from "./app-manifest"
 export const WAKE_KINDS = ["opened", "action", "message", "result"] as const
 export const PAGE_KINDS = ["host", ...WAKE_KINDS] as const
 const WAKE_SQL = WAKE_KINDS.map((k) => `'${k}'`).join(", ")
-const PAGE_SQL = PAGE_KINDS.map((k) => `'${k}'`).join(", ")
 const DAY_MS = 86_400_000
+const HOUR_MS = 3_600_000
 export const MAX_WAKE_EVENTS = 20
 
 /** data: the event's JSON text (kept as text across the RPC boundary). */
 export type AppEvent = { seq: number; kind: string; data: string; at: number }
-export type PostResult = { ok: true; seq: number; listening: boolean } | { ok: false; status: number; code: "not_found" | "rate_limited" | "too_many_events"; message: string }
+export type PostResult = { ok: true; seq: number; listening: boolean } | { ok: false; new: true } | { ok: false; status: number; code: "not_found" | "rate_limited"; message: string }
 export type ListenResult = { ok: true; seq: number } | { ok: false; message: string }
 
 type Row = { seq: number; kind: string; data: string; at: number }
 
 export class AppSession extends DurableObject<Env> {
   private host: string | null = null
+  private recent: number[] = []
 
   private get sql(): SqlStorage { return this.ctx.storage.sql }
 
@@ -49,14 +54,39 @@ export class AppSession extends DurableObject<Env> {
     return this.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'events'").toArray().length > 0
   }
 
-  /** This session belongs to that app (and exists). */
-  private owns(host: string): boolean {
+  /** Whose session this is: null when it holds nothing yet. */
+  private owner(): string | null {
     if (this.host === null) {
-      if (!this.exists()) return false
+      if (!this.exists()) return null
       const row = this.sql.exec<Row>("SELECT data FROM events WHERE kind = 'open' ORDER BY seq LIMIT 1").toArray()[0]
       this.host = row ? (JSON.parse(row.data) as { host: string }).host : ""
     }
-    return this.host === host
+    return this.host
+  }
+
+  // The first write: the table and its first row.
+  private start(host: string): void {
+    this.sql.exec("CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY, kind TEXT NOT NULL, data TEXT NOT NULL, at INTEGER NOT NULL)")
+    this.host = host
+    this.append("open", JSON.stringify({ host }))
+  }
+
+  // The rolling window: the oldest page events go once there are more than
+  // APP_EVENTS_MAX of them or the session holds more than APP_SESSION_MAX_BYTES.
+  // The first row and the latest listen stay.
+  private trim(): void {
+    const keep = "kind NOT IN ('open', 'listen')"
+    const rows = envNum(this.env.APP_EVENTS_MAX, 200)
+    if (rows > 0) this.sql.exec(`DELETE FROM events WHERE ${keep} AND seq NOT IN (SELECT seq FROM events WHERE ${keep} ORDER BY seq DESC LIMIT ?)`, rows)
+    const bytes = envNum(this.env.APP_SESSION_MAX_BYTES, 1024 * 1024)
+    if (bytes <= 0) return
+    let total = this.sql.exec<{ b: number }>("SELECT coalesce(sum(length(data)), 0) AS b FROM events").one().b
+    while (total > bytes) {
+      const old = this.sql.exec<{ seq: number; n: number }>(`SELECT seq, length(data) AS n FROM events WHERE ${keep} ORDER BY seq LIMIT 1`).toArray()[0]
+      if (!old) break
+      this.sql.exec("DELETE FROM events WHERE seq = ?", old.seq)
+      total -= old.n
+    }
   }
 
   // data: JSON text
@@ -72,12 +102,7 @@ export class AppSession extends DurableObject<Env> {
     const opened = this.sql.exec("SELECT 1 FROM events WHERE kind = 'opened' LIMIT 1").toArray().length > 0
     if (opened) return last + envNum(this.env.APP_SESSION_TTL_MS, 7 * DAY_MS)
     const made = this.sql.exec<{ at: number }>("SELECT at FROM events ORDER BY seq LIMIT 1").one().at
-    return made + envNum(this.env.APP_UNOPENED_TTL_MS, DAY_MS)
-  }
-
-  private full(): boolean {
-    const max = envNum(this.env.APP_EVENTS_MAX, 1000)
-    return max > 0 && this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM events").one().n >= max
+    return made + envNum(this.env.APP_UNOPENED_TTL_MS, HOUR_MS)
   }
 
   private isListening(): boolean {
@@ -87,42 +112,54 @@ export class AppSession extends DurableObject<Env> {
     return this.sql.exec(`SELECT 1 FROM events WHERE seq > ? AND kind IN (${WAKE_SQL}) LIMIT 1`, listen.seq).toArray().length === 0
   }
 
-  /** The open tool made this session. */
-  open(host: string, options: string): void {
-    this.sql.exec("CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY, kind TEXT NOT NULL, data TEXT NOT NULL, at INTEGER NOT NULL)")
-    this.host = host
-    this.append("open", `{"host":${JSON.stringify(host)},"options":${options}}`)
-  }
-
-  /** An event from the page. `listening`: whether the agent was listening when it came (so it hears this one). */
-  post(host: string, kind: (typeof PAGE_KINDS)[number], data: string): PostResult {
-    if (!this.owns(host)) return { ok: false, status: 404, code: "not_found", message: "no such session (it ended, or the id is wrong)" }
+  /**
+   * An event from the page. `listening`: whether the agent was listening when it came (so it hears this one).
+   * A session that holds nothing yet answers {new: true} unless `start` (the worker counts it first).
+   */
+  post(host: string, kind: (typeof PAGE_KINDS)[number], data: string, start: boolean): PostResult {
+    const owner = this.owner()
+    if (owner === null) {
+      if (!start) return { ok: false, new: true }
+      this.start(host)
+    } else if (owner !== host) return { ok: false, status: 404, code: "not_found", message: "no such session (it ended, or the id is wrong)" }
+    // Counted in memory, not from the rows: the rolling window deletes rows. An evicted object forgets, which lets a few more through.
     const perMin = envNum(this.env.APP_EVENTS_PER_MIN, 60)
-    if (perMin > 0 && this.sql.exec<{ n: number }>(`SELECT count(*) AS n FROM events WHERE at > ? AND kind IN (${PAGE_SQL})`, Date.now() - 60_000).one().n >= perMin) {
+    const now = Date.now()
+    this.recent = this.recent.filter((t) => t > now - 60_000)
+    if (perMin > 0 && this.recent.length >= perMin) {
       return { ok: false, status: 429, code: "rate_limited", message: `at most ${perMin} events a minute per session` }
     }
-    if (this.full()) return { ok: false, status: 429, code: "too_many_events", message: "this session holds as many events as it may; open a new one" }
+    this.recent.push(now)
     const listening = this.isListening()
-    return { ok: true, seq: this.append(kind, data), listening }
+    const seq = this.append(kind, data)
+    this.trim()
+    return { ok: true, seq, listening }
   }
 
-  /** the agent listens from here on, until `until` (or a wake event). */
+  /** The agent listens from here on, until `until` (or a wake event). Only the latest listen is kept. */
   listen(host: string, until: number, task: boolean): ListenResult {
-    if (!this.owns(host)) return { ok: false, message: "no such session: it ended, or the id is wrong. Open the app again." }
-    if (this.full()) return { ok: false, message: "this session holds as many events as it may: open the app again for a new session." }
+    const owner = this.owner()
+    if (owner === null) this.start(host)
+    else if (owner !== host) return { ok: false, message: "no such session: it ended, or the id is wrong. Open the app again." }
+    this.sql.exec("DELETE FROM events WHERE kind = 'listen'")
     return { ok: true, seq: this.append("listen", JSON.stringify({ until, task })) }
   }
 
-  /** The wake events after seq `after` (at most 20), or null when there's no such session. */
+  /**
+   * The wake events after seq `after` (at most 20); null when the session holds nothing (a listen always
+   * makes the table, so for a listen task that means the session expired) or is another app's.
+   */
   wake(host: string, after: number): AppEvent[] | null {
-    if (!this.owns(host)) return null
+    if (this.owner() !== host) return null
     return this.sql.exec<Row>(`SELECT seq, kind, data, at FROM events WHERE seq > ? AND kind IN (${WAKE_SQL}) ORDER BY seq LIMIT ${MAX_WAKE_EVENTS}`, after)
       .toArray().map((r) => ({ seq: r.seq, kind: r.kind, data: r.data, at: r.at }))
   }
 
-  /** Whether the agent listens now; null when there's no such session. */
+  /** Whether the agent listens now; null when the session is another app's. */
   listening(host: string): boolean | null {
-    return this.owns(host) ? this.isListening() : null
+    const owner = this.owner()
+    if (owner === null) return false
+    return owner === host ? this.isListening() : null
   }
 
   async alarm(): Promise<void> {

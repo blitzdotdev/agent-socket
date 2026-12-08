@@ -12,6 +12,7 @@
 // on the older era they offered none), so tasks need this era.
 
 import { errorResponse } from "./errors"
+import { readBodyCapped } from "./body"
 
 export type Json = null | boolean | number | string | Json[] | { [k: string]: Json }
 export type Content = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string }
@@ -50,6 +51,8 @@ const metaOf = (m: Rpc | undefined) => (m?.params?._meta && typeof m.params._met
 export type ServerLoader = () => Promise<McpServer | { unavailable: string }>
 
 /** POST <endpoint>: JSON-RPC 2.0 over Streamable HTTP, stateless, JSON replies. The server is loaded once the body has parsed. */
+const MAX_MCP_BODY = 1024 * 1024
+
 export async function serveMcp(req: Request, load: ServerLoader): Promise<Response> {
   if (req.method !== "POST") {
     return new Response("This MCP endpoint takes JSON-RPC over POST.", { status: 405, headers: { allow: "POST", "content-type": "text/plain; charset=utf-8" } })
@@ -60,8 +63,12 @@ export async function serveMcp(req: Request, load: ServerLoader): Promise<Respon
   const sfs = req.headers.get("sec-fetch-site")
   if (sfs && sfs !== "none") return errorResponse("csrf_denied", "MCP calls are not allowed from browser pages", 403)
 
+  // A size cap before parsing (the link door's tool calls have theirs in the worker).
+  if (Number(req.headers.get("content-length") ?? 0) > MAX_MCP_BODY) return rpcReply(rpcError(null, -32600, `the body is over ${MAX_MCP_BODY} bytes`), 413)
+  const raw = req.body ? await readBodyCapped(req.body, MAX_MCP_BODY) : new ArrayBuffer(0)
+  if (!raw) return rpcReply(rpcError(null, -32600, `the body is over ${MAX_MCP_BODY} bytes`), 413)
   let parsed: unknown
-  try { parsed = await req.json() } catch { return rpcReply(rpcError(null, -32700, "parse error: the body is not JSON")) }
+  try { parsed = JSON.parse(new TextDecoder().decode(raw)) } catch { return rpcReply(rpcError(null, -32700, "parse error: the body is not JSON")) }
   const batch = Array.isArray(parsed)
   const one = parsed as Rpc
   const server = await load()

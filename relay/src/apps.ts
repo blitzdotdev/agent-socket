@@ -25,16 +25,20 @@ import { errorResponse } from "./errors"
 import { readBodyCapped } from "./body"
 import { type Manifest, AppHost, appOrigin, envNum } from "./app-manifest"
 import { type AppEvent, MAX_WAKE_EVENTS, PAGE_KINDS } from "./app-session"
+import { addressKey } from "./app-address"
 import {
   type Content, type Json, type McpServer, type Rpc, TASKS_EXT,
-  offersTasks, openTaskId, pullImages, rpcError, rpcResult, sealTaskId, serveMcp, taskKey, taskShape, toB64url,
+  offersTasks, openTaskId, pullImages, rpcError, rpcResult, sealTaskId, serveMcp, taskKey, taskShape,
 } from "./mcp-core"
 
 export { AppHost }
 
 const UI_EXT = "io.modelcontextprotocol/ui"
 const UI_MIME = "text/html;profile=mcp-app"
-const SESSION_RE = /^[A-Za-z0-9_-]{22}$/
+// A session id is sealed like a task id ([host, created]), so the open tool
+// stores nothing and a made-up id never reaches a session object.
+const SESSION_PREFIX = "ass"
+const SESSION_RE = /^ass\.[A-Za-z0-9_-]{40,600}$/
 const MAX_OPTIONS_BYTES = 8 * 1024
 const AGENTS_MD_IN_RESULT = 4096
 const MAX_EVENT_TEXT = 4000
@@ -53,7 +57,7 @@ export async function handleApps(req: Request, env: Env): Promise<Response> {
   const serverUrl = `${url.origin}/apps/${host}/mcp`
   if (m[2]) return appMcp(req, env, host, serverUrl)
   const session = m[3]!
-  if (!SESSION_RE.test(session)) return errorResponse("not_found", "bad session id", 404)
+  if (!(await sessionOk(session, host, await taskKey(env.MCP_TASK_SECRET)))) return errorResponse("not_found", "no such session (the id is wrong)", 404)
   return pageEndpoint(req, env, host, session, m[4] as "event" | "state", await pageOrigins(serverUrl, env))
 }
 
@@ -90,6 +94,7 @@ async function appMcp(req: Request, env: Env, host: string, serverUrl: string): 
     if ("error" in got) return { unavailable: `This app's manifest didn't load: ${got.error}` }
     const man = got.manifest
     const key = await taskKey(env.MCP_TASK_SECRET)
+    if (!key) return { unavailable: "App mode needs the relay's MCP_TASK_SECRET (it seals session and task ids); this relay has none." }
     const relay = new URL(serverUrl).origin
     const app: App = { env, host, man, key, relay, uri: `ui://${man.name}/app`, listen: `${man.name}_listen`, waitMs: envNum(env.APP_LISTEN_WAIT_MS, 25_000) }
     const server: McpServer = {
@@ -102,7 +107,14 @@ async function appMcp(req: Request, env: Env, host: string, serverUrl: string): 
   })
 }
 
-interface App { env: Env; host: string; man: Manifest; key: CryptoKey | null; relay: string; uri: string; listen: string; waitMs: number }
+interface App { env: Env; host: string; man: Manifest; key: CryptoKey; relay: string; uri: string; listen: string; waitMs: number }
+
+/** The session id is one this relay sealed for this app. */
+async function sessionOk(session: unknown, host: string, key: CryptoKey | null): Promise<boolean> {
+  if (typeof session !== "string" || !SESSION_RE.test(session) || !key) return false
+  const parts = await openTaskId(SESSION_PREFIX, session, key)
+  return !!parts && parts[0] === host && typeof parts[1] === "number"
+}
 
 function tools(app: App): object[] {
   const { man, uri } = app
@@ -152,13 +164,13 @@ async function answer(m: Rpc, app: App, serverUrl: string): Promise<object> {
       const args = m.params?.arguments ?? {}
       if (!args || typeof args !== "object" || Array.isArray(args)) return rpcError(id, -32602, "arguments must be an object")
       if (name === app.man.open.name) return rpcResult(id, await openTool(app, args))
-      if (name === app.listen) return rpcResult(id, await listenTool(app, args as { [k: string]: Json }, !!app.key && offersTasks(m)))
+      if (name === app.listen) return rpcResult(id, await listenTool(app, args as { [k: string]: Json }, offersTasks(m)))
       return rpcError(id, -32602, `unknown tool: ${String(name).slice(0, 80)}`)
     }
     case "tasks/get":
     case "tasks/update":
     case "tasks/cancel": {
-      const parts = app.key ? await openTaskId(LISTEN_PREFIX, m.params?.taskId, app.key) : null
+      const parts = await openTaskId(LISTEN_PREFIX, m.params?.taskId, app.key)
       const [host, session, after, created] = parts ?? []
       if (host !== app.host || typeof session !== "string" || typeof after !== "number" || typeof created !== "number") {
         return rpcError(id, -32602, `unknown task: ${String(m.params?.taskId).slice(0, 80)}`)
@@ -184,9 +196,8 @@ async function openTool(app: App, options: object): Promise<object> {
   const { man, env, host } = app
   const json = JSON.stringify(options)
   if (json.length > MAX_OPTIONS_BYTES) return toolError(`The options are too large (${json.length} characters; at most ${MAX_OPTIONS_BYTES}).`)
-  if (!(await appHost(env, host).allowSession())) return toolError(`${man.title} has had too many sessions this hour. Try again later.`)
-  const session = toB64url(crypto.getRandomValues(new Uint8Array(16)))
-  await appSession(env, session).open(host, json)
+  // Nothing is stored: the id is sealed, and the options go to the page in this result.
+  const session = await sealTaskId(SESSION_PREFIX, [host, Date.now()], app.key)
   const md = man.agentsMd.length > AGENTS_MD_IN_RESULT ? man.agentsMd.slice(0, AGENTS_MD_IN_RESULT) + "\n…(cut)" : man.agentsMd
   return {
     content: [text(
@@ -201,10 +212,10 @@ async function openTool(app: App, options: object): Promise<object> {
 async function listenTool(app: App, args: { [k: string]: Json }, task: boolean): Promise<object> {
   const { man, env, host, key } = app
   const session = args.session
-  if (typeof session !== "string" || !SESSION_RE.test(session)) return toolError(`session must be the session id ${man.open.name} returned.`)
+  if (!(await sessionOk(session, host, key)) || typeof session !== "string") return toolError(`session must be the session id ${man.open.name} returned.`)
   const stub = appSession(env, session)
   const now = Date.now()
-  if (task && key) {
+  if (task) {
     const r = await stub.listen(host, now + LISTEN_MAX_MS, true)
     if (!r.ok) return toolError(r.message)
     const taskId = await sealTaskId(LISTEN_PREFIX, [host, session, r.seq, now], key)
@@ -302,8 +313,20 @@ async function pageEndpoint(req: Request, env: Env, host: string, session: strin
   const bad = eventProblem(ev)
   if (bad) return errorResponse("protocol_error", bad, 400, cors)
   const { kind, text: t, data } = ev as { kind: (typeof PAGE_KINDS)[number]; text?: string; data?: Json }
-  const r = await stub.post(host, kind, JSON.stringify({ ...(t !== undefined ? { text: t } : {}), ...(data !== undefined ? { data } : {}) }))
-  if (!r.ok) return errorResponse(r.code, r.message, r.status, cors)
+  const body = JSON.stringify({ ...(t !== undefined ? { text: t } : {}), ...(data !== undefined ? { data } : {}) })
+  let r = await stub.post(host, kind, body, false)
+  if (!r.ok && "new" in r) {
+    // The page's first event starts the session's storage: counted against the caller's address.
+    const cap = envNum(env.APP_SESSIONS_PER_ADDRESS_HOUR, 60)
+    if (cap > 0) {
+      const key = await addressKey(req.headers.get("cf-connecting-ip") ?? "")
+      if (!(await env.APP_ADDRESS.get(env.APP_ADDRESS.idFromName(key)).allow(cap))) {
+        return errorResponse("rate_limited", `too many new app sessions from this address: at most ${cap} an hour`, 429, cors)
+      }
+    }
+    r = await stub.post(host, kind, body, true)
+  }
+  if (!r.ok) return "new" in r ? errorResponse("not_found", "no such session", 404, cors) : errorResponse(r.code, r.message, r.status, cors)
   return Response.json({ seq: r.seq, listening: r.listening }, { headers: cors })
 }
 

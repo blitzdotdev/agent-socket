@@ -6,7 +6,7 @@ The Cloudflare Worker and Durable Object behind agentsocket.dev. Apps hold a Web
 
 - `src/worker.ts` routes requests. A new `/v1/_ws` connection gets a fresh 8-character session id, and every request for that session goes to the Durable Object named by it (`idFromName`).
 - `src/relay-do.ts` is the Durable Object, built on [PartyServer](https://github.com/cloudflare/partykit/tree/main/packages/partyserver), one per session. It holds the app's socket and in-flight calls in memory, and the registration (tools, `agents.md`), the session's tokens, async tasks and the hold deadline in its storage through the key-value API, reloaded in `onStart`, so a session survives hibernation, eviction and restarts. One alarm drives the hold's expiry and the liveness check. It hibernates (`hibernate: true`): the runtime answers the SDK's heartbeat frame itself (`setWebSocketAutoResponse`), so an idle session costs no duration. The storage layout is in the file's header and in [docs/protocol.md](../docs/protocol.md#storage).
-- `src/mcp.ts` and `src/apps.ts` are the two MCP servers: `/mcp` (the link door's tools) and `/apps/<host>/mcp` (an app inside an AI chat). Both use `src/mcp-core.ts`: the two protocol eras and MCP tasks with sealed ids. App mode adds `src/app-manifest.ts` (the app's manifest, and `AppHost`, one Durable Object per app host that caches it in memory) and `src/app-session.ts` (`AppSession`, one SQLite-backed Durable Object per session, holding its event stream).
+- `src/mcp.ts` and `src/apps.ts` are the two MCP servers: `/mcp` (the link door's tools) and `/apps/<host>/mcp` (an app inside an AI chat). Both use `src/mcp-core.ts`: the two protocol eras and MCP tasks with sealed ids. App mode adds `src/app-manifest.ts` (the app's manifest, and `AppHost`, one Durable Object per app host that caches it in memory), `src/app-session.ts` (`AppSession`, one SQLite-backed Durable Object per session, holding its event stream) and `src/app-address.ts` (`AppAddress`, new sessions per client address, in memory).
 - `src/tokens.ts` generates and parses session ids, tokens and resume secrets, and derives what is stored in their place: verifier hashes, sealed tokens, the resume check value.
 - `public/` holds the landing and privacy pages, served as static assets before the Worker runs. `public/privacy.html` is generated from `PRIVACY.md` by `npm run privacy:html` at the repo root.
 
@@ -38,14 +38,15 @@ The Cloudflare Worker and Durable Object behind agentsocket.dev. Apps hold a Web
 | `HEARTBEAT_TIMEOUT_MS` | 50000 | How long the app's socket may stay silent before the relay drops it and holds the session for resume. The SDK pings every 25 s. |
 | `RESUME_GRACE_MS` | 86400000 | How long a dropped app's session is held for resume (24 h), in Durable Object storage. `0` turns resume off. |
 | `APP_MANIFEST_TTL_MS` | 3600000 | How long an app's manifest is cached (an hour); a manifest that failed to load is retried after a minute at most. |
-| `APP_SESSIONS_PER_HOUR` | 200 | New sessions per app in an hour. `0`: no limit. |
+| `APP_SESSIONS_PER_ADDRESS_HOUR` | 60 | New app sessions per client address in an hour, counted at the page's first event (opens store nothing and aren't capped). `0`: no limit. |
 | `APP_EVENTS_PER_MIN` | 60 | Events a session's page may post in a minute. `0`: no limit. |
-| `APP_EVENTS_MAX` | 1000 | Events a session may hold, listens included. `0`: no limit. |
+| `APP_EVENTS_MAX` | 200 | A session's rolling window of page events: older ones go. `0`: no limit. |
+| `APP_SESSION_MAX_BYTES` | 1048576 | …and of a session's bytes (1 MiB). `0`: no limit. |
 | `APP_EVENT_MAX_BYTES` | 65536 | One page event's body. `0`: the 1 MiB request cap. |
 | `APP_LISTEN_WAIT_MS` | 25000 | How long the listen tool waits when the client offers no MCP tasks. |
 | `APP_SESSION_TTL_MS` | 604800000 | An app session is deleted this long after its last event (7 days)… |
-| `APP_UNOPENED_TTL_MS` | 86400000 | …or this long after it was made, if its page never opened (1 day). |
-| `MCP_TASK_SECRET` | unset (a secret) | Seals MCP task ids. Without it neither MCP server offers tasks. |
+| `APP_UNOPENED_TTL_MS` | 3600000 | …or this long after it was made, if its page never opened (1 hour). |
+| `MCP_TASK_SECRET` | unset (a secret) | Seals MCP task ids and app session ids. Without it `/mcp` offers no tasks and app mode answers an error. |
 | `DEBUG` | unset | `1` enables `/_debug/*`, `?force_session=` on `/v1/_ws` and extra logging. Local only: set it in `.dev.vars`, never in `wrangler.jsonc`. |
 | `APP_DEV_LOCALHOST` | unset | With `DEBUG=1`, `1` lets app hosts be `127.0.0.1:<port>` or `localhost:<port>` over http (the harness). Never in production. |
 
