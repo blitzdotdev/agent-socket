@@ -2,3 +2,9 @@
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
   X-Frame-Options: DENY
+
+# The Claude transport for apps inside Claude: revalidated on every open, so a
+# deploy reaches pages at once (the loader page that loads it never changes).
+/apps/runtime.js
+  Cache-Control: no-cache
+  Access-Control-Allow-Origin: *
