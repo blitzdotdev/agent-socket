@@ -57,15 +57,15 @@ what was seen once or not tested, are in [mcp-apps-learnings.md](mcp-apps-learni
    same way. If Claude isn't listening, the page sends it with `ui/message` instead (the person allows it).
 5. Back in the chat the app stays alive off screen and the card shows again.
 
-A host that refuses fullscreen gets the app inline. A host without MCP Apps gets the open tool's text, with the app's
-link (the link door).
+A host that refuses fullscreen gets the app inline. A host without MCP Apps gets the open tool's text. The link door is no
+fallback inside Claude: the iOS frame has no WebSockets, so a link works only where the app also runs outside Claude.
 
 ## Shape
 
 ### The app (developer side)
 
 ```js
-import { connect } from "@agent-socket/sdk"
+import { connect } from "@agent-socket/sdk/claude"   // a separate entry: link-only apps and the vendored copies don't grow
 connect({
   appId: "my-editor",
   agentsMd: "...",
@@ -75,10 +75,19 @@ connect({
 })
 ```
 
-`connect()` picks the door: inside a Claude host (a parent frame that answers `ui/initialize`) it uses the Claude
-transport; otherwise the WebSocket. Tools are the same objects; the Claude transport serves them as one page tool per
-tool (name from the path, schema from `input_schema`). uiconfig.js's agent renderer plugs in unchanged
-(`agentSocketTools(agent)`, repalash/uiconfig.js#39): a settings-and-script tool for any app with a uiConfig.
+This `connect()` picks the door: inside a Claude host (a parent frame that answers `ui/initialize`) it uses the Claude
+transport; otherwise it calls the WebSocket `connect()`. Tools are the same objects. What has to be defined:
+
+- **Tool names.** The Claude transport serves each tool as a page tool named from its path: `/page_info` → `page_info`,
+  `/a/b.c` → `a_b_c`; if two tools map to one name (the same path with two methods), the method goes in front
+  (`get_info`, `post_info`). The schema is `input_schema`, the description the tool's.
+- **agentsMd.** It reaches Claude in the open tool's result (cut to a few KB), next to "click Open, then listen".
+- **Async replies.** A handler that answers `{status: 202, taskId}` can't hold a page tool call (claude.ai gives up
+  after about 45 s): the page tool answers at once ("started, task X; you'll hear when it's done"), and `completeTask`
+  posts a `result` event with the outcome, which wakes a listening Claude (or goes by `ui/message`).
+
+uiconfig.js's agent renderer plugs in unchanged (`agentSocketTools(agent)`, repalash/uiconfig.js#39): a
+settings-and-script tool for any app with a uiConfig.
 
 ### The app's manifest
 
@@ -86,7 +95,7 @@ The relay needs, per app: name, card, the script URL, the hosts for its CSP, the
 input schema. Proposal: the app serves `https://<host>/.well-known/agent-socket-app.json`, and its connector address is
 `https://agentsocket.dev/apps/<host>/mcp`. The domain proves who owns it, nothing is registered, and each app gets its
 own server URL, so its own page origin (no shared storage between apps) and its own connector name. The relay caches the
-manifest (an hour; the loader always fetches the current script).
+manifest (an hour). An optional `registry/` listing can point to it later; the manifest stays the source.
 
 ### The relay: app mode
 
@@ -96,12 +105,13 @@ manifest (an hour; the loader always fetches the current script).
     and the link.
   - `<app>_listen {session}`: with the tasks capability a task, otherwise a 25 s wait. No `_meta.ui`.
   - `tasks/get`, `tasks/cancel`.
-  - `resources/read` of the loader: fixed HTML that loads `/apps/<host>/app.js` (no-cache), with `_meta.ui.csp` from the
-    manifest and `_meta.ui.domain`.
-- `GET /apps/<host>/app.js`: the SDK's Claude runtime, then the app's script.
+  - `resources/read` of the loader: fixed HTML that loads the relay's runtime (`/apps/runtime.js`, no-cache) and the
+    app's script **from the app's own host** (in the CSP's `resourceDomains`), with `_meta.ui.csp` from the manifest and
+    `_meta.ui.domain`. The relay never serves an app's code.
+- `GET /apps/runtime.js`: the SDK's Claude transport, built.
 - `POST /apps/<host>/s/<session>/event`: the page posts what happened (`text/plain` JSON, no preflight; not under the
   CSRF rule, since it runs no app code). The session id is the only key: 16 random bytes, unlike the link's public 8-char
-  id.
+  id. CORS allows only the page's own origin (`<hash>.claudemcpcontent.com`, computed from the app's server URL).
 
 ### The relay: one stream per session
 
@@ -117,12 +127,23 @@ events (seq INTEGER PRIMARY KEY, kind TEXT, data TEXT, at INTEGER)
 | `host` | the page: what the host told it (debug) |
 | `opened`, `action`, `message` | the page: what Claude should hear |
 | `listen` | the listen tool: Claude listens from seq N |
-| `alive` | the listen task's polls, at most once a minute |
+| `result` | the page: an async tool call finished |
 
-Everything else is read from it: a listen task's id carries the session and N, and each poll asks for wake events after
-N (nothing is marked as taken). "Claude listens" = a `listen` with no wake event after it and an `alive` in the last 90
-s; the page uses it to choose the stream or `ui/message`. An alarm deletes the session 7 days after its last event, and
-`alive` rows older than a few minutes.
+Everything else is read from it: a listen task's id carries the session and N, **sealed** like the link door's task ids
+(one task helper for both doors: sealing, the `tasks/get` shape), and each poll asks for wake events after N (nothing is
+marked as taken). "Claude listens" = a `listen` with no wake event after it, within the task's time limit: the poller
+runs on Anthropic's side and keeps polling when the person's tab closes, so no per-poll writes. The page uses it to
+choose the stream or `ui/message`. An alarm deletes the session after its last event (7 days, or less: see Limits).
+
+The class needs a migration in `wrangler.jsonc` (a new `new_sqlite_classes` tag, in every env) and a line in
+`docs/self-hosting.md`.
+
+### Limits (before app mode is public)
+
+The relay's per-IP limiter doesn't enforce in production, so app mode needs its own: manifest fetches (cached, a size
+cap, a fetch rate per host), sessions (a cap per app per hour, a shorter life for a session that never opened), events
+(a size cap and a rate per session, a cap per session), the open and event endpoints (rate per IP where Cloudflare's
+rate limiting is on).
 
 ### The SDK: the Claude transport
 
@@ -134,16 +155,15 @@ loading"), `tools/call` answered within 40 s, events (the stream if Claude liste
 
 ## Steps (one PR each)
 
-1. **Relay `/mcp` on 2026-07-28** (both eras), on top of `mcp-tasks`, so Claude offers tasks. Review of `mcp-tasks`
-   (`bbbac67`): it reads the tasks capability from a request's `_meta` but speaks only the `initialize` era, and in our
-   logs no client sent that `_meta` on the `initialize` era (claude-code sent it on 2026-07-28); harness 65 passes
-   because it sends the `_meta` itself. Also: a finished result is kept in the Workers cache, which is per data center,
-   so a poll that lands elsewhere misses it, finds the app's task already read (404) and the result is lost: keep a
-   completed task in the session's Durable Object for an hour instead. Then a live test in claude.ai from a preview
-   relay. Harness scenario for both eras.
-2. **Relay app mode**: manifest fetch and cache, `/apps/<host>/mcp`, the loader, `app.js`, the stream Durable Object,
-   the listen task. Harness scenarios with a fake host page.
-3. **SDK Claude transport**: `connect()` picks the door; card, Open, sizing, page tools, events, `ui/message` fallback.
+1. **Relay `/mcp` on 2026-07-28** (both eras), so Claude offers tasks. Done on branch `mcp-tasks-fix`: `b7cf2d2`
+   (results kept in the session for an hour, sealed task ids, header-marked async starts, `tasks/cancel` an error) and
+   `690b16c` (the 2026-07-28 era: `server/discover`, per-request version and capabilities, the header checks,
+   `-32020`/`-32022`; harness 65 covers both eras and fails on the previous code). Left: a live test in claude.ai from
+   a preview relay, which needs `MCP_TASK_SECRET` set (without it `/mcp` offers no tasks).
+2. **Relay app mode**: manifest fetch and cache, `/apps/<host>/mcp`, the loader, `runtime.js`, the stream Durable
+   Object (and its migration), the sealed listen task, the limits. Harness scenarios with a fake host page.
+3. **SDK Claude transport** (`@agent-socket/sdk/claude`): door choice, card, Open, sizing, page tools (names, 202
+   replies as `result` events), events, `ui/message` fallback.
    SDK tests and a Playwright run in a fake host (as mcp-app-test's checks).
 4. **Example** `examples/claude-app/` (the counter, both doors) and docs (`docs/protocol.md`, README "Open your app
    inside Claude").
@@ -152,13 +172,16 @@ loading"), `tools/call` answered within 40 s, events (the stream if Claude liste
 
 ## Open questions
 
-- Manifest at a well-known URL (above) or entries in `registry/`?
-- Default wake: the stream (needs Claude to call listen; no tap) with `ui/message` as fallback, as above, or
-  `ui/message` only (no relay state, a tap per message)?
 - Scripts: an app tool that runs code (uiconfig's code mode) inside Claude asks nothing beyond Claude's first-call
-  approval. Ask in the page per script, as the Blender add-on does?
+  approval. Ask in the page per script, as the shell and the Blender add-on do? (The agent-socket side leans yes.)
 - Whether the view's label in Claude ("Widget") can be set: testing `clientInfo` and the resource `name`.
 - Not yet tested: a page tool call from a normal claude.ai chat on iOS (it failed once, before the fixes above).
+
+## Decided
+
+- The manifest at a well-known URL; a `registry/` listing optional, later.
+- Wake: the stream first (no tap), `ui/message` when Claude isn't listening.
+- The relay serves only its runtime, never an app's code.
 
 ## Not now
 
