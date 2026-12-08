@@ -11,6 +11,7 @@
 //   WSS  /v1/_ws?session=<sessionId>          → resume: route to that session's DO, which checks the secret
 //   *    /v1/t/<token>/<path>                 → route to existing session DO (no WS upgrades, body ≤ 1 MiB)
 //   POST /mcp                                 → the same agent surface as MCP tools (mcp.ts), forwarded to /v1/t/…
+//   *    /apps/<host>/…                       → app mode: an app inside Claude (apps.ts); /apps/runtime.js is a static asset
 //
 // The WS upgrade mints a random session-id at the edge and routes to
 // idFromName(sessionId); the DO reads it back as `this.name`. A resume names
@@ -19,12 +20,15 @@
 // resume secret.
 
 import { RelayServer } from "./relay-do"
+import { AppSession } from "./app-session"
+import { AppHost, handleApps } from "./apps"
 import type { Env } from "./types"
 import { SESSION_ID_RE, generateSessionId, parseAgentToken } from "./tokens"
 import { errorResponse } from "./errors"
 import { handleMcp } from "./mcp"
+import { readBodyCapped } from "./body"
 
-export { RelayServer }
+export { RelayServer, AppSession, AppHost }
 
 const MAX_REQUEST_BODY_BYTES = 1024 * 1024
 // GitHub serves the newest release's asset at this URL, so the zip name must stay fixed.
@@ -40,6 +44,9 @@ const worker = {
     // MCP tools for agents whose harness blocks web requests; each call is
     // sent back through this same routing as /v1/t/<token>/….
     if (pathname === "/mcp") return handleMcp(req, (inner) => worker.fetch(inner, env), { taskSecret: env.MCP_TASK_SECRET })
+
+    // Apps inside Claude: their MCP endpoint and the page's event stream.
+    if (pathname.startsWith("/apps/")) return handleApps(req, env)
 
     // ── Debug endpoints (DEBUG=1 only) ─────────────────────────────
     if (env.DEBUG === "1" && pathname.startsWith("/_debug/")) {
@@ -105,27 +112,6 @@ const worker = {
   },
 } satisfies ExportedHandler<Env>
 export default worker
-
-// Returns the body, or null once it exceeds `max` bytes.
-async function readBodyCapped(stream: ReadableStream<Uint8Array>, max: number): Promise<ArrayBuffer | null> {
-  const reader = stream.getReader()
-  const chunks: Uint8Array[] = []
-  let size = 0
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    size += value.byteLength
-    if (size > max) {
-      await reader.cancel().catch(() => {})
-      return null
-    }
-    chunks.push(value)
-  }
-  const buf = new Uint8Array(size)
-  let off = 0
-  for (const c of chunks) { buf.set(c, off); off += c.byteLength }
-  return buf.buffer
-}
 
 // ────────────────────────────────────────────────────────────────────
 // Debug endpoints — only when DEBUG=1. Never enabled in prod wrangler.jsonc.

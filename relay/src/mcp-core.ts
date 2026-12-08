@@ -14,6 +14,7 @@
 import { errorResponse } from "./errors"
 
 export type Json = null | boolean | number | string | Json[] | { [k: string]: Json }
+export type Content = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string }
 export type Rpc = { jsonrpc?: string; id?: string | number | null; method?: string; params?: { [k: string]: Json } }
 
 export const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]  // the initialize-based ones
@@ -45,8 +46,11 @@ export interface McpServer {
 
 const metaOf = (m: Rpc | undefined) => (m?.params?._meta && typeof m.params._meta === "object" && !Array.isArray(m.params._meta) ? m.params._meta : {}) as { [k: string]: Json }
 
-/** POST <endpoint>: JSON-RPC 2.0 over Streamable HTTP, stateless, JSON replies. */
-export async function serveMcp(req: Request, server: McpServer): Promise<Response> {
+/** A server, or why there is none right now (e.g. an app's manifest that doesn't load): every request gets that as an error. */
+export type ServerLoader = () => Promise<McpServer | { unavailable: string }>
+
+/** POST <endpoint>: JSON-RPC 2.0 over Streamable HTTP, stateless, JSON replies. The server is loaded once the body has parsed. */
+export async function serveMcp(req: Request, load: ServerLoader): Promise<Response> {
   if (req.method !== "POST") {
     return new Response("This MCP endpoint takes JSON-RPC over POST.", { status: 405, headers: { allow: "POST", "content-type": "text/plain; charset=utf-8" } })
   }
@@ -60,6 +64,8 @@ export async function serveMcp(req: Request, server: McpServer): Promise<Respons
   try { parsed = await req.json() } catch { return rpcReply(rpcError(null, -32700, "parse error: the body is not JSON")) }
   const batch = Array.isArray(parsed)
   const one = parsed as Rpc
+  const server = await load()
+  if ("unavailable" in server) return rpcReply(rpcError(batch ? null : one?.id ?? null, -32603, server.unavailable))
   if (!batch && typeof metaOf(one)[META_VERSION] === "string" && one.method !== "initialize") {
     return handleModern(req, one, server)
   }
@@ -217,4 +223,18 @@ export function taskShape(taskId: string, created: number, status: TaskStatus, t
     taskId, status, createdAt: new Date(created).toISOString(), lastUpdatedAt: new Date().toISOString(), ttlMs,
     ...(status === "working" ? { pollIntervalMs: TASK_POLL_MS } : {}), ...extra,
   }
+}
+
+// Data-URL images anywhere in a JSON value (a screenshot) → image content,
+// with a placeholder in their place so the base64 isn't repeated as text.
+export function pullImages(v: Json, out: Content[]): Json {
+  if (typeof v === "string") {
+    const m = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=]+)$/.exec(v)
+    if (!m) return v
+    out.push({ type: "image", mimeType: m[1]!, data: m[2]! })
+    return `[image ${out.length}, attached]`
+  }
+  if (Array.isArray(v)) return v.map((x) => pullImages(x, out))
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, pullImages(x, out)]))
+  return v
 }

@@ -33,7 +33,14 @@ const WRANGLER_BIN = join(__dirname, "..", "node_modules", ".bin", "wrangler")
 // scenarios run fast. HEARTBEAT_TIMEOUT_MS stays above workerd's ~10 s idle
 // time before it hibernates an object, so 61 can see a liveness alarm wake a
 // hibernated session.
-const BOOT_VARS = { DEBUG: "1", MAX_SYNC_TOOL_MS: "3000", HEARTBEAT_TIMEOUT_MS: "15000", RESUME_GRACE_MS: "3000", MCP_TASK_SECRET: "harness-only-mcp-task-secret" }
+// App mode (70, 71): app hosts on 127.0.0.1:<port>, a manifest cached 3 s,
+// a 1.5 s listen wait, sessions that expire in seconds, and limits low enough
+// to reach.
+const BOOT_VARS = {
+  DEBUG: "1", MAX_SYNC_TOOL_MS: "3000", HEARTBEAT_TIMEOUT_MS: "15000", RESUME_GRACE_MS: "3000", MCP_TASK_SECRET: "harness-only-mcp-task-secret",
+  APP_DEV_LOCALHOST: "1", APP_MANIFEST_TTL_MS: "3000", APP_LISTEN_WAIT_MS: "1500", APP_UNOPENED_TTL_MS: "8000", APP_SESSION_TTL_MS: "15000",
+  APP_SESSIONS_PER_HOUR: "20", APP_EVENTS_PER_MIN: "30", APP_EVENTS_MAX: "40",
+}
 
 function freePort() {
   return new Promise((resolve) => {

@@ -14,7 +14,12 @@
   "assets": { "directory": "./public" },
   "durable_objects": {
     "bindings": [
-      { "name": "RELAY", "class_name": "RelayServer" }
+      { "name": "RELAY", "class_name": "RelayServer" },
+      // App mode (src/apps.ts): one AppSession per session of an app inside
+      // Claude (SQLite: its event stream), one AppHost per app host (memory
+      // only: the cached manifest and the session count).
+      { "name": "APP_SESSION", "class_name": "AppSession" },
+      { "name": "APP_HOST", "class_name": "AppHost" }
     ]
   },
 
@@ -27,8 +32,11 @@
   // Sessions are kept in Durable Object storage through the key-value API,
   // which both storage backends support, so the backend doesn't matter. New
   // accounts (and the Workers Free plan) can only create SQLite-backed classes.
+  // v2 is taken by the relay-limits branch (LimitsServer); whichever merges
+  // second must append its migration after the other's, under a new tag.
   "migrations": [
-    { "tag": "v1", "new_sqlite_classes": ["RelayServer"] }
+    { "tag": "v1", "new_sqlite_classes": ["RelayServer"] },
+    { "tag": "v3", "new_sqlite_classes": ["AppSession", "AppHost"] }
   ],
 
   "vars": {
@@ -38,7 +46,16 @@
     // A dropped app's session (registration, tokens, async tasks) is held this
     // long, in Durable Object storage, so the app can resume it with the same
     // agent URLs after a network loss or a laptop sleep: 24 h. 0 disables resume.
-    "RESUME_GRACE_MS": "86400000"
+    "RESUME_GRACE_MS": "86400000",
+    // App mode limits and times (src/apps.ts, relay/README.md); 0 turns a limit off.
+    "APP_MANIFEST_TTL_MS": "3600000",
+    "APP_SESSIONS_PER_HOUR": "200",
+    "APP_EVENTS_PER_MIN": "60",
+    "APP_EVENTS_MAX": "1000",
+    "APP_EVENT_MAX_BYTES": "65536",
+    "APP_LISTEN_WAIT_MS": "25000",
+    "APP_SESSION_TTL_MS": "604800000",
+    "APP_UNOPENED_TTL_MS": "86400000"
     // DEBUG is intentionally not set — production must NOT have it. For local
     // dev, set it in `.dev.vars` (gitignored), which only `wrangler dev` reads.
   },
@@ -53,7 +70,8 @@
       // The hosted relay's class was created key-value backed; a migration
       // can't change that, so production keeps its original v1 migration.
       "migrations": [
-        { "tag": "v1", "new_classes": ["RelayServer"] }
+        { "tag": "v1", "new_classes": ["RelayServer"] },
+        { "tag": "v3", "new_sqlite_classes": ["AppSession", "AppHost"] }
       ],
       // agentsocket.dev is canonical; aisocket.dev is an alias on the same Worker.
       "routes": [
@@ -64,7 +82,9 @@
       ],
       "durable_objects": {
         "bindings": [
-          { "name": "RELAY", "class_name": "RelayServer" }
+          { "name": "RELAY", "class_name": "RelayServer" },
+          { "name": "APP_SESSION", "class_name": "AppSession" },
+          { "name": "APP_HOST", "class_name": "AppHost" }
         ]
       },
       "ratelimits": [
@@ -73,7 +93,15 @@
       "vars": {
         "MAX_SYNC_TOOL_MS": "30000",
         "HEARTBEAT_TIMEOUT_MS": "50000",
-        "RESUME_GRACE_MS": "86400000"
+        "RESUME_GRACE_MS": "86400000",
+        "APP_MANIFEST_TTL_MS": "3600000",
+        "APP_SESSIONS_PER_HOUR": "200",
+        "APP_EVENTS_PER_MIN": "60",
+        "APP_EVENTS_MAX": "1000",
+        "APP_EVENT_MAX_BYTES": "65536",
+        "APP_LISTEN_WAIT_MS": "25000",
+        "APP_SESSION_TTL_MS": "604800000",
+        "APP_UNOPENED_TTL_MS": "86400000"
       }
     }
   }

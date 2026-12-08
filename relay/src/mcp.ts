@@ -12,7 +12,7 @@
 // task_result {link, task_id}. The link is the key, as over HTTP; there is
 // no other auth.
 
-import { type Json, type McpServer, type Rpc, TASKS_EXT, offersTasks, openTaskId, rpcError, rpcResult, sealTaskId, serveMcp, taskKey, taskShape } from "./mcp-core"
+import { type Content, type Json, type McpServer, pullImages, type Rpc, TASKS_EXT, offersTasks, openTaskId, rpcError, rpcResult, sealTaskId, serveMcp, taskKey, taskShape } from "./mcp-core"
 
 /** Sends a request through the Worker's normal routing (worker.ts). */
 export type Forward = (req: Request) => Promise<Response>
@@ -69,7 +69,6 @@ const TOOLS = [
   },
 ]
 
-type Content = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string }
 class ToolError extends Error {}
 
 export async function handleMcp(req: Request, forward: Forward, opts: { taskSecret?: string } = {}): Promise<Response> {
@@ -81,7 +80,7 @@ export async function handleMcp(req: Request, forward: Forward, opts: { taskSecr
     capabilities: { tools: {}, ...(key ? { extensions: { [TASKS_EXT]: {} } } : {}) },
     answer: (m) => answer(m, origin, forward, key),
   }
-  return serveMcp(req, server)
+  return serveMcp(req, async () => server)
 }
 
 async function answer(m: Rpc, origin: URL, forward: Forward, key: CryptoKey | null): Promise<object> {
@@ -270,16 +269,4 @@ async function toResult(res: Response, taskId?: string): Promise<object> {
   }
   content.unshift({ type: "text", text: `${lead}\n${text}` })
   return { content, isError: res.status >= 400 }
-}
-
-function pullImages(v: Json, out: Content[]): Json {
-  if (typeof v === "string") {
-    const m = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=]+)$/.exec(v)
-    if (!m) return v
-    out.push({ type: "image", mimeType: m[1]!, data: m[2]! })
-    return `[image ${out.length}, attached]`
-  }
-  if (Array.isArray(v)) return v.map((x) => pullImages(x, out))
-  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, pullImages(x, out)]))
-  return v
 }
