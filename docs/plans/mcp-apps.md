@@ -21,8 +21,8 @@ registers with `connect()`.
 
 ## What we measured (2026-12-08)
 
-On a test connector (ijewel-mono `ij-apps/mcp-app-test`, notes in its `memory/mcp-apps-claude.md`), from claude.ai
-web, the iOS app and Claude Code on the web:
+On a test connector, from claude.ai web, the iOS app and Claude Code on the web. The short version; the details, with
+what was seen once or not tested, are in [mcp-apps-learnings.md](mcp-apps-learnings.md):
 
 - **A page's own tools** (MCP Apps "App-Provided Tools") reach the page: Claude gets generic tools
   (`list_widget_tools`, `call_widget_tool`, `read_widget_context`, `read_app_message`), not the page's tools in its own
@@ -67,10 +67,10 @@ link (the link door).
 ```js
 import { connect } from "@agent-socket/sdk"
 connect({
-  appId: "ijewel-editor",
+  appId: "my-editor",
   agentsMd: "...",
   tools,                     // the same tools as today
-  card: { title: "iJewel editor", subtitle: (opts) => ..., icon: "<svg…>" },
+  card: { title: "My editor", subtitle: (opts) => ..., icon: "<svg…>" },
   boot: async (el, opts) => { /* start the app in el */ },
 })
 ```
@@ -147,7 +147,7 @@ loading"), `tools/call` answered within 40 s, events (the stream if Claude liste
    SDK tests and a Playwright run in a fake host (as mcp-app-test's checks).
 4. **Example** `examples/claude-app/` (the counter, both doors) and docs (`docs/protocol.md`, README "Open your app
    inside Claude").
-5. **First real app**: the iJewel editor in ijewel-mono moves onto it (WebGI `boot`, its helpers, its CSP hosts); its
+5. **First real app**: the iJewel 3D editor (in its own repo) moves onto it (WebGI `boot`, its helpers, its CSP hosts); its
    test connector's own server goes away.
 
 ## Open questions
