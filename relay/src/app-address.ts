@@ -1,12 +1,14 @@
 // AppAddress: one Durable Object per client address (idFromName(addressKey(ip))),
-// memory only. App mode asks it before a page's first event starts a session's
+// SQLite-backed. App mode asks it before a page's first event starts a session's
 // storage (apps.ts): at most APP_SESSIONS_PER_ADDRESS_HOUR (60) a rolling hour
 // per address, 0 = no limit. Page events come from the person's browser, so an
 // address limit means something there (the open and listen tools are called
 // from the chat's servers, and store nothing or one row).
 //
-// Memory only: an evicted object forgets its count, which only lets a few more
-// through. A stand-in for the hosted relay's per-address limits (LimitsServer,
+// The starts are kept in storage, not memory: an idle object is evicted within
+// minutes, and a memory count would reset for anyone who pauses between
+// bursts. An alarm clears the table once the address has been quiet for an
+// hour. A stand-in for the hosted relay's per-address limits (LimitsServer,
 // PR #4) until both are on master; then this counter can move there.
 
 import { DurableObject } from "cloudflare:workers"
@@ -15,15 +17,38 @@ import type { Env } from "./types"
 const HOUR_MS = 3_600_000
 
 export class AppAddress extends DurableObject<Env> {
-  private starts: number[] = []
+  private ready = false
 
-  /** Counts a new session for this address; false when it has had `cap` this hour. */
+  private table(): SqlStorage {
+    const sql = this.ctx.storage.sql
+    if (!this.ready) {
+      sql.exec("CREATE TABLE IF NOT EXISTS starts (at INTEGER NOT NULL)")
+      this.ready = true
+    }
+    return sql
+  }
+
+  /** Counts a new session for this address; false when it has had `cap` in the last hour. */
   allow(cap: number): boolean {
+    const sql = this.table()
     const now = Date.now()
-    this.starts = this.starts.filter((t) => t > now - HOUR_MS)
-    if (this.starts.length >= cap) return false
-    this.starts.push(now)
+    sql.exec("DELETE FROM starts WHERE at <= ?", now - HOUR_MS)
+    if (sql.exec<{ n: number }>("SELECT count(*) AS n FROM starts").one().n >= cap) return false
+    sql.exec("INSERT INTO starts (at) VALUES (?)", now)
+    void this.ctx.storage.setAlarm(now + HOUR_MS + 60_000)
     return true
+  }
+
+  async alarm(): Promise<void> {
+    const sql = this.table()
+    const now = Date.now()
+    sql.exec("DELETE FROM starts WHERE at <= ?", now - HOUR_MS)
+    const newest = sql.exec<{ at: number | null }>("SELECT max(at) AS at FROM starts").one().at
+    if (newest) { await this.ctx.storage.setAlarm(newest + HOUR_MS + 60_000); return }
+    // deleteAll() leaves the alarm in place before compatibility date 2026-02-24.
+    await this.ctx.storage.deleteAlarm()
+    await this.ctx.storage.deleteAll()
+    this.ready = false
   }
 }
 
