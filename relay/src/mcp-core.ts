@@ -215,7 +215,7 @@ export async function sealTaskId(prefix: string, parts: Json[], key: CryptoKey):
 
 /** The parts sealed in a task id of this prefix, or null (not one, forged, or another kind). */
 export async function openTaskId(prefix: string, id: Json | undefined, key: CryptoKey): Promise<Json[] | null> {
-  if (typeof id !== "string" || !id.startsWith(prefix + ".") || !/^[A-Za-z0-9_-]{40,600}$/.test(id.slice(prefix.length + 1))) return null
+  if (typeof id !== "string" || !id.startsWith(prefix + ".") || !/^[A-Za-z0-9_-]{40,1500}$/.test(id.slice(prefix.length + 1))) return null
   const bytes = (() => { try { return fromB64url(id.slice(prefix.length + 1)) } catch { return null } })()
   if (!bytes) return null
   const open = async (aad: Uint8Array | null): Promise<Json[] | null> => {

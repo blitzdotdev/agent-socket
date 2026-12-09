@@ -193,6 +193,10 @@ export default async function () {
       "a rolling window: all 15 events accepted, the oldest 5 gone (APP_EVENTS_MAX=10), so a long session never stops", { codes, seen })
     const pastWindow = await c.call("counter_listen", { session: ws }, { tasks: true })
     a.ok(!pastWindow.isError && pastWindow.resultType === "task", "listen still works on a session past its window", { pastWindow })
+    const woke = await postEvent(counter.host, ws, { kind: "action", text: "wakes it" })
+    for (let i = 0; i < 12; i++) await postEvent(counter.host, ws, { kind: "host", data: { i } })   // the window (10) drops the wake event
+    const after = await postEvent(counter.host, ws, { kind: "action", text: "after" })
+    a.ok(woke.json?.listening === true && after.json?.listening === false, "a listen that a wake event ended stays ended after the window drops that event (so the page sends by ui/message)", { woke: woke.json, after: after.json })
 
     // ── New sessions per address, counted at a page's first event; open has no cap ──
     const many = []

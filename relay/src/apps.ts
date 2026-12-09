@@ -171,8 +171,8 @@ async function answer(m: Rpc, app: App, serverUrl: string): Promise<object> {
     case "tasks/update":
     case "tasks/cancel": {
       const parts = await openTaskId(LISTEN_PREFIX, m.params?.taskId, app.key)
-      const [host, session, after, created] = parts ?? []
-      if (host !== app.host || typeof session !== "string" || typeof after !== "number" || typeof created !== "number") {
+      const [session, after, created] = parts ?? []
+      if (!(await sessionOk(session, app.host, app.key)) || typeof session !== "string" || typeof after !== "number" || typeof created !== "number") {
         return rpcError(id, -32602, `unknown task: ${String(m.params?.taskId).slice(0, 80)}`)
       }
       if (m.method === "tasks/update") return rpcResult(id, { resultType: "complete" })
@@ -218,7 +218,8 @@ async function listenTool(app: App, args: { [k: string]: Json }, task: boolean):
   if (task) {
     const r = await stub.listen(host, now + LISTEN_MAX_MS, true)
     if (!r.ok) return toolError(r.message)
-    const taskId = await sealTaskId(LISTEN_PREFIX, [host, session, r.seq, now], key)
+    // No host: the sealed session id carries it, and tasks/get checks it (a shorter id for long hosts).
+    const taskId = await sealTaskId(LISTEN_PREFIX, [session, r.seq, now], key)
     return { resultType: "task", ...taskShape(taskId, now, "working", LISTEN_TTL_MS, { statusMessage: `Listening to ${man.title}` }) }
   }
   // No tasks: wait here, reading the stream once a second.

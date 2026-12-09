@@ -119,8 +119,9 @@ export class AppSession extends DurableObject<Env> {
   private isListening(): boolean {
     const listen = this.sql.exec<Row>("SELECT seq, data FROM events WHERE kind = 'listen' ORDER BY seq DESC LIMIT 1").toArray()[0]
     if (!listen) return false
-    if (Date.now() >= (JSON.parse(listen.data) as { until: number }).until) return false
-    return this.sql.exec(`SELECT 1 FROM events WHERE seq > ? AND kind IN (${WAKE_SQL}) LIMIT 1`, listen.seq).toArray().length === 0
+    const d = JSON.parse(listen.data) as { until: number; woken?: boolean }
+    // woken is kept on the listen row: the window may trim the wake event itself.
+    return !d.woken && Date.now() < d.until
   }
 
   /**
@@ -147,6 +148,10 @@ export class AppSession extends DurableObject<Env> {
     this.recent.push(now)
     const listening = this.isListening()
     if (kind === "opened" && !this.meta().opened) this.setMeta({ opened: true })
+    // A wake event ends the latest listen (its task completes on it); remembered on the listen row.
+    if (listening && (WAKE_KINDS as readonly string[]).includes(kind)) {
+      this.sql.exec("UPDATE events SET data = json_set(data, '$.woken', json('true')) WHERE kind = 'listen'")
+    }
     const seq = this.append(kind, data)
     this.trim()
     return { ok: true, seq, listening }
