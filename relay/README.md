@@ -6,6 +6,7 @@ The Cloudflare Worker and Durable Object behind agentsocket.dev. Apps hold a Web
 
 - `src/worker.ts` routes requests. A new `/v1/_ws` connection gets a fresh 8-character session id, and every request for that session goes to the Durable Object named by it (`idFromName`).
 - `src/relay-do.ts` is the Durable Object, built on [PartyServer](https://github.com/cloudflare/partykit/tree/main/packages/partyserver), one per session. It holds the app's socket and in-flight calls in memory, and the registration (tools, `agents.md`), the session's tokens, async tasks and the hold deadline in its storage through the key-value API, reloaded in `onStart`, so a session survives hibernation, eviction and restarts. One alarm drives the hold's expiry and the liveness check. It hibernates (`hibernate: true`): the runtime answers the SDK's heartbeat frame itself (`setWebSocketAutoResponse`), so an idle session costs no duration. The storage layout is in the file's header and in [docs/protocol.md](../docs/protocol.md#storage).
+- `src/mcp.ts` and `src/apps.ts` are the two MCP servers: `/mcp` (the link door's tools) and `/apps/<host>/mcp` (an app inside an AI chat). Both use `src/mcp-core.ts`: the two protocol eras and MCP tasks with sealed ids. App mode adds `src/app-manifest.ts` (the app's manifest, and `AppHost`, one Durable Object per app host that caches it in memory), `src/app-session.ts` (`AppSession`, one SQLite-backed Durable Object per session, holding its event stream); new app sessions per client address are counted in `src/limits.ts` (`LimitsServer`).
 - `src/tokens.ts` generates and parses session ids, tokens and resume secrets, and derives what is stored in their place: verifier hashes, sealed tokens, the resume check value.
 - `public/` holds the landing and privacy pages, served as static assets before the Worker runs. `public/privacy.html` is generated from `PRIVACY.md` by `npm run privacy:html` at the repo root.
 
@@ -21,6 +22,10 @@ The Cloudflare Worker and Durable Object behind agentsocket.dev. Apps hold a Web
 | `GET /v1/t/<token>/tools.json` | The app's tools. |
 | `<METHOD> /v1/t/<token>/<path>` | Call a tool. Body up to 1 MiB. |
 | `GET /v1/t/<token>/_as_tasks/<id>` | Poll an async call. |
+| `POST /mcp` | The link door's tools over MCP. |
+| `POST /apps/<host>/mcp` | An app inside an AI chat: its open and listen tools and its loader page, from `https://<host>/.well-known/agent-socket-app.json`. |
+| `POST /apps/<host>/s/<session>/event`, `GET /apps/<host>/s/<session>/state` | The app's page posts events and asks whether the agent listens. Only from the page's own origin. |
+| `GET /apps/runtime.js` | The SDK's MCP App transport (`@agent-socket/sdk/mcp-app`), a static asset in `public/apps/`. |
 | `GET /_debug/health`, `POST /_debug/kill-ws/<id>[?end=1\|?hold=<ms>]`, `GET /_debug/state/<id>`, `POST /_debug/evict/<id>` | Only with `DEBUG=1`. |
 
 ## Configuration
@@ -32,9 +37,20 @@ The Cloudflare Worker and Durable Object behind agentsocket.dev. Apps hold a Web
 | `MAX_SYNC_TOOL_MS` | 30000 | How long a tool call waits for the app's reply before `504 tool_timeout`. |
 | `HEARTBEAT_TIMEOUT_MS` | 50000 | How long the app's socket may stay silent before the relay drops it and holds the session for resume. The SDK pings every 25 s. |
 | `RESUME_GRACE_MS` | 86400000 | How long a dropped app's session is held for resume (24 h), in Durable Object storage. `0` turns resume off. |
+| `APP_MANIFEST_TTL_MS` | 3600000 | How long an app's manifest is cached (an hour); a manifest that failed to load is retried after a minute at most. |
+| `APP_SESSIONS_PER_ADDRESS_HOUR` | 60 | New app sessions per client address in an hour, counted at the page's first event (opens store nothing and aren't capped). `0`: no limit. |
+| `APP_EVENTS_PER_MIN` | 60 | Events a session's page may post in a minute. `0`: no limit. |
+| `APP_EVENTS_MAX` | 200 | A session's rolling window of page events: older ones go. `0`: no limit. |
+| `APP_SESSION_MAX_BYTES` | 1048576 | …and of a session's bytes (1 MiB). `0`: no limit. |
+| `APP_EVENT_MAX_BYTES` | 65536 | One page event's body. `0`: the 1 MiB request cap. |
+| `APP_LISTEN_WAIT_MS` | 25000 | How long the listen tool waits when the client offers no MCP tasks. |
+| `APP_SESSION_TTL_MS` | 604800000 | An app session is deleted this long after its last event (7 days)… |
+| `APP_UNOPENED_TTL_MS` | 3600000 | …or this long after it was made, if its page never opened (1 hour). |
+| `MCP_TASK_SECRET` | unset (a secret) | Seals MCP task ids and app session ids. Without it `/mcp` offers no tasks and app mode answers an error. |
 | `DEBUG` | unset | `1` enables `/_debug/*`, `?force_session=` on `/v1/_ws` and extra logging. Local only: set it in `.dev.vars`, never in `wrangler.jsonc`. |
+| `APP_DEV_LOCALHOST` | unset | With `DEBUG=1`, `1` lets app hosts be `127.0.0.1:<port>` or `localhost:<port>` over http (the harness). Never in production. |
 
-Bindings: `RELAY` (the session Durable Object), `LIMITS` (one Durable Object per client address, used only when the optional session limits are set; `src/limits.ts`) and `WS_RATE_LIMIT` (100 `/v1/_ws` upgrades per 10 s per IP, per Cloudflare location). Optional limits in `vars`, off unless set: `SESSIONS_PER_IP_DAY`, `LIVE_SESSIONS_PER_IP`, `LINK_CALLS_PER_SEC`, `LINK_CALL_BURST`; the production env sets them. Fixed limits in the code: 50 tokens, 100 in-flight calls and 100 pending async tasks per session, 4 MiB WebSocket frames, 65,536-character `agents.md`, 10 s to register or resume. The full list, with what happens at each, is in [docs/protocol.md](../docs/protocol.md#limits).
+Bindings: `RELAY` (the link door's Durable Object), `APP_SESSION` and `APP_HOST` (app mode's), `LIMITS` (one Durable Object per client address: the optional session limits, and app mode's new sessions per hour; `src/limits.ts`) and `WS_RATE_LIMIT` (100 `/v1/_ws` upgrades per 10 s per IP, per Cloudflare location). Fixed limits in the code: 50 tokens, 100 in-flight calls and 100 pending async tasks per session, 4 MiB WebSocket frames, 65,536-character `agents.md`, 10 s to register or resume. The full list, with what happens at each, is in [docs/protocol.md](../docs/protocol.md#limits).
 
 Either Durable Object storage backend works: the hosted relay's class is key-value backed (created before SQLite-backed classes existed), the top-level config creates a SQLite-backed one, and the relay uses only the key-value storage API and alarms, which both support. `HARNESS_ENV=production npm run harness` runs the integration harness against the key-value-backed config locally.
 

@@ -17,6 +17,22 @@ export interface Env {
   // Seals MCP task ids (they would otherwise carry the link token). Unset:
   // /mcp answers slow calls with the 202 text instead of MCP tasks.
   MCP_TASK_SECRET?: string
+  // App mode (apps.ts): apps inside an AI chat.
+  APP_SESSION: DurableObjectNamespace<import("./app-session").AppSession>
+  APP_HOST: DurableObjectNamespace<import("./app-manifest").AppHost>
+  // Limits and times, in ms where named so; unset = the default, 0 turns a limit off.
+  APP_MANIFEST_TTL_MS?: string     // how long a manifest is cached (1 h)
+  APP_SESSIONS_PER_ADDRESS_HOUR?: string // new sessions a rolling hour per client address, counted at the page's first event (60)
+  APP_EVENTS_PER_MIN?: string      // page events per session per minute (60)
+  APP_EVENTS_MAX?: string          // the rolling window of page events per session (200)
+  APP_SESSION_MAX_BYTES?: string   // … and of a session's bytes (1 MiB)
+  APP_EVENT_MAX_BYTES?: string     // one page event's body (65536)
+  APP_LISTEN_WAIT_MS?: string      // how long a listen without MCP tasks waits (25000)
+  APP_SESSION_TTL_MS?: string      // a session is deleted this long after its last event (7 days)
+  APP_UNOPENED_TTL_MS?: string     // … or this long after it was made, if the page never opened (1 hour)
+  // Harness only, and only with DEBUG=1: app hosts may be 127.0.0.1:<port> over http.
+  APP_PAGE_ORIGINS?: string        // exact page origins of MCP Apps hosts beyond the known ones, comma-separated
+  APP_DEV_LOCALHOST?: string
 }
 
 // Tool definition (as sent in the register frame).
