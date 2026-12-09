@@ -44,6 +44,11 @@ test("results become MCP content: text, images out of data URLs, errors from 400
   assert.deepEqual(callResult(200, "plain"), { content: [{ type: "text", text: "plain" }], isError: false })
   assert.deepEqual(callResult(204, undefined), { content: [{ type: "text", text: "Done (204)." }], isError: false })
   assert.deepEqual(callResult(400, { error: "bad" }), { content: [{ type: "text", text: 'Error 400: {"error":"bad"}' }], isError: true })
+  // As the link door sends it: through JSON, so a Date is its ISO string.
+  assert.deepEqual(callResult(200, { at: new Date("2026-12-09T12:00:00Z") }).content[0], { type: "text", text: '{"at":"2026-12-09T12:00:00.000Z"}' })
+  // A data-URL image returned on its own is an image too.
+  const shot = callResult(200, "data:image/png;base64,iVBORw0KGgo=")
+  assert.deepEqual(shot.content, [{ type: "text", text: "[image 1, attached]" }, { type: "image", mimeType: "image/png", data: "iVBORw0KGgo=" }])
   const png = "iVBORw0KGgo="
   const r = callResult(200, { shot: `data:image/png;base64,${png}`, w: 1 })
   assert.deepEqual(r.content, [{ type: "text", text: '{"shot":"[image 1, attached]","w":1}' }, { type: "image", mimeType: "image/png", data: png }])

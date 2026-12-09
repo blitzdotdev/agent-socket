@@ -55,8 +55,9 @@ export function callResult(status: number, body: unknown): { content: Content[];
   const images: Content[] = []
   let text: string
   if (body === undefined || body === null) text = ""
-  else if (typeof body === "string") text = body
-  else text = JSON.stringify(pullImages(body, images))
+  else if (typeof body === "string") text = pullImages(body, images) as string
+  // Through JSON first, as the link door sends it (toJSON: a Date stays its ISO string).
+  else text = JSON.stringify(pullImages(JSON.parse(JSON.stringify(body)), images))
   if (status >= 400) text = `Error ${status}${text ? `: ${text}` : ""}`
   else if (!text) text = `Done (${status}).`
   return { content: [{ type: "text", text }, ...images], isError: status >= 400 }
