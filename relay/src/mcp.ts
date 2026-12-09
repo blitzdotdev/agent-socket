@@ -149,13 +149,13 @@ const linkTaskShape = (taskId: string, ref: TaskRef, status: "working" | "comple
 
 async function getTask(taskId: string, ref: TaskRef, origin: URL, forward: Forward): Promise<object> {
   const res = await forward(new Request(`${origin.origin}/v1/t/${ref.token}/_as_tasks/${ref.task}`))
-  if (res.status === 404) throw new TaskGone(`this task is gone: its result was read over an hour ago, or the session ended and was cleared`)
-  if (res.status === 202) {
-    // The relay's pending answer is {taskId, completed: false}; any other 202
-    // is the app's own final reply.
-    const body = (await res.clone().json().catch(() => null)) as { completed?: unknown } | null
-    if (body?.completed === false) return linkTaskShape(taskId, ref, "working", { statusMessage: "The app is still working on this call (for example, waiting for the user to approve it)." })
-  }
+  // The relay tags its own task answers (x-as-task-state); an app's result can
+  // be any status, 202 and 404 included.
+  const state = res.headers.get("x-as-task-state")
+  if (state === "unknown") throw new TaskGone(`this task is gone: its result was read over an hour ago, or the session ended and was cleared`)
+  if (state === "pending") return linkTaskShape(taskId, ref, "working", { statusMessage: "The app is still working on this call (for example, waiting for the user to approve it)." })
+  // Refused before the task was looked up (the link's call rate): poll again later.
+  if (state === null && res.status === 429) return linkTaskShape(taskId, ref, "working", { statusMessage: "Polling too fast for this link; the call may still be running." })
   // Anything else is the outcome: the app's result, or why there is none (a
   // revoked link, an ended session) as an error result.
   return linkTaskShape(taskId, ref, "completed", { result: await toResult(res), statusMessage: "The app finished this call." })
