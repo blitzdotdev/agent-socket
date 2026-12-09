@@ -34,6 +34,8 @@ The relay is then at `https://agent-socket-relay.<your-subdomain>.workers.dev`. 
 
 For a non-interactive deploy, set `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` instead of running `wrangler login` (see `.env.example` for the token scopes).
 
+For MCP tasks on `/mcp` (slow calls handed to clients that poll them, such as claude.ai), set a random secret once: `openssl rand -base64 32 | npx wrangler secret put MCP_TASK_SECRET --env=""`. Without it, `/mcp` answers slow calls with the 202 text and `task_result`.
+
 ### Use your own domain
 
 Add a route at the top level of `relay/wrangler.jsonc`. The zone must be on the same Cloudflare account.

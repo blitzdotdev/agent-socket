@@ -41,7 +41,7 @@ const worker = {
 
     // MCP tools for agents whose harness blocks web requests; each call is
     // sent back through this same routing as /v1/t/<token>/….
-    if (pathname === "/mcp") return handleMcp(req, (inner) => worker.fetch(inner, env))
+    if (pathname === "/mcp") return handleMcp(req, (inner) => worker.fetch(inner, env), { taskSecret: env.MCP_TASK_SECRET })
 
     // ── Debug endpoints (DEBUG=1 only) ─────────────────────────────
     if (env.DEBUG === "1" && pathname.startsWith("/_debug/")) {

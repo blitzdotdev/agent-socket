@@ -14,6 +14,9 @@ export interface Env {
   LINK_CALLS_PER_SEC?: string
   LINK_CALL_BURST?: string
   DEBUG?: string
+  // Seals MCP task ids (they would otherwise carry the link token). Unset:
+  // /mcp answers slow calls with the 202 text instead of MCP tasks.
+  MCP_TASK_SECRET?: string
 }
 
 // Tool definition (as sent in the register frame).

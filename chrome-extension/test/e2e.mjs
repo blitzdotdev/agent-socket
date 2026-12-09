@@ -870,6 +870,13 @@ async function main() {
       const stored = await popupPage.evaluate(() => chrome.storage.local.get("copy_prefix"))
       await testPage.bringToFront()
       if (back !== DEFAULT_COPY_PREFIX || "copy_prefix" in stored) throw new Error(`after Default: ${back} ${JSON.stringify(stored)}`)
+      // Save with the default text in the field keeps the setting unset.
+      await popupPage.bringToFront()
+      await popupPage.click("#save-copy-prefix")
+      await popupPage.waitForFunction(() => document.querySelector("#save-copy-prefix").textContent === "Saved")
+      const afterSave = await popupPage.evaluate(() => chrome.storage.local.get("copy_prefix"))
+      await testPage.bringToFront()
+      if ("copy_prefix" in afterSave) throw new Error(`Save of the default stored it: ${JSON.stringify(afterSave)}`)
     })
 
     // ── 11. Session timer + site lock ──────────────────────────────

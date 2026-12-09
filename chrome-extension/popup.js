@@ -504,7 +504,9 @@ anyDefault.addEventListener("change", () => chrome.storage.local.set({ default_a
 activityLevel.addEventListener("change", () => chrome.storage.local.set({ activity_level: activityLevel.value }))
 saveCopyPrefixBtn.addEventListener("click", async () => {
   copyPrefixInput.value = copyPrefixInput.value.replace(/\s+/g, " ").trim().slice(0, COPY_PREFIX_MAX)
-  await chrome.storage.local.set({ copy_prefix: copyPrefixInput.value })
+  // The default text stays "unset", so a later default reaches this user too.
+  if (copyPrefixInput.value === DEFAULT_COPY_PREFIX) await chrome.storage.local.remove("copy_prefix")
+  else await chrome.storage.local.set({ copy_prefix: copyPrefixInput.value })
   saveCopyPrefixBtn.textContent = "Saved"
   setTimeout(() => (saveCopyPrefixBtn.textContent = "Save"), 1500)
 })

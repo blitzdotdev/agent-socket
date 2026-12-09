@@ -34,6 +34,7 @@ const SCENARIOS_DIR = join(__dirname, "scenarios")
 // 68-hosted-limits boots its own relay with small ones.
 const BOOT_VARS = {
   DEBUG: "1", MAX_SYNC_TOOL_MS: "3000", HEARTBEAT_TIMEOUT_MS: "15000", RESUME_GRACE_MS: "3000",
+  MCP_TASK_SECRET: "harness-only-mcp-task-secret",
   SESSIONS_PER_IP_DAY: "0", LIVE_SESSIONS_PER_IP: "0", LINK_CALLS_PER_SEC: "0",
 }
 

@@ -80,6 +80,11 @@ const MAX_AGENTS_MD_BYTES = 64 * 1024
 // `task_complete` frames with arbitrary IDs and bodies and grow the session's
 // memory and storage without bound.
 const MAX_TASKS_PER_SESSION = 100
+// A finished task result stays readable this long after its first read, so a
+// client that repeats a poll (a lost reply, an MCP tasks/get) still gets it.
+// Read results don't count toward MAX_TASKS_PER_SESSION; at most that many
+// are kept, oldest read first out.
+const READ_KEEP_MS = 3_600_000
 // UTF-8 bytes of the result body as JSON; also keeps a stored task under the
 // 128 KiB value cap of a key-value-backed Durable Object.
 const MAX_TASK_BODY_BYTES = 64 * 1024
@@ -137,6 +142,8 @@ interface PendingTask {
   completed: boolean
   /** Handler-supplied content-type for non-JSON responses (HTML, text, etc.). */
   contentType?: string
+  /** When the finished result was first read; it stays readable for READ_KEEP_MS after. */
+  readAt?: number
 }
 
 interface SessionMeta {
@@ -165,6 +172,7 @@ interface StoredTask {
   completed: boolean
   contentType?: string
   body?: Uint8Array
+  readAt?: number
 }
 
 // Per-socket state, kept by the runtime with the socket (survives
@@ -266,7 +274,7 @@ export class RelayServer extends Server<Env> {
       } else if (k.startsWith("k:")) {
         const t = v as StoredTask
         const body = t.body ? JSON.parse(new TextDecoder().decode(t.body)) : undefined
-        this.tasks.set(k.slice(2), { status: t.status, completed: t.completed, body, contentType: t.contentType })
+        this.tasks.set(k.slice(2), { status: t.status, completed: t.completed, body, contentType: t.contentType, ...(t.readAt ? { readAt: t.readAt } : {}) })
       }
     }
     // An app socket survives hibernation; a restart or eviction drops it.
@@ -450,6 +458,26 @@ export class RelayServer extends Server<Env> {
   // until they are durable (if a write fails, the object is reset instead).
   private write(p: Promise<unknown>): void {
     p.catch((e) => console.error(`[DO] storage write failed sessionId=${this.sessionId}:`, e))
+  }
+
+  private unreadTasks(): number {
+    let n = 0
+    for (const t of this.tasks.values()) if (!t.readAt) n++
+    return n
+  }
+
+  // Drops read results older than READ_KEEP_MS, and the oldest read ones
+  // beyond MAX_TASKS_PER_SESSION.
+  private purgeReadTasks(): void {
+    const now = Date.now()
+    const read = [...this.tasks.entries()].filter(([, t]) => t.readAt).sort((a, b) => a[1].readAt! - b[1].readAt!)
+    const drop = read.filter(([, t]) => now - t.readAt! > READ_KEEP_MS).map(([id]) => id)
+    const keep = read.length - drop.length
+    if (keep > MAX_TASKS_PER_SESSION) drop.push(...read.filter(([id]) => !drop.includes(id)).slice(0, keep - MAX_TASKS_PER_SESSION).map(([id]) => id))
+    for (const id of drop) {
+      this.tasks.delete(id)
+      this.write(this.ctx.storage.delete(`k:${id}`))
+    }
   }
 
   private failPending(message: string, code: ErrorCode = "app_offline", status = 503): void {
@@ -851,15 +879,18 @@ export class RelayServer extends Server<Env> {
         p.resolve(errorResponse("protocol_error", "invalid taskId (use [A-Za-z0-9_-]{1,64})", 502))
         return
       }
-      if (this.tasks.size >= MAX_TASKS_PER_SESSION) {
+      this.purgeReadTasks()
+      if (this.unreadTasks() >= MAX_TASKS_PER_SESSION) {
         p.resolve(errorResponse("too_many_tasks", `max ${MAX_TASKS_PER_SESSION} pending tasks per session`, 503))
         return
       }
       this.tasks.set(msg.taskId, { status: 0, body: undefined, completed: false })
       this.write(this.ctx.storage.put(`k:${msg.taskId}`, { status: 0, completed: false } satisfies StoredTask))
+      // x-as-task marks a real async start (the agent polls /_as_tasks/<id>),
+      // as opposed to an app's own reply that happens to be a 202 with a taskId.
       p.resolve(new Response(JSON.stringify({ taskId: msg.taskId }), {
         status: 202,
-        headers: { "content-type": "application/json; charset=utf-8" },
+        headers: { "content-type": "application/json; charset=utf-8", "x-as-task": msg.taskId },
       }))
       return
     }
@@ -999,6 +1030,7 @@ export class RelayServer extends Server<Env> {
     }
     if (userPath.startsWith("/_as_tasks/")) {
       const taskId = userPath.slice("/_as_tasks/".length)
+      this.purgeReadTasks()
       const task = this.tasks.get(taskId)
       if (!task) return errorResponse("not_found", "task unknown", 404)
       if (!task.completed) {
@@ -1017,12 +1049,13 @@ export class RelayServer extends Server<Env> {
         task.body ?? null,
         task.contentType ? { "content-type": task.contentType } : undefined,
       )
-      // Single-read consumption: free the slot once a completed task has been
-      // delivered. Without this the session's tasks pile up and, once
-      // MAX_TASKS_PER_SESSION completed tasks accumulate, the cap check on the
-      // 202 path permanently bricks the session's async path.
-      this.tasks.delete(taskId)
-      this.write(this.ctx.storage.delete(`k:${taskId}`))
+      // Delivered: the slot is freed for the cap (read results don't count),
+      // and the result stays readable for READ_KEEP_MS for a repeated poll.
+      if (!task.readAt) {
+        task.readAt = Date.now()
+        const body = new TextEncoder().encode(JSON.stringify(task.body ?? null))
+        this.write(this.ctx.storage.put(`k:${taskId}`, { status: task.status, completed: true, body, readAt: task.readAt, ...(task.contentType !== undefined ? { contentType: task.contentType } : {}) } satisfies StoredTask))
+      }
       return resp
     }
     if (userPath.startsWith("/_as_")) {
