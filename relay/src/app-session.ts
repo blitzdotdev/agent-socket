@@ -1,8 +1,8 @@
 // AppSession: one Durable Object per session of an app inside an AI chat
 // (apps.ts), SQLite-backed, named by the session id (sealed by the relay:
-// apps.ts checks it before it reaches this object). The open tool stores
-// nothing; the table is made by the first listen or the first page event (the
-// worker counts a page's first event against its address). It holds the
+// apps.ts checks it before it reaches this object). Open and listen store
+// nothing; the table is made by the page's first event (the worker counts it
+// against the page's address; a listen before it waits in memory). It holds the
 // session's event stream in one table:
 //
 //   events (seq INTEGER PRIMARY KEY, kind TEXT, data TEXT, at INTEGER)
@@ -48,6 +48,11 @@ type Row = { seq: number; kind: string; data: string; at: number }
 export class AppSession extends DurableObject<Env> {
   private host: string | null = null
   private recent: number[] = []
+  // A listen before the page's first event: kept in memory, so a session
+  // stores nothing until that event, which is counted per client address
+  // (open and listen are called from the chat's servers). The agent's polls
+  // keep the object, and so this, in memory; a listen task waits from seq 0.
+  private early: { until: number; task: boolean } | null = null
 
   private get sql(): SqlStorage { return this.ctx.storage.sql }
 
@@ -117,6 +122,7 @@ export class AppSession extends DurableObject<Env> {
   }
 
   private isListening(): boolean {
+    if (!this.exists()) return !!this.early && Date.now() < this.early.until
     const listen = this.sql.exec<Row>("SELECT seq, data FROM events WHERE kind = 'listen' ORDER BY seq DESC LIMIT 1").toArray()[0]
     if (!listen) return false
     const d = JSON.parse(listen.data) as { until: number; woken?: boolean }
@@ -135,7 +141,10 @@ export class AppSession extends DurableObject<Env> {
     // listen already made the table (open → listen → the page's first event is the usual order).
     if (owner === null || !this.meta().paged) {
       if (!start) return { ok: false, new: true }
-      if (owner === null) this.start(host)
+      if (owner === null) {
+        this.start(host)
+        if (this.early) { this.append("listen", JSON.stringify(this.early)); this.early = null }
+      }
       this.setMeta({ paged: true })
     }
     // Counted in memory, not from the rows: the rolling window deletes rows. An evicted object forgets, which lets a few more through.
@@ -160,26 +169,36 @@ export class AppSession extends DurableObject<Env> {
   /** The agent listens from here on, until `until` (or a wake event). Only the latest listen is kept. */
   listen(host: string, until: number, task: boolean): ListenResult {
     const owner = this.owner()
-    if (owner === null) this.start(host)
-    else if (owner !== host) return { ok: false, message: "no such session: it ended, or the id is wrong. Open the app again." }
+    if (owner === null) { this.early = { until, task }; return { ok: true, seq: 0 } }
+    if (owner !== host) return { ok: false, message: "no such session: it ended, or the id is wrong. Open the app again." }
     this.sql.exec("DELETE FROM events WHERE kind = 'listen'")
     return { ok: true, seq: this.append("listen", JSON.stringify({ until, task })) }
   }
 
   /**
-   * The wake events after seq `after` (at most 20); null when the session holds nothing (a listen always
-   * makes the table, so for a listen task that means the session expired) or is another app's.
+   * The wake events after seq `after` (at most 20). Null when the session ended or is another app's: one that
+   * stores nothing yet (no page event) ends APP_UNOPENED_TTL_MS after `made`, when it was opened.
    */
-  wake(host: string, after: number): AppEvent[] | null {
-    if (this.owner() !== host) return null
-    return this.sql.exec<Row>(`SELECT seq, kind, data, at FROM events WHERE seq > ? AND kind IN (${WAKE_SQL}) ORDER BY seq LIMIT ${MAX_WAKE_EVENTS}`, after)
+  wake(host: string, after: number, made: number): AppEvent[] | null {
+    const owner = this.owner()
+    if (owner === null) return Date.now() < made + envNum(this.env.APP_UNOPENED_TTL_MS, HOUR_MS) ? [] : null
+    if (owner !== host) return null
+    const events = this.sql.exec<Row>(`SELECT seq, kind, data, at FROM events WHERE seq > ? AND kind IN (${WAKE_SQL}) ORDER BY seq LIMIT ${MAX_WAKE_EVENTS}`, after)
       .toArray().map((r) => ({ seq: r.seq, kind: r.kind, data: r.data, at: r.at }))
+    if (events.length) return events
+    // This listen was woken, but the window has since dropped the event: still done.
+    const listen = this.sql.exec<Row>("SELECT seq, data FROM events WHERE kind = 'listen'").toArray()[0]
+    const woken = !!listen && (JSON.parse(listen.data) as { woken?: boolean }).woken
+    if (woken && (listen!.seq === after || after === 0)) {
+      return [{ seq: listen!.seq, kind: "trimmed", data: JSON.stringify({ text: "Something happened, but the session's event window has dropped it since. Look at the app." }), at: Date.now() }]
+    }
+    return []
   }
 
   /** Whether the agent listens now; null when the session is another app's. */
   listening(host: string): boolean | null {
     const owner = this.owner()
-    if (owner === null) return false
+    if (owner === null) return this.isListening()
     return owner === host ? this.isListening() : null
   }
 

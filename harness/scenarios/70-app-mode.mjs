@@ -209,6 +209,14 @@ export default async function () {
     a.equal((await postEvent(counter.host, many[0], { kind: "host" }, { ip: "203.0.113.7" })).status, 200, "a later event of a session already started isn't counted again")
     a.equal((await postEvent(counter.host, many[40], { kind: "host" }, { ip: "198.51.100.9" })).status, 200, "another address may still start it")
 
+    // ── A listen task whose wake event the window has since dropped is still completed ──
+    const trimS = (await c.call("open_counter", {})).structuredContent.session
+    const trimT = await c.call("counter_listen", { session: trimS }, { tasks: true })
+    await postEvent(counter.host, trimS, { kind: "opened", text: "opened" })
+    for (let i = 0; i < 12; i++) await postEvent(counter.host, trimS, { kind: "host", data: { i } })   // the window (10) drops "opened"
+    const trimG = (await c.modern("tasks/get", { taskId: trimT.taskId })).json?.result
+    a.ok(trimG?.status === "completed" && /dropped it/.test(textOf(trimG.result)), "a listen woken by an event the window dropped since → still completed, not working again", { trimG })
+
     // ── Expiry by alarm: a session never opened after APP_UNOPENED_TTL_MS (8 s), one opened APP_SESSION_TTL_MS (15 s) after its last event ──
     const quiet = (await c.call("open_counter", {})).structuredContent.session
     const quietTask = await c.call("counter_listen", { session: quiet }, { tasks: true })
