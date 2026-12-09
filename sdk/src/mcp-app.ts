@@ -75,6 +75,8 @@ export type App = LinkApp | McpApp
 
 const INIT_TIMEOUT_MS = 2000
 const TOOL_ANSWER_MS = 40_000
+// The timeout's side of the race: a symbol, so no handler result can be taken for it.
+const LATE = Symbol("late")
 const LISTEN_REFRESH_MS = 30_000
 const WAKE_KINDS = new Set(["opened", "action", "message", "result"])
 const MAX_EVENT_TEXT = 4000  // the relay's cap on an event's text
@@ -188,7 +190,7 @@ html, body { margin: 0; }
   padding: var(--as-safe-top, 0) var(--as-safe-right, 0) var(--as-safe-bottom, 0) var(--as-safe-left, 0); }
 :root.as-mode-full #as-root { height: 100vh; height: 100dvh; }
 .as-card { display: none; align-items: center; gap: 14px; padding: 14px 16px; background: var(--as-bg); }
-:root.as-mode-card .as-card { display: flex; }
+:root.as-mode-card .as-card, :root.as-failed .as-card { display: flex; }
 .as-app { flex: 1; min-height: 0; position: relative; }
 /* In the card the app stays alive off screen, at a size it can draw at. */
 :root.as-mode-card .as-app { position: fixed; left: -10000px; top: 0; width: 960px; height: 640px; flex: none; }
@@ -350,6 +352,7 @@ class McpAppDoor implements McpApp {
     if (this.phase !== "card" && this.phase !== "failed") return
     // Before the open tool's result arrives the app would start without its options and session.
     if (!this.session) return
+    document.documentElement.classList.remove("as-failed")
     this.phase = "opening"
     this.cardInfo()
     await this.requestMode("fullscreen")
@@ -363,6 +366,9 @@ class McpAppDoor implements McpApp {
       this.phase = "failed"
       this.failure = String((e as { message?: string })?.message ?? e).slice(0, 300)
       this.inlineApp = false
+      // The card says why and offers Open again: back to inline, and shown even if the host keeps fullscreen.
+      document.documentElement.classList.add("as-failed")
+      if (this.isFull()) await this.requestMode("inline")
       this.layout()
       this.cardInfo()
       return
@@ -428,7 +434,7 @@ class McpAppDoor implements McpApp {
       method: (p.tool.method ?? "POST").toUpperCase(), path: p.tool.path, body: JSON.stringify(args), headers: { "content-type": "application/json" },
     }))
     let timer: ReturnType<typeof setTimeout> | undefined
-    const late = new Promise<"late">((r) => { timer = setTimeout(() => r("late"), TOOL_ANSWER_MS) })
+    const late = new Promise<typeof LATE>((r) => { timer = setTimeout(() => r(LATE), TOOL_ANSWER_MS) })
     let out: unknown
     try {
       out = await Promise.race([run, late])
@@ -437,7 +443,7 @@ class McpAppDoor implements McpApp {
       return err(String((e as { message?: string })?.message ?? e))
     }
     clearTimeout(timer)
-    if (out === "late") {
+    if (out === LATE) {
       // claude.ai gives up at about 45 s: answer now, and send the outcome as a result event when it comes.
       err(`Still running after ${TOOL_ANSWER_MS / 1000} s (the page is ${document.visibilityState}${document.visibilityState === "hidden" ? ": a page off screen draws no frames, so work that waits for one stalls" : ""}). ` +
         `It goes on; its outcome comes as a result event (${this.listenTool} wakes you with it).`)

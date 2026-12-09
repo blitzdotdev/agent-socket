@@ -17,12 +17,13 @@
 // Needs Chromium (CHROMIUM_PATH, default /usr/bin/chromium); SKIP without it.
 
 import fs from "node:fs"
+import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import puppeteer from "puppeteer-core"
 import { Assert } from "../lib/assert.mjs"
 import { RELAY_HTTP, needsDebug, until } from "../lib/relay.mjs"
-import { serveApp, appClient, textOf, sleep } from "../lib/apps.mjs"
+import { serveApp, appClient, goodManifest, textOf, sleep } from "../lib/apps.mjs"
 import { openFakeHost, webContext, CHROME_ARGS } from "../lib/fake-claude-host.mjs"
 
 const CHROMIUM_PATH = process.env.CHROMIUM_PATH ?? "/usr/bin/chromium"
@@ -136,6 +137,38 @@ export default async function () {
     await until(() => chat2.H(() => window.H.messages.some((m) => /The person opened Counter/.test(m.content?.text))), "opened by ui/message", 10_000)
     a.pass("with nobody listening, opened goes as ui/message")
     await chat2.page.close()
+
+    // ── A boot that fails in fullscreen, then works; a handler whose result is the string "late" ──
+    const faultyDir = fs.mkdtempSync(path.join(os.tmpdir(), "as-faulty-"))
+    fs.writeFileSync(path.join(faultyDir, "app.js"), `(async () => {
+  let tries = 0
+  await AgentSocket.connect({ baseUrl: "https://agentsocket.dev", appId: "faulty", agentsMd: "# Faulty",
+    tools: [{ path: "/word", description: "Answers the word late.", handler: () => "late" }],
+    boot: (el) => { tries++; if (tries === 1) throw new Error("the model failed to load"); el.textContent = "booted" } })
+})()`)
+    const faulty = await serveApp({ dir: faultyDir, manifest: goodManifest({ name: "faulty", title: "Faulty", card: { title: "Faulty" }, csp: { connectDomains: [], resourceDomains: [] }, open: { description: "Open it.", inputSchema: { type: "object" } } }) })
+    try {
+      const fc = appClient(faulty.host)
+      const fRes = (await fc.modern("resources/read", { uri: "ui://faulty/app" })).json.result.contents[0]
+      const chat3 = await openFakeHost(browser, { resource: fRes, toolResult: await fc.call("open_faulty", {}), context: webContext() })
+      await until(async () => !!chat3.appFrame() && await chat3.appFrame().$(".as-open").then(Boolean), "the faulty app's card", 10_000)
+      const f3 = chat3.appFrame()
+      await f3.click(".as-open")
+      await until(() => f3.evaluate(() => document.documentElement.classList.contains("as-failed")), "the failed boot", 10_000)
+      const failed = await f3.evaluate(() => ({ cardShown: document.querySelector(".as-card").offsetHeight > 0, sub: document.querySelector(".as-sub").textContent,
+        openShown: document.querySelector(".as-open").offsetHeight > 0, full: document.documentElement.classList.contains("as-mode-full") }))
+      a.ok(failed.cardShown && failed.openShown && /Could not start: the model failed to load/.test(failed.sub) && !failed.full, "a boot that fails in fullscreen: back inline, the card says why, Open is there", { failed })
+      a.equal(await chat3.H(() => window.H.modeRequests), ["fullscreen", "inline"], "the page asked for fullscreen, then inline after the failure")
+      await f3.click(".as-open")
+      await until(() => f3.evaluate(() => document.querySelector(".as-app").textContent === "booted"), "the second boot", 10_000)
+      a.equal(await f3.evaluate(() => document.documentElement.classList.contains("as-failed")), false, "Open again: it boots, the failure is cleared")
+      const word = await chat3.H(() => window.H.call("tools/call", { name: "word", arguments: {} }))
+      a.ok(!word.result?.isError && /late/.test(word.result?.content?.[0]?.text ?? "") && !/Still running/.test(word.result?.content?.[0]?.text ?? ""), "a handler returning the string \"late\" is its result, not the timeout", { word })
+      await chat3.page.close()
+    } finally {
+      await faulty.close()
+      fs.rmSync(faultyDir, { recursive: true, force: true })
+    }
 
     // ── The link door: the same app.js in a plain page ──
     const page = await browser.newPage()
