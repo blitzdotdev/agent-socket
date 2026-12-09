@@ -111,6 +111,16 @@ export default async function () {
     const cancel = await rpc("tasks/cancel", { taskId: t.taskId })
     a.ok(cancel.error && /can't cancel/.test(cancel.error.message), "tasks/cancel → an error saying the call can't be stopped from here", { r: cancel })
     a.equal((await rpc("tasks/get", { taskId: "as2." + "A".repeat(60) })).error?.code, -32602, "tasks/get of a forged task id → -32602")
+    // A link-task id sealed the way PR #5's build did (no associated data) still opens, so tasks in flight across the deploy keep working.
+    await rpc("tools/call", { name: "call", arguments: { link: link.url, path: "/slow", body: {} }, _meta: taskMeta })
+    const legacyKey = await crypto.subtle.importKey("raw", await crypto.subtle.digest("SHA-256", new TextEncoder().encode("agent-socket mcp task id\nharness-only-mcp-task-secret")), "AES-GCM", false, ["encrypt"])
+    const iv = crypto.getRandomValues(new Uint8Array(12))
+    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, legacyKey, new TextEncoder().encode(JSON.stringify([link.token, pending, Date.now()]))))
+    const legacyId = "as2." + Buffer.from([...iv, ...ct]).toString("base64url")
+    a.equal((await rpc("tasks/get", { taskId: legacyId })).result?.status, "working", "a link-task id from before the kind was sealed in (PR #5's build) still opens")
+    session.completeTask(pending, { status: 200, body: { done: "legacy id" } })
+    await new Promise((r) => setTimeout(r, 150))
+    a.ok(/legacy id/.test((await rpc("tasks/get", { taskId: legacyId })).result?.result?.content?.[0]?.text ?? ""), "… and completes with the result")
     // An app that finishes with its own 202: completed, with its body (not "working").
     const t2 = (await rpc("tools/call", { name: "call", arguments: { link: link.url, path: "/slow", body: {} }, _meta: taskMeta })).result
     session.completeTask(pending, { status: 202, body: { final: "a 202 result" } })
