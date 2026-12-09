@@ -127,6 +127,12 @@ export default async function () {
     await new Promise((r) => setTimeout(r, 150))
     const f202 = await rpc("tasks/get", { taskId: t2.taskId })
     a.ok(f202.result?.status === "completed" && /a 202 result/.test(f202.result.result?.content?.[0]?.text ?? ""), "a task finished with the app's own 202 → completed with its body", { r: f202.result })
+    // …and with the app's own 404: the result, not "task gone".
+    const t404 = (await rpc("tools/call", { name: "call", arguments: { link: link.url, path: "/slow", body: {} }, _meta: taskMeta })).result
+    session.completeTask(pending, { status: 404, body: { missing: "the app's own 404" } })
+    await new Promise((r) => setTimeout(r, 150))
+    const f404 = await rpc("tasks/get", { taskId: t404.taskId })
+    a.ok(f404.result?.status === "completed" && /the app's own 404/.test(f404.result.result?.content?.[0]?.text ?? ""), "a task finished with the app's own 404 → completed with its body, not 'task gone'", { r: f404 })
     // A tool whose own reply is a 202 mentioning a taskId stays a plain result.
     const q = await rpc("tools/call", { name: "call", arguments: { link: link.url, path: "/queued", body: {} }, _meta: taskMeta })
     a.ok(q.result && q.result.resultType !== "task" && /job-42/.test(q.result.content?.[0]?.text ?? ""), "an app's own 202 with a taskId in its body is not taken for an async start", { r: q.result })
