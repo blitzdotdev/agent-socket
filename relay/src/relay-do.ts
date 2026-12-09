@@ -390,16 +390,17 @@ export class RelayServer extends Server<Env> {
   // the session is held until meta.heldUntil so the app can resume.
   // Doesn't wait for onClose: a dead peer may never complete the handshake.
   private detachApp(code?: number, reason?: string, holdMs?: number): void {
+    const graceMs = holdMs ?? parseInt(this.env.RESUME_GRACE_MS || String(DEFAULT_RESUME_GRACE_MS), 10)
+    // Nothing to hold: end it while appWs still carries the socket's limit key.
+    if (this.meta === null || !(graceMs > 0)) {
+      this.endSession(code, reason)
+      return
+    }
     if (code !== undefined) {
       try { this.appWs?.close(code, reason) } catch {}
     }
     this.appWs = null
     this.failPending("App's WebSocket dropped")
-    const graceMs = holdMs ?? parseInt(this.env.RESUME_GRACE_MS || String(DEFAULT_RESUME_GRACE_MS), 10)
-    if (this.meta === null || !(graceMs > 0)) {
-      this.endSession()
-      return
-    }
     const now = Date.now()
     this.meta = { ...this.meta, heldUntil: now + graceMs, detachedAt: now }
     this.write(this.ctx.storage.put("m", this.meta))
@@ -1032,13 +1033,16 @@ export class RelayServer extends Server<Env> {
       const taskId = userPath.slice("/_as_tasks/".length)
       this.purgeReadTasks()
       const task = this.tasks.get(taskId)
-      if (!task) return errorResponse("not_found", "task unknown", 404)
+      // x-as-task-state tells the relay's own answers apart from the app's
+      // result (which can be any status, 202 and 404 included); /mcp reads it.
+      if (!task) return errorResponse("not_found", "task unknown", 404, { "x-as-task-state": "unknown" })
       if (!task.completed) {
         return new Response(JSON.stringify({ taskId, completed: false }), {
           status: 202,
           headers: {
             "content-type": "application/json; charset=utf-8",
             "x-content-type-options": "nosniff",
+            "x-as-task-state": "pending",
           },
         })
       }
@@ -1049,6 +1053,7 @@ export class RelayServer extends Server<Env> {
         task.body ?? null,
         task.contentType ? { "content-type": task.contentType } : undefined,
       )
+      resp.headers.set("x-as-task-state", "done")
       // Delivered: the slot is freed for the cap (read results don't count),
       // and the result stays readable for READ_KEEP_MS for a repeated poll.
       if (!task.readAt) {
