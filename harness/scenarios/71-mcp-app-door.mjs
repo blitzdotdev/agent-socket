@@ -154,7 +154,10 @@ export default async function () {
       await until(async () => !!chat3.appFrame() && await chat3.appFrame().$(".as-open").then(Boolean), "the faulty app's card", 10_000)
       const f3 = chat3.appFrame()
       await f3.click(".as-open")
-      await until(() => f3.evaluate(() => document.documentElement.classList.contains("as-failed")), "the failed boot", 10_000)
+      await until(() => f3.evaluate(() => document.documentElement.classList.contains("as-failed") && /Could not start/.test(document.querySelector(".as-sub").textContent)), "the failed boot's card", 10_000)
+      a.ok(await f3.evaluate(() => document.querySelector(".as-card").offsetHeight > 0), "the card with the reason shows at once, even before the host answers the inline request")
+      // Back inline once the host answers the page's request (it is async).
+      await until(() => f3.evaluate(() => !document.documentElement.classList.contains("as-mode-full")), "back inline after the failure", 10_000)
       const failed = await f3.evaluate(() => ({ cardShown: document.querySelector(".as-card").offsetHeight > 0, sub: document.querySelector(".as-sub").textContent,
         openShown: document.querySelector(".as-open").offsetHeight > 0, full: document.documentElement.classList.contains("as-mode-full") }))
       a.ok(failed.cardShown && failed.openShown && /Could not start: the model failed to load/.test(failed.sub) && !failed.full, "a boot that fails in fullscreen: back inline, the card says why, Open is there", { failed })

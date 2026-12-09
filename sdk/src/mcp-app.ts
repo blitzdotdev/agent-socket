@@ -366,7 +366,8 @@ class McpAppDoor implements McpApp {
       this.phase = "failed"
       this.failure = String((e as { message?: string })?.message ?? e).slice(0, 300)
       this.inlineApp = false
-      // The card says why and offers Open again: back to inline, and shown even if the host keeps fullscreen.
+      // The card says why and offers Open again, at once (shown even while the host is in fullscreen), then back to inline.
+      this.cardInfo()
       document.documentElement.classList.add("as-failed")
       if (this.isFull()) await this.requestMode("inline")
       this.layout()
