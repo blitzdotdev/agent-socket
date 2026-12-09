@@ -25,6 +25,7 @@ import type { Env } from "./types"
 import { SESSION_ID_RE, generateSessionId, parseAgentToken } from "./tokens"
 import { errorResponse } from "./errors"
 import { handleMcp } from "./mcp"
+import { readBodyCapped } from "./body"
 
 export { RelayServer, LimitsServer }
 
@@ -140,27 +141,6 @@ function refuseSocket(code: number, reason: string): Response {
 }
 
 export default worker
-
-// Returns the body, or null once it exceeds `max` bytes.
-async function readBodyCapped(stream: ReadableStream<Uint8Array>, max: number): Promise<ArrayBuffer | null> {
-  const reader = stream.getReader()
-  const chunks: Uint8Array[] = []
-  let size = 0
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    size += value.byteLength
-    if (size > max) {
-      await reader.cancel().catch(() => {})
-      return null
-    }
-    chunks.push(value)
-  }
-  const buf = new Uint8Array(size)
-  let off = 0
-  for (const c of chunks) { buf.set(c, off); off += c.byteLength }
-  return buf.buffer
-}
 
 // ────────────────────────────────────────────────────────────────────
 // Debug endpoints — only when DEBUG=1. Never enabled in prod wrangler.jsonc.
