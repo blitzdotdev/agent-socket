@@ -57,7 +57,7 @@ export async function handleApps(req: Request, env: Env): Promise<Response> {
   const serverUrl = `${url.origin}/apps/${host}/mcp`
   if (m[2]) return appMcp(req, env, host, serverUrl)
   const session = m[3]!
-  if (!(await sessionOk(session, host, await taskKey(env.MCP_TASK_SECRET)))) return errorResponse("not_found", "no such session (the id is wrong)", 404)
+  if ((await sessionOk(session, host, await taskKey(env.MCP_TASK_SECRET))) === null) return errorResponse("not_found", "no such session (the id is wrong)", 404)
   return pageEndpoint(req, env, host, session, m[4] as "event" | "state", await pageOrigins(serverUrl, env))
 }
 
@@ -110,10 +110,11 @@ async function appMcp(req: Request, env: Env, host: string, serverUrl: string): 
 interface App { env: Env; host: string; man: Manifest; key: CryptoKey; relay: string; uri: string; listen: string; waitMs: number }
 
 /** The session id is one this relay sealed for this app. */
-async function sessionOk(session: unknown, host: string, key: CryptoKey | null): Promise<boolean> {
-  if (typeof session !== "string" || !SESSION_RE.test(session) || !key) return false
+// The time the session was opened (from its sealed id) if it's this app's, else null.
+async function sessionOk(session: unknown, host: string, key: CryptoKey | null): Promise<number | null> {
+  if (typeof session !== "string" || !SESSION_RE.test(session) || !key) return null
   const parts = await openTaskId(SESSION_PREFIX, session, key)
-  return !!parts && parts[0] === host && typeof parts[1] === "number"
+  return parts && parts[0] === host && typeof parts[1] === "number" ? parts[1] : null
 }
 
 function tools(app: App): object[] {
@@ -172,13 +173,14 @@ async function answer(m: Rpc, app: App, serverUrl: string): Promise<object> {
     case "tasks/cancel": {
       const parts = await openTaskId(LISTEN_PREFIX, m.params?.taskId, app.key)
       const [session, after, created] = parts ?? []
-      if (!(await sessionOk(session, app.host, app.key)) || typeof session !== "string" || typeof after !== "number" || typeof created !== "number") {
+      const made = await sessionOk(session, app.host, app.key)
+      if (made === null || typeof session !== "string" || typeof after !== "number" || typeof created !== "number") {
         return rpcError(id, -32602, `unknown task: ${String(m.params?.taskId).slice(0, 80)}`)
       }
       if (m.method === "tasks/update") return rpcResult(id, { resultType: "complete" })
       if (m.method === "tasks/cancel") return rpcError(id, -32601, `A listen task can't be cancelled: it ends when something happens in ${app.man.title}, or after ${LISTEN_MAX_MS / 3_600_000} hours, and costs nothing meanwhile. The task keeps its status.`)
       const taskId = String(m.params!.taskId)
-      const events = await appSession(app.env, session).wake(app.host, after)
+      const events = await appSession(app.env, session).wake(app.host, after, made)
       if (!events) return rpcError(id, -32602, `this listen task's session ended: open ${app.man.title} again`)
       const shape = (status: "working" | "completed", extra: object) => rpcResult(id, { resultType: "complete", ...taskShape(taskId, created, status, LISTEN_TTL_MS, extra) })
       if (events.length) return shape("completed", { statusMessage: `Something happened in ${app.man.title}`, result: eventsResult(app, session, events) })
@@ -212,7 +214,8 @@ async function openTool(app: App, options: object): Promise<object> {
 async function listenTool(app: App, args: { [k: string]: Json }, task: boolean): Promise<object> {
   const { man, env, host, key } = app
   const session = args.session
-  if (typeof session !== "string" || !(await sessionOk(session, host, key))) return toolError(`session must be the session id ${man.open.name} returned.`)
+  const made = typeof session === "string" ? await sessionOk(session, host, key) : null
+  if (typeof session !== "string" || made === null) return toolError(`session must be the session id ${man.open.name} returned.`)
   const stub = appSession(env, session)
   const now = Date.now()
   if (task) {
@@ -226,7 +229,7 @@ async function listenTool(app: App, args: { [k: string]: Json }, task: boolean):
   const r = await stub.listen(host, now + app.waitMs, false)
   if (!r.ok) return toolError(r.message)
   for (;;) {
-    const events = await stub.wake(host, r.seq)
+    const events = await stub.wake(host, r.seq, made)
     if (!events) return toolError("This session ended. Open the app again.")
     if (events.length) return eventsResult(app, session, events)
     const left = now + app.waitMs - Date.now()
