@@ -1,0 +1,12 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Agent Socket: the counter, both doors</title>
+<!-- The link door: the same app.js as inside a chat, boots at once and shows a link.
+     ?relay=http://localhost:8787 picks another relay. -->
+<script>
+  const relay = new URLSearchParams(location.search).get("relay") || "https://agentsocket.dev"
+  const runtime = document.createElement("script")
+  runtime.src = relay + "/apps/runtime.js"
+  runtime.onload = () => { const s = document.createElement("script"); s.src = "app.js"; document.head.appendChild(s) }
+  document.head.appendChild(runtime)
+</script>
