@@ -7,7 +7,9 @@
 //
 //   events (seq INTEGER PRIMARY KEY, kind TEXT, data TEXT, at INTEGER)
 //
-//   open                          the first row: {host} (the options stay in the open tool's result)
+//   open                          the first row: {host, paged?, opened?} (the options stay in the open tool's result);
+//                                 paged: the page's first event was admitted (counted against its address);
+//                                 opened: the page posted "opened" (kept here: the window may drop that event)
 //   listen                        the listen tool: the agent listens from this seq on, {until, task}; only the latest is kept
 //   host                          the page: what its host told it (debug)
 //   opened, action, message,      the page: what the agent should hear ("wake" events)
@@ -64,6 +66,15 @@ export class AppSession extends DurableObject<Env> {
     return this.host
   }
 
+  // The first row's flags: kept apart from the event history, which the window trims.
+  private meta(): { host?: string; paged?: boolean; opened?: boolean } {
+    const row = this.sql.exec<Row>("SELECT data FROM events WHERE kind = 'open' ORDER BY seq LIMIT 1").toArray()[0]
+    return row ? (JSON.parse(row.data) as { host?: string; paged?: boolean; opened?: boolean }) : {}
+  }
+  private setMeta(flags: { paged?: boolean; opened?: boolean }): void {
+    this.sql.exec("UPDATE events SET data = ? WHERE kind = 'open'", JSON.stringify({ ...this.meta(), ...flags }))
+  }
+
   // The first write: the table and its first row.
   private start(host: string): void {
     this.sql.exec("CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY, kind TEXT NOT NULL, data TEXT NOT NULL, at INTEGER NOT NULL)")
@@ -99,7 +110,7 @@ export class AppSession extends DurableObject<Env> {
 
   // When the session ends: after its last event once the page opened, else a while after it was made.
   private deadline(last: number): number {
-    const opened = this.sql.exec("SELECT 1 FROM events WHERE kind = 'opened' LIMIT 1").toArray().length > 0
+    const opened = !!this.meta().opened
     if (opened) return last + envNum(this.env.APP_SESSION_TTL_MS, 7 * DAY_MS)
     const made = this.sql.exec<{ at: number }>("SELECT at FROM events ORDER BY seq LIMIT 1").one().at
     return made + envNum(this.env.APP_UNOPENED_TTL_MS, HOUR_MS)
@@ -118,10 +129,14 @@ export class AppSession extends DurableObject<Env> {
    */
   post(host: string, kind: (typeof PAGE_KINDS)[number], data: string, start: boolean): PostResult {
     const owner = this.owner()
-    if (owner === null) {
+    if (owner !== null && owner !== host) return { ok: false, status: 404, code: "not_found", message: "no such session (it ended, or the id is wrong)" }
+    // The page's first event is admitted once the worker has counted it against the address, even when a
+    // listen already made the table (open → listen → the page's first event is the usual order).
+    if (owner === null || !this.meta().paged) {
       if (!start) return { ok: false, new: true }
-      this.start(host)
-    } else if (owner !== host) return { ok: false, status: 404, code: "not_found", message: "no such session (it ended, or the id is wrong)" }
+      if (owner === null) this.start(host)
+      this.setMeta({ paged: true })
+    }
     // Counted in memory, not from the rows: the rolling window deletes rows. An evicted object forgets, which lets a few more through.
     const perMin = envNum(this.env.APP_EVENTS_PER_MIN, 60)
     const now = Date.now()
@@ -131,6 +146,7 @@ export class AppSession extends DurableObject<Env> {
     }
     this.recent.push(now)
     const listening = this.isListening()
+    if (kind === "opened" && !this.meta().opened) this.setMeta({ opened: true })
     const seq = this.append(kind, data)
     this.trim()
     return { ok: true, seq, listening }

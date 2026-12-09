@@ -199,8 +199,9 @@ export default async function () {
     for (let i = 0; i < 41; i++) many.push((await c.call("open_counter", {})).structuredContent?.session)
     a.ok(new Set(many).size === 41 && many.every(Boolean), "open stores nothing and has no per-app cap: 41 sessions in a row")
     const ipCodes = []
-    for (const sess of many) ipCodes.push((await postEvent(counter.host, sess, { kind: "host" }, { ip: "203.0.113.7" })).status)
-    a.ok(ipCodes.slice(0, 40).every((s) => s === 200) && ipCodes[40] === 429, "the 41st new session from one address in an hour → 429 (APP_SESSIONS_PER_ADDRESS_HOUR=40)", { ipCodes: ipCodes.slice(36) })
+    // The usual order: open, listen (which makes the session's table), then the page's first event: it is still counted.
+    for (const sess of many) { await c.call("counter_listen", { session: sess }, { tasks: true }); ipCodes.push((await postEvent(counter.host, sess, { kind: "host" }, { ip: "203.0.113.7" })).status) }
+    a.ok(ipCodes.slice(0, 40).every((s) => s === 200) && ipCodes[40] === 429, "the 41st new session from one address in an hour → 429 (APP_SESSIONS_PER_ADDRESS_HOUR=40), also after a listen made the table", { ipCodes: ipCodes.slice(36) })
     a.equal((await postEvent(counter.host, many[0], { kind: "host" }, { ip: "203.0.113.7" })).status, 200, "a later event of a session already started isn't counted again")
     a.equal((await postEvent(counter.host, many[40], { kind: "host" }, { ip: "198.51.100.9" })).status, 200, "another address may still start it")
 
@@ -209,11 +210,12 @@ export default async function () {
     const quietTask = await c.call("counter_listen", { session: quiet }, { tasks: true })
     const used = (await c.call("open_counter", {})).structuredContent.session
     await postEvent(counter.host, used, { kind: "opened", text: "opened" })
+    for (let i = 0; i < 12; i++) await postEvent(counter.host, used, { kind: "action", text: `u${i}` })   // the window (10) drops the opened event
     const usedTask = await c.call("counter_listen", { session: used }, { tasks: true })
     await sleep(9500)
     const gone = (await c.modern("tasks/get", { taskId: quietTask.taskId })).json
     a.ok(gone?.error?.code === -32602 && /session ended/.test(gone.error.message), "a session never opened is deleted after APP_UNOPENED_TTL_MS: its listen task → -32602", { gone })
-    a.equal((await c.modern("tasks/get", { taskId: usedTask.taskId })).json?.result?.status, "working", "an opened session is still there")
+    a.equal((await c.modern("tasks/get", { taskId: usedTask.taskId })).json?.result?.status, "working", "an opened session is still there, though the window dropped its opened event")
     await sleep(6500)
     const gone2 = (await c.modern("tasks/get", { taskId: usedTask.taskId })).json
     a.ok(gone2?.error?.code === -32602, "an opened session is deleted APP_SESSION_TTL_MS after its last event: its listen task → -32602", { gone2 })
