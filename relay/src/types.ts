@@ -2,11 +2,17 @@
 
 export interface Env {
   RELAY: DurableObjectNamespace
+  LIMITS: DurableObjectNamespace<import("./limits").LimitsServer>
   WS_RATE_LIMIT: RateLimit
   MAX_SYNC_TOOL_MS: string
   HEARTBEAT_TIMEOUT_MS: string
   // How long a dropped app's session is held for resume. 0 disables resume.
   RESUME_GRACE_MS?: string
+  // Optional limits for a hosted relay; unset or 0 = off (limits.ts, relay-do.ts).
+  SESSIONS_PER_IP_DAY?: string
+  LIVE_SESSIONS_PER_IP?: string
+  LINK_CALLS_PER_SEC?: string
+  LINK_CALL_BURST?: string
   DEBUG?: string
   // Seals MCP task ids (they would otherwise carry the link token). Unset:
   // /mcp answers slow calls with the 202 text instead of MCP tasks.

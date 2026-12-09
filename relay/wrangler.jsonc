@@ -15,6 +15,7 @@
   "durable_objects": {
     "bindings": [
       { "name": "RELAY", "class_name": "RelayServer" },
+      { "name": "LIMITS", "class_name": "LimitsServer" },
       // App mode (src/apps.ts): one AppSession per session of an app inside
       // an AI chat (SQLite: its event stream), one AppHost per app host (memory
       // only: the cached manifest), one AppAddress per client address (SQLite:
@@ -34,12 +35,12 @@
   // Sessions are kept in Durable Object storage through the key-value API,
   // which both storage backends support, so the backend doesn't matter. New
   // accounts (and the Workers Free plan) can only create SQLite-backed classes.
-  // v2 is taken by the relay-limits branch (PR #4, LimitsServer), so app mode
-  // is v3. Deploy #4's v2 first: once v3 is live, wrangler skips a later v2
-  // and LimitsServer would never be created. If app mode must go first,
-  // renumber #4's migration to v4.
+  // v2: the hosted limits (LimitsServer); v3: app mode. Keep them in this
+  // order: wrangler applies tags in sequence and skips one that comes before
+  // a tag already applied.
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["RelayServer"] },
+    { "tag": "v2", "new_sqlite_classes": ["LimitsServer"] },
     { "tag": "v3", "new_sqlite_classes": ["AppSession", "AppHost", "AppAddress"] }
   ],
 
@@ -76,6 +77,7 @@
       // can't change that, so production keeps its original v1 migration.
       "migrations": [
         { "tag": "v1", "new_classes": ["RelayServer"] },
+        { "tag": "v2", "new_sqlite_classes": ["LimitsServer"] },
         { "tag": "v3", "new_sqlite_classes": ["AppSession", "AppHost", "AppAddress"] }
       ],
       // agentsocket.dev is canonical; aisocket.dev is an alias on the same Worker.
@@ -88,6 +90,7 @@
       "durable_objects": {
         "bindings": [
           { "name": "RELAY", "class_name": "RelayServer" },
+          { "name": "LIMITS", "class_name": "LimitsServer" },
           { "name": "APP_SESSION", "class_name": "AppSession" },
           { "name": "APP_HOST", "class_name": "AppHost" },
           { "name": "APP_ADDRESS", "class_name": "AppAddress" }
@@ -108,7 +111,13 @@
         "APP_EVENT_MAX_BYTES": "65536",
         "APP_LISTEN_WAIT_MS": "25000",
         "APP_SESSION_TTL_MS": "604800000",
-        "APP_UNOPENED_TTL_MS": "3600000"
+        "APP_UNOPENED_TTL_MS": "3600000",
+        // Limits for the hosted relay (limits.ts, relay-do.ts linkWait). Set
+        // 2026-12-08; review against real usage in January.
+        "SESSIONS_PER_IP_DAY": "5000",
+        "LIVE_SESSIONS_PER_IP": "50",
+        "LINK_CALLS_PER_SEC": "25",
+        "LINK_CALL_BURST": "100"
       }
     }
   }
