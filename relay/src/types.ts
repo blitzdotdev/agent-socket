@@ -13,6 +13,10 @@ export interface Env {
   LIVE_SESSIONS_PER_IP?: string
   LINK_CALLS_PER_SEC?: string
   LINK_CALL_BURST?: string
+  GLOBAL_SESSIONS_PER_MIN?: string
+  GLOBAL_CALLS_PER_MIN?: string
+  // A Discord webhook for the global caps' alerts (a secret; unset = log only).
+  ALERT_WEBHOOK_URL?: string
   DEBUG?: string
   // Seals MCP task ids (they would otherwise carry the link token). Unset:
   // /mcp answers slow calls with the 202 text instead of MCP tasks.

@@ -83,7 +83,11 @@
         "SESSIONS_PER_IP_DAY": "5000",
         "LIVE_SESSIONS_PER_IP": "50",
         "LINK_CALLS_PER_SEC": "25",
-        "LINK_CALL_BURST": "100"
+        "LINK_CALL_BURST": "100",
+        // Relay-wide (limits.ts): an alert at half and at the number each
+        // minute, refused at twice it. ALERT_WEBHOOK_URL is a secret.
+        "GLOBAL_SESSIONS_PER_MIN": "300",
+        "GLOBAL_CALLS_PER_MIN": "3000"
       }
     }
   }

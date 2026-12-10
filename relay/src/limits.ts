@@ -17,6 +17,33 @@ import type { Env } from "./types"
 const DAY_MS = 86_400_000
 const LIVE_MS = 25 * 3_600_000
 
+// Global caps, counted in one LimitsServer named GLOBAL_KEY (unset or 0 = off):
+//   GLOBAL_SESSIONS_PER_MIN  new sessions on the whole relay in a minute
+//   GLOBAL_CALLS_PER_MIN     agent requests on the whole relay in a minute
+// Half the number and the number send an alert (ALERT_WEBHOOK_URL, a Discord
+// webhook); twice the number pauses: refused until the minute ends. Calls are
+// counted in leases (callLease), so the global object sees one request per
+// lease; the count runs ahead by at most a lease per busy session.
+export const GLOBAL_KEY = "global"
+
+export interface GlobalLimits {
+  sessionsPerMin: number
+  callsPerMin: number
+}
+
+export function globalLimits(env: Env): GlobalLimits | null {
+  const sessionsPerMin = Math.max(0, parseInt(env.GLOBAL_SESSIONS_PER_MIN || "0", 10) || 0)
+  const callsPerMin = Math.max(0, parseInt(env.GLOBAL_CALLS_PER_MIN || "0", 10) || 0)
+  return sessionsPerMin || callsPerMin ? { sessionsPerMin, callsPerMin } : null
+}
+
+/** Calls a session object takes from the global count at a time: 20 at 3,000 a minute, 1 for small caps. */
+export function callLease(callsPerMin: number): number {
+  return Math.min(20, Math.max(1, Math.floor(callsPerMin / 150)))
+}
+
+export type GlobalKind = "sessions" | "calls"
+
 /** Worker → session object only: the address key a new session counts against. */
 export const LIMIT_KEY_HEADER = "x-as-limit-key"
 
@@ -58,6 +85,39 @@ export async function addressKey(ip: string): Promise<string> {
 
 export class LimitsServer extends DurableObject<Env> {
   private ready = false
+  // The global object's current minute (memory only: an eviction mid-minute only lets a few more through).
+  private window = { minute: 0, sessions: 0, calls: 0 }
+  private alerted = new Map<string, number>()
+
+  /** The global object: counts `n` of `kind`; false while this minute is past twice `limit`. */
+  async countGlobal(kind: GlobalKind, n: number, limit: number): Promise<boolean> {
+    if (!(limit > 0)) return true
+    const minute = Math.floor(Date.now() / 60_000)
+    if (this.window.minute !== minute) this.window = { minute, sessions: 0, calls: 0 }
+    const before = this.window[kind]
+    if (before >= 2 * limit) return false
+    const after = before + n
+    this.window[kind] = after
+    for (const [level, at] of [["half", limit / 2], ["full", limit], ["paused", 2 * limit]] as const) {
+      if (before < at && after >= at) await this.alert(kind, level, limit)
+    }
+    return true
+  }
+
+  // At most one alert per kind and level every 10 minutes.
+  private async alert(kind: GlobalKind, level: "half" | "full" | "paused", limit: number): Promise<void> {
+    const key = `${kind}:${level}`
+    const now = Date.now()
+    if ((this.alerted.get(key) ?? 0) > now - 10 * 60_000) return
+    this.alerted.set(key, now)
+    const what = kind === "sessions" ? "new sessions" : "agent requests"
+    const content = level === "paused"
+      ? `⛔ agent-socket relay: ${what} passed ${2 * limit} a minute (twice the cap of ${limit}); refusing more until the minute ends.`
+      : `⚠️ agent-socket relay: ${what} reached ${level === "half" ? limit / 2 : limit} a minute (${level === "half" ? "half the" : "the"} cap of ${limit}; it pauses at ${2 * limit}).`
+    console.warn(content)
+    if (!this.env.ALERT_WEBHOOK_URL) return
+    await fetch(this.env.ALERT_WEBHOOK_URL, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ content }) }).catch(() => {})
+  }
 
   private table(): SqlStorage {
     const sql = this.ctx.storage.sql
@@ -85,6 +145,11 @@ export class LimitsServer extends DurableObject<Env> {
     // Clears the table once the address has been quiet for a day.
     void this.ctx.storage.setAlarm(now + LIVE_MS + 60_000)
     return { ok: true }
+  }
+
+  /** The session never started (the relay-wide cap refused it): it doesn't count at all. */
+  forgetSession(sessionId: string): void {
+    this.table().exec("DELETE FROM sessions WHERE id = ?", sessionId)
   }
 
   /** The session ended: it no longer counts as open (it still counts for the day). */
