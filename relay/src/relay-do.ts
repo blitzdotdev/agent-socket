@@ -914,6 +914,12 @@ export class RelayServer extends Server<Env> {
       if (this.debug) console.log("[DO] task_complete dropped: taskId not pending:", taskId)
       return
     }
+    // A result is final. The shell and Blender resend recent answers after a
+    // reconnect; replacing one would lose its read marker (and its slot).
+    if (this.tasks.get(taskId)!.completed) {
+      if (this.debug) console.log("[DO] task_complete dropped: already completed:", taskId)
+      return
+    }
     if (typeof status !== "number" || !Number.isInteger(status) || status < 200 || status > 599) {
       if (this.debug) console.log("[DO] task_complete dropped: invalid status:", status)
       return
