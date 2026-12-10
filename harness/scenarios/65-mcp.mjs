@@ -9,7 +9,7 @@
 // per-request version and capabilities, the header checks, tasks.
 
 import { Assert } from "../lib/assert.mjs"
-import { RELAY_HTTP } from "../lib/relay.mjs"
+import { RELAY_HTTP, RELAY_IS_LOCAL } from "../lib/relay.mjs"
 import { connect } from "@agent-socket/sdk"
 
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
@@ -111,16 +111,19 @@ export default async function () {
     const cancel = await rpc("tasks/cancel", { taskId: t.taskId })
     a.ok(cancel.error && /can't cancel/.test(cancel.error.message), "tasks/cancel → an error saying the call can't be stopped from here", { r: cancel })
     a.equal((await rpc("tasks/get", { taskId: "as2." + "A".repeat(60) })).error?.code, -32602, "tasks/get of a forged task id → -32602")
-    // A link-task id sealed the way PR #5's build did (no associated data) still opens, so tasks in flight across the deploy keep working.
-    await rpc("tools/call", { name: "call", arguments: { link: link.url, path: "/slow", body: {} }, _meta: taskMeta })
-    const legacyKey = await crypto.subtle.importKey("raw", await crypto.subtle.digest("SHA-256", new TextEncoder().encode("agent-socket mcp task id\nharness-only-mcp-task-secret")), "AES-GCM", false, ["encrypt"])
-    const iv = crypto.getRandomValues(new Uint8Array(12))
-    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, legacyKey, new TextEncoder().encode(JSON.stringify([link.token, pending, Date.now()]))))
-    const legacyId = "as2." + Buffer.from([...iv, ...ct]).toString("base64url")
-    a.equal((await rpc("tasks/get", { taskId: legacyId })).result?.status, "working", "a link-task id from before the kind was sealed in (PR #5's build) still opens")
-    session.completeTask(pending, { status: 200, body: { done: "legacy id" } })
-    await new Promise((r) => setTimeout(r, 150))
-    a.ok(/legacy id/.test((await rpc("tasks/get", { taskId: legacyId })).result?.result?.content?.[0]?.text ?? ""), "… and completes with the result")
+    // A link-task id sealed the way PR #5's build did (no associated data) still opens. Needs the harness relay's
+    // known MCP_TASK_SECRET, so only against a local relay.
+    if (RELAY_IS_LOCAL) {
+      await rpc("tools/call", { name: "call", arguments: { link: link.url, path: "/slow", body: {} }, _meta: taskMeta })
+      const legacyKey = await crypto.subtle.importKey("raw", await crypto.subtle.digest("SHA-256", new TextEncoder().encode("agent-socket mcp task id\nharness-only-mcp-task-secret")), "AES-GCM", false, ["encrypt"])
+      const iv = crypto.getRandomValues(new Uint8Array(12))
+      const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, legacyKey, new TextEncoder().encode(JSON.stringify([link.token, pending, Date.now()]))))
+      const legacyId = "as2." + Buffer.from([...iv, ...ct]).toString("base64url")
+      a.equal((await rpc("tasks/get", { taskId: legacyId })).result?.status, "working", "a link-task id from before the kind was sealed in (PR #5's build) still opens")
+      session.completeTask(pending, { status: 200, body: { done: "legacy id" } })
+      await new Promise((r) => setTimeout(r, 150))
+      a.ok(/legacy id/.test((await rpc("tasks/get", { taskId: legacyId })).result?.result?.content?.[0]?.text ?? ""), "… and completes with the result")
+    }
     // An app that finishes with its own 202: completed, with its body (not "working").
     const t2 = (await rpc("tools/call", { name: "call", arguments: { link: link.url, path: "/slow", body: {} }, _meta: taskMeta })).result
     session.completeTask(pending, { status: 202, body: { final: "a 202 result" } })
@@ -205,8 +208,10 @@ export default async function () {
     a.ok(bad.isError && /isn't an Agent Socket link/.test(bad.text), "a non-link URL → isError")
     const foreign = await tool("agents_md", { link: link.url.replace(new URL(RELAY_HTTP).host, "relay.example.org") })
     a.ok(foreign.isError && /another relay \(relay\.example\.org\)/.test(foreign.text), "a link on another relay → isError naming it", { text: foreign.text })
-    const hosted = await tool("agents_md", { link: `https://agentsocket.dev/v1/t/${link.token}/agents.md` })
-    a.ok(hosted.isError && /another relay \(agentsocket\.dev\)/.test(hosted.text), "a self-hosted relay refuses an agentsocket.dev link, naming it", { text: hosted.text })
+    if (RELAY_IS_LOCAL) {   // against agentsocket.dev itself the link is its own
+      const hosted = await tool("agents_md", { link: `https://agentsocket.dev/v1/t/${link.token}/agents.md` })
+      a.ok(hosted.isError && /another relay \(agentsocket\.dev\)/.test(hosted.text), "a self-hosted relay refuses an agentsocket.dev link, naming it", { text: hosted.text })
+    }
     const internal = await tool("call", { link: link.url, path: "/_as_tasks/x" })
     a.ok(internal.isError && /path must be/.test(internal.text), "internal paths can't be called")
     // A path must stay inside the link: ".." (also as %2e, or with "\\") would
