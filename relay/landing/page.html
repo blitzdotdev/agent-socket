@@ -72,6 +72,10 @@ h1 em{font-size:1.12em;letter-spacing:-.01em;color:#e6195e}
 .path:hover b::after{transform:translateX(2px);color:var(--ink)}
 .path span{display:block;margin-top:3px;font-size:13.5px;line-height:1.45;color:var(--muted)}
 .path.primary{border-color:#d8d8d5}
+.more{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:12px 0 0;font-size:13px;color:var(--muted)}
+.more a{display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border:1px solid var(--rule);border-radius:999px;background:#fff;color:var(--ink);text-decoration:none;transition:border-color .2s}
+.more a::after{content:"↗";color:var(--muted);font-size:12px}
+.more a:hover{border-color:#cfcfcb}
 .meta{margin:16px 0 0;font-size:13px;color:var(--muted);display:flex;flex-wrap:wrap;column-gap:8px}
 .meta span{white-space:nowrap}
 .meta span+span::before{content:"·";margin-right:8px;color:#c4c4c0}
@@ -225,6 +229,7 @@ footer a:hover{color:var(--ink)}
     <a class="path" href="#terminal"><b>Use my terminal</b><span>One command prints a link. Each command the agent sends waits for you.</span></a>
     <a class="path" href="#app"><b>Add it to my app</b><span>About ten lines of the SDK turn your app's actions into a link.</span></a>
   </div>
+  <div class="more"><span>Also:</span><a href="https://github.com/blitzdotdev/agent-socket/tree/master/blender">Blender add-on</a><a href="https://github.com/blitzdotdev/agent-socket/blob/master/docs/protocol.md#mcp">MCP connector</a></div>
   <p class="meta"><span>Open source, Apache 2.0</span><span>Hosted, or run your own</span><span>Links survive 24 h offline</span></p>
 
   <div class="wide figwrap" id="try">
