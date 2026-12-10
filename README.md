@@ -61,6 +61,31 @@ document.querySelector("#connect").onclick = async () => {
 
 The AI reads the link's `agents.md`, fetches `tools.json`, and calls `POST .../increment`. The handler runs in the page. The same app in Node is [examples/minimal/node.mjs](examples/minimal/node.mjs); a larger demo is [examples/pixel-art-canvas](examples/pixel-art-canvas). API reference: [sdk/README.md](sdk/README.md).
 
+## Open your app inside an AI chat (MCP Apps)
+
+The same app can also open inside an AI chat that supports MCP Apps (claude.ai on the web, desktop and iOS, for one) as an [MCP App](https://github.com/modelcontextprotocol/ext-apps), with the same tools and no server of yours. The person adds one connector; Claude shows your app as a card, the person clicks **Open**, the app opens next to the chat (full screen on a phone), and Claude drives it.
+
+1. Use `connect` from `@agent-socket/sdk/mcp-app` (or `window.AgentSocket` from the relay's `/apps/runtime.js`) and move your app's start into `boot`. Outside a chat it works as before: it boots at once and gets a link.
+
+   ```js
+   const app = await AgentSocket.connect({
+     appId: "counter", agentsMd: "…", tools,                 // the same tools
+     boot: (el, options) => { /* draw the app in el */ },   // inside a chat: when the person clicks Open
+   })
+   ```
+
+2. Serve a manifest at `https://<your host>/.well-known/agent-socket-app.json`: the app's name, its card, your script, the hosts it loads from, and the open tool. The domain proves the app is yours; nothing is registered.
+
+   ```json
+   { "name": "counter", "title": "Counter", "agentsMd": "# Counter\n…", "script": "/app.js",
+     "card": { "title": "Counter", "subtitle": "A counter you and your AI share", "icon": "<svg …>…</svg>" },
+     "open": { "description": "Open the counter in the chat.", "inputSchema": { "type": "object" } } }
+   ```
+
+3. The person adds `https://agentsocket.dev/apps/<your host>/mcp` as a custom connector in claude.ai.
+
+The agent calls `open_counter`, asks the person to click Open and calls `counter_listen`, which wakes it when the app is open (an MCP task: no second message needed). It then calls your tools as the page's own (`/increment` becomes `increment`); what the person does in the app reaches the agent the same way. The relay keeps only the session's event stream, never your code. A working example with both doors: [examples/mcp-app](examples/mcp-app). Details: [docs/protocol.md](docs/protocol.md#apps-inside-an-ai-chat-mcp-apps).
+
 ## How it works
 
 ```

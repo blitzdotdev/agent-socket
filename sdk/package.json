@@ -22,6 +22,11 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
       "default": "./dist/index.js"
+    },
+    "./mcp-app": {
+      "types": "./dist/mcp-app.d.ts",
+      "import": "./dist/mcp-app.js",
+      "default": "./dist/mcp-app.js"
     }
   },
   "files": [
@@ -30,13 +35,14 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && node scripts/build-runtime.mjs",
     "check": "tsc --noEmit",
     "watch": "tsc --watch",
-    "test": "tsc && node --test \"test/*.test.mjs\"",
+    "test": "npm run build && node --test \"test/*.test.mjs\"",
     "prepublishOnly": "npm run build"
   },
   "devDependencies": {
+    "esbuild": "^0.27.3",
     "typescript": "^5.5.0"
   }
 }

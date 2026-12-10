@@ -16,7 +16,7 @@ if [ ! -d "$SDK_DIST" ]; then
   exit 1
 fi
 
-files=(index.js session.js transport.js backoff.js agents-md.js preamble.js heartbeat.js types.js)
+files=(index.js session.js transport.js backoff.js agents-md.js preamble.js heartbeat.js types.js result.js)
 for f in "${files[@]}"; do
   if [ ! -f "$SDK_DIST/$f" ]; then
     echo "vendor-sdk: expected $SDK_DIST/$f missing — SDK build incomplete?" >&2

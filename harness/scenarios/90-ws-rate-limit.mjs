@@ -24,6 +24,11 @@ export default async function () {
   // Deployed rate limits are per location and eventually consistent; only the local simulator counts exactly.
   if (!RELAY_IS_LOCAL) return { skip: "exact rate-limit check needs a local relay" }
   const a = new Assert("90-ws-rate-limit")
+  // The local limiter counts in fixed 10 s windows (miniflare clears every
+  // bucket at each boundary): a burst that straddles one splits into two
+  // halves under 100 and is never refused. Start it early in a window.
+  const into = Date.now() % 10_000
+  if (into > 6_000) await new Promise((r) => setTimeout(r, 10_000 - into + 50))
   const results = await Promise.all(Array.from({ length: 150 }, upgrade))
   const limited = results.filter((r) => r.status === 429)
   a.ok(limited.length > 0, "burst of 150 upgrades hits 429", { statuses: results.map((r) => r.status) })

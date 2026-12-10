@@ -1,6 +1,7 @@
 // Session — the live SDK state, owns a WebSocket and routes frames.
 //
 // Public API matches design doc §4.2.
+import { normalizeResult } from "./result.js";
 import { openWs, READY_STATE_OPEN } from "./transport.js";
 import { exponentialBackoff } from "./backoff.js";
 import { HEARTBEAT_ID, HEARTBEAT_PING } from "./heartbeat.js";
@@ -775,11 +776,4 @@ function wireTools(defs) {
         description: t.description,
         ...(t.input_schema !== undefined ? { input_schema: t.input_schema } : {}),
     }));
-}
-function normalizeResult(result) {
-    if (result && typeof result === "object" && "status" in result && typeof result.status === "number") {
-        const r = result;
-        return { status: r.status, body: r.body, taskId: r.taskId, headers: r.headers };
-    }
-    return { status: 200, body: result };
 }

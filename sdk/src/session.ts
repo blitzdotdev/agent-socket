@@ -2,6 +2,7 @@
 //
 // Public API matches design doc §4.2.
 
+import { normalizeResult } from "./result.js"
 import type {
   AgentToken,
   ConnectOptions,
@@ -11,7 +12,6 @@ import type {
   Tool,
   ToolCallContext,
   ToolHandler,
-  ToolResult,
 } from "./types.js"
 import { openWs, READY_STATE_OPEN, type MinWS } from "./transport.js"
 import { exponentialBackoff } from "./backoff.js"
@@ -732,12 +732,4 @@ function wireTools(defs: Tool[]): Array<Omit<Tool, "handler">> {
     description: t.description,
     ...(t.input_schema !== undefined ? { input_schema: t.input_schema } : {}),
   }))
-}
-
-function normalizeResult(result: ToolResult): { status: number; body: unknown; taskId?: string; headers?: Record<string, string> } {
-  if (result && typeof result === "object" && "status" in (result as any) && typeof (result as any).status === "number") {
-    const r = result as { status: number; body?: unknown; taskId?: string; headers?: Record<string, string> }
-    return { status: r.status, body: r.body, taskId: r.taskId, headers: r.headers }
-  }
-  return { status: 200, body: result }
 }
