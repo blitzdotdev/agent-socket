@@ -96,6 +96,11 @@ export default async function () {
   await new Promise((r) => setTimeout(r, 100))
   const pollAfterBig = await httpGet(`/v1/t/${token}/_as_tasks/${firstTaskId}`)
   a.ok(pollAfterBig.status === 413 && JSON.parse(pollAfterBig.body).error?.code === "result_too_large", "oversized body → the task answers 413 result_too_large", { pollAfterBig })
+  // A result is final: a repeat (the shell and Blender resend answers after a reconnect) changes nothing.
+  c.send({ type: "task_complete", taskId: firstTaskId, status: 200, body: { resent: true } })
+  await new Promise((r) => setTimeout(r, 100))
+  const pollAfterRepeat = await httpGet(`/v1/t/${token}/_as_tasks/${firstTaskId}`)
+  a.ok(pollAfterRepeat.status === 413 && !pollAfterRepeat.body.includes("resent"), "a repeated task_complete for a finished task is ignored", { pollAfterRepeat })
   // 30 Ki three-byte characters: 90 KiB of UTF-8, under 64 Ki characters.
   const t2 = (await httpPost(`/v1/t/${token}/start`, {})).json?.taskId
   c.send({ type: "task_complete", taskId: t2, status: 200, body: "€".repeat(30 * 1024) })
