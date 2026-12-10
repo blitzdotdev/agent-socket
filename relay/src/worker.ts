@@ -20,7 +20,7 @@
 // resume secret.
 
 import { RelayServer } from "./relay-do"
-import { LIMIT_KEY_HEADER, LimitsServer, addressKey, sessionLimits } from "./limits"
+import { GLOBAL_KEY, LIMIT_KEY_HEADER, LimitsServer, addressKey, globalLimits, sessionLimits } from "./limits"
 import type { Env } from "./types"
 import { SESSION_ID_RE, generateSessionId, parseAgentToken } from "./tokens"
 import { errorResponse } from "./errors"
@@ -75,6 +75,17 @@ const worker = {
       const session = env.RELAY.get(env.RELAY.idFromName(sessionId))
       // A new session counts against its address (a resume was counted when it
       // started). The session's object is told the key, so it can report the end.
+      // The relay-wide cap on new sessions a minute (a resume isn't a new session).
+      const global = globalLimits(env)
+      if (global?.sessionsPerMin && resumeParam === null) {
+        let ok = true
+        try {
+          ok = await env.LIMITS.get(env.LIMITS.idFromName(GLOBAL_KEY)).countGlobal("sessions", 1, global.sessionsPerMin)
+        } catch (e) {
+          console.error(`global limits check failed: ${e instanceof Error ? e.message : String(e)}`)
+        }
+        if (!ok) return refuseSocket(4429, "the relay is busy: too many new sessions right now; try again in a minute")
+      }
       const limits = sessionLimits(env)
       if (!limits || resumeParam !== null) return session.fetch(stripLimitKey(req))
       const key = await addressKey(ip)

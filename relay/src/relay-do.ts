@@ -64,7 +64,7 @@ import {
   verifierId,
 } from "./tokens"
 import { errorResponse, type ErrorCode } from "./errors"
-import { LIMIT_KEY_HEADER } from "./limits"
+import { GLOBAL_KEY, LIMIT_KEY_HEADER, callLease, globalLimits } from "./limits"
 // Source of truth for the framework's "how to call tools" reference card
 // lives in the SDK so the constant doesn't drift between served bytes and
 // the doc the SDK template emits.
@@ -220,6 +220,8 @@ export class RelayServer extends Server<Env> {
   // LINK_CALLS_PER_SEC token buckets by verifierId. Lost when the object is
   // reset, which only ever lets a few more calls through.
   linkBuckets: Map<string, { tokens: number; at: number }> = new Map()
+  // Calls left from the last lease of the relay-wide count (GLOBAL_CALLS_PER_MIN).
+  callLeaseLeft = 0
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
@@ -826,6 +828,20 @@ export class RelayServer extends Server<Env> {
     return Math.max(1, Math.ceil((1 - b.tokens) / rate))
   }
 
+  // One request against the relay-wide count, taken from a lease of a few.
+  // A failing global object lets calls through.
+  private async globalCallOk(): Promise<boolean> {
+    const limit = globalLimits(this.env)?.callsPerMin
+    if (!limit) return true
+    if (this.callLeaseLeft > 0) { this.callLeaseLeft--; return true }
+    const lease = callLease(limit)
+    try {
+      if (!(await this.env.LIMITS.get(this.env.LIMITS.idFromName(GLOBAL_KEY)).countGlobal("calls", lease, limit))) return false
+    } catch { return true }
+    this.callLeaseLeft = lease - 1
+    return true
+  }
+
   private revoke(verifier: string): boolean {
     const id = verifierId(verifier)
     if (!this.tokens.delete(id)) return false
@@ -989,6 +1005,10 @@ export class RelayServer extends Server<Env> {
     const waitS = this.linkWait(linkId)
     if (waitS > 0) {
       return errorResponse("rate_limited", `too many calls on this link; retry in ${waitS} s`, 429, { "retry-after": String(waitS) })
+    }
+    if (!(await this.globalCallOk())) {
+      const left = 60 - new Date().getUTCSeconds()
+      return errorResponse("rate_limited", `the relay is busy: too many agent requests right now; retry in ${left} s`, 429, { "retry-after": String(left) })
     }
 
     // The worker already buffered (and capped) the body, so returning above
