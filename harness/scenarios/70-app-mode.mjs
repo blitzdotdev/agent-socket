@@ -191,6 +191,12 @@ export default async function () {
     const seen = ((await c.modern("tasks/get", { taskId: wt.taskId })).json?.result?.result?.structuredContent?.events ?? []).map((e) => e.text)
     a.ok(codes.every((s) => s === 200) && seen.length === 10 && seen[0] === "w5" && seen[9] === "w14",
       "a rolling window: all 15 events accepted, the oldest 5 gone (APP_EVENTS_MAX=10), so a long session never stops", { codes, seen })
+    // The byte cap counts UTF-8 bytes, not characters: 6,000 "€" are 18,000 bytes, so three pass APP_SESSION_MAX_BYTES (40,000).
+    const bs = (await c.call("open_counter", {})).structuredContent.session
+    const bt = await c.call("counter_listen", { session: bs }, { tasks: true })
+    for (let i = 0; i < 3; i++) await postEvent(counter.host, bs, { kind: "action", text: `b${i}`, data: "€".repeat(6000) })
+    const bseen = ((await c.modern("tasks/get", { taskId: bt.taskId })).json?.result?.result?.structuredContent?.events ?? []).map((e) => e.text)
+    a.equal(bseen.join(","), "b1,b2", "the byte window counts UTF-8 bytes: three 18 KB events over a 40 KB cap keep the last two", { bseen })
     const pastWindow = await c.call("counter_listen", { session: ws }, { tasks: true })
     a.ok(!pastWindow.isError && pastWindow.resultType === "task", "listen still works on a session past its window", { pastWindow })
     const woke = await postEvent(counter.host, ws, { kind: "action", text: "wakes it" })

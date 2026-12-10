@@ -96,9 +96,9 @@ export class AppSession extends DurableObject<Env> {
     if (rows > 0) this.sql.exec(`DELETE FROM events WHERE ${keep} AND seq NOT IN (SELECT seq FROM events WHERE ${keep} ORDER BY seq DESC LIMIT ?)`, rows)
     const bytes = envNum(this.env.APP_SESSION_MAX_BYTES, 1024 * 1024)
     if (bytes <= 0) return
-    let total = this.sql.exec<{ b: number }>("SELECT coalesce(sum(length(data)), 0) AS b FROM events").one().b
+    let total = this.sql.exec<{ b: number }>("SELECT coalesce(sum(length(CAST(data AS BLOB))), 0) AS b FROM events").one().b
     while (total > bytes) {
-      const old = this.sql.exec<{ seq: number; n: number }>(`SELECT seq, length(data) AS n FROM events WHERE ${keep} ORDER BY seq LIMIT 1`).toArray()[0]
+      const old = this.sql.exec<{ seq: number; n: number }>(`SELECT seq, length(CAST(data AS BLOB)) AS n FROM events WHERE ${keep} ORDER BY seq LIMIT 1`).toArray()[0]
       if (!old) break
       this.sql.exec("DELETE FROM events WHERE seq = ?", old.seq)
       total -= old.n
