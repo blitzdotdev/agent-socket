@@ -203,8 +203,16 @@ export default async function () {
     for (let i = 0; i < 41; i++) many.push((await c.call("open_counter", {})).structuredContent?.session)
     a.ok(new Set(many).size === 41 && many.every(Boolean), "open stores nothing and has no per-app cap: 41 sessions in a row")
     const ipCodes = []
-    // The usual order: open, listen (which makes the session's table), then the page's first event: it is still counted.
-    for (const sess of many) { await c.call("counter_listen", { session: sess }, { tasks: true }); ipCodes.push((await postEvent(counter.host, sess, { kind: "host" }, { ip: "203.0.113.7" })).status) }
+    // The usual order: open, listen (which stores nothing), then the page's first event: it is counted, once per session
+    // even when two first events arrive together (the first session's two below take one place, not two).
+    for (const [i, sess] of many.entries()) {
+      await c.call("counter_listen", { session: sess }, { tasks: true })
+      if (i === 0) {
+        const both = await Promise.all([postEvent(counter.host, sess, { kind: "host" }, { ip: "203.0.113.7" }), postEvent(counter.host, sess, { kind: "opened", text: "o" }, { ip: "203.0.113.7" })])
+        a.ok(both.every((r) => r.status === 200), "two first events of one session at once: both 200", { both: both.map((r) => r.status) })
+        ipCodes.push(both[0].status)
+      } else ipCodes.push((await postEvent(counter.host, sess, { kind: "host" }, { ip: "203.0.113.7" })).status)
+    }
     a.ok(ipCodes.slice(0, 40).every((s) => s === 200) && ipCodes[40] === 429, "the 41st new session from one address in an hour → 429 (APP_SESSIONS_PER_ADDRESS_HOUR=40), also after a listen made the table", { ipCodes: ipCodes.slice(36) })
     a.equal((await postEvent(counter.host, many[0], { kind: "host" }, { ip: "203.0.113.7" })).status, 200, "a later event of a session already started isn't counted again")
     a.equal((await postEvent(counter.host, many[40], { kind: "host" }, { ip: "198.51.100.9" })).status, 200, "another address may still start it")

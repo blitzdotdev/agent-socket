@@ -324,7 +324,7 @@ async function pageEndpoint(req: Request, env: Env, host: string, session: strin
     const cap = envNum(env.APP_SESSIONS_PER_ADDRESS_HOUR, 60)
     if (cap > 0) {
       const key = await addressKey(req.headers.get("cf-connecting-ip") ?? "")
-      if (!(await env.LIMITS.get(env.LIMITS.idFromName(key)).startAppSession(cap))) {
+      if (!(await env.LIMITS.get(env.LIMITS.idFromName(key)).startAppSession(cap, session))) {
         return errorResponse("rate_limited", `too many new app sessions from this address: at most ${cap} an hour`, 429, cors)
       }
     }
