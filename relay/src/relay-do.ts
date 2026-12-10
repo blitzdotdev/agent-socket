@@ -220,8 +220,10 @@ export class RelayServer extends Server<Env> {
   // LINK_CALLS_PER_SEC token buckets by verifierId. Lost when the object is
   // reset, which only ever lets a few more calls through.
   linkBuckets: Map<string, { tokens: number; at: number }> = new Map()
-  // Calls left from the last lease of the relay-wide count (GLOBAL_CALLS_PER_MIN).
+  // Calls left from the last lease of the relay-wide count (GLOBAL_CALLS_PER_MIN),
+  // and the lease being fetched, shared by every call that needs one meanwhile.
   callLeaseLeft = 0
+  leaseFetch: Promise<boolean> | null = null
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
@@ -833,13 +835,24 @@ export class RelayServer extends Server<Env> {
   private async globalCallOk(): Promise<boolean> {
     const limit = globalLimits(this.env)?.callsPerMin
     if (!limit) return true
-    if (this.callLeaseLeft > 0) { this.callLeaseLeft--; return true }
-    const lease = callLease(limit)
-    try {
-      if (!(await this.env.LIMITS.get(this.env.LIMITS.idFromName(GLOBAL_KEY)).countGlobal("calls", lease, limit))) return false
-    } catch { return true }
-    this.callLeaseLeft = lease - 1
-    return true
+    for (;;) {
+      if (this.callLeaseLeft > 0) { this.callLeaseLeft--; return true }
+      // One lease at a time per session: calls arriving together wait for it and share it.
+      this.leaseFetch ??= (async () => {
+        const lease = callLease(limit)
+        try {
+          const ok = await this.env.LIMITS.get(this.env.LIMITS.idFromName(GLOBAL_KEY)).countGlobal("calls", lease, limit)
+          if (ok) this.callLeaseLeft += lease
+          return ok
+        } catch {
+          this.callLeaseLeft += lease
+          return true
+        } finally {
+          this.leaseFetch = null
+        }
+      })()
+      if (!(await this.leaseFetch)) return false
+    }
   }
 
   private revoke(verifier: string): boolean {

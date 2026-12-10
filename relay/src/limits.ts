@@ -147,6 +147,11 @@ export class LimitsServer extends DurableObject<Env> {
     return { ok: true }
   }
 
+  /** The session never started (the relay-wide cap refused it): it doesn't count at all. */
+  forgetSession(sessionId: string): void {
+    this.table().exec("DELETE FROM sessions WHERE id = ?", sessionId)
+  }
+
   /** The session ended: it no longer counts as open (it still counts for the day). */
   closeSession(sessionId: string): void {
     this.table().exec("UPDATE sessions SET live_until = 0 WHERE id = ?", sessionId)
