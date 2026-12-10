@@ -111,6 +111,16 @@ export default async function () {
     const cancel = await rpc("tasks/cancel", { taskId: t.taskId })
     a.ok(cancel.error && /can't cancel/.test(cancel.error.message), "tasks/cancel → an error saying the call can't be stopped from here", { r: cancel })
     a.equal((await rpc("tasks/get", { taskId: "as2." + "A".repeat(60) })).error?.code, -32602, "tasks/get of a forged task id → -32602")
+    // A link-task id sealed the way PR #5's build did (no associated data) still opens, so tasks in flight across the deploy keep working.
+    await rpc("tools/call", { name: "call", arguments: { link: link.url, path: "/slow", body: {} }, _meta: taskMeta })
+    const legacyKey = await crypto.subtle.importKey("raw", await crypto.subtle.digest("SHA-256", new TextEncoder().encode("agent-socket mcp task id\nharness-only-mcp-task-secret")), "AES-GCM", false, ["encrypt"])
+    const iv = crypto.getRandomValues(new Uint8Array(12))
+    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, legacyKey, new TextEncoder().encode(JSON.stringify([link.token, pending, Date.now()]))))
+    const legacyId = "as2." + Buffer.from([...iv, ...ct]).toString("base64url")
+    a.equal((await rpc("tasks/get", { taskId: legacyId })).result?.status, "working", "a link-task id from before the kind was sealed in (PR #5's build) still opens")
+    session.completeTask(pending, { status: 200, body: { done: "legacy id" } })
+    await new Promise((r) => setTimeout(r, 150))
+    a.ok(/legacy id/.test((await rpc("tasks/get", { taskId: legacyId })).result?.result?.content?.[0]?.text ?? ""), "… and completes with the result")
     // An app that finishes with its own 202: completed, with its body (not "working").
     const t2 = (await rpc("tools/call", { name: "call", arguments: { link: link.url, path: "/slow", body: {} }, _meta: taskMeta })).result
     session.completeTask(pending, { status: 202, body: { final: "a 202 result" } })
@@ -160,6 +170,8 @@ export default async function () {
     await new Promise((r) => setTimeout(r, 150))
     const mg2 = (await mjson(await modern("tasks/get", { taskId: mstart?.taskId }))).body?.result
     a.ok(mg2?.status === "completed" && /via a 2026-07-28 task/.test(mg2.result?.content?.[0]?.text ?? ""), "2026-07-28 tasks/get after the app finishes → completed, with the tool result", { r: mg2 })
+    const mcancel = await mjson(await modern("tasks/cancel", { taskId: mstart?.taskId }))
+    a.ok(mcancel.status === 200 && mcancel.body?.error?.code === -32601 && /can't cancel/.test(mcancel.body.error.message ?? ""), "2026-07-28 tasks/cancel → 200 with an error saying it can't be stopped (not 404: the method exists)", { r: mcancel })
     const mplain = (await mjson(await modern("tools/call", { name: "call", arguments: { link: link.url, path: "/slow", body: {} } }))).body?.result
     a.ok(mplain?.resultType === "complete" && /^HTTP 202/.test(mplain.content?.[0]?.text ?? ""), "2026-07-28, no tasks offered: the 202 text, resultType complete", { r: mplain })
     session.completeTask(pending, { status: 200, body: { ok: true } })
@@ -228,6 +240,8 @@ export default async function () {
     const junk = await (await fetch(`${RELAY_HTTP}/mcp`, { method: "POST", body: "{nope" })).json()
     a.equal(junk.error?.code, -32700, "a body that isn't JSON → -32700")
     a.equal((await fetch(`${RELAY_HTTP}/mcp`)).status, 405, "GET /mcp → 405")
+    const huge = await fetch(`${RELAY_HTTP}/mcp`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping", params: { pad: "x".repeat(1024 * 1024) } }) })
+    a.ok(huge.status === 413 && (await huge.json()).error?.code === -32600, "a body over 1 MiB → 413, not parsed")
     const browser = await post({ jsonrpc: "2.0", id: 1, method: "tools/list" }, { "sec-fetch-site": "cross-site" })
     a.equal(browser.status, 403, "a browser page (Sec-Fetch-Site: cross-site) → 403")
   } finally {

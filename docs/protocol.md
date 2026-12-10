@@ -288,7 +288,7 @@ Every limit below is read from the relay code (`relay/src/relay-do.ts`, `relay/s
 
 | Limit | Value | At the limit | Checked by |
 |---|---|---|---|
-| Agent request body | 1 MiB | `413 body_too_large`; nothing reaches the app | 45 |
+| Agent request body | 1 MiB, also for a `POST /mcp` request | `413 body_too_large`; nothing reaches the app (`/mcp`: 413 with JSON-RPC `-32600`) | 45, 65 |
 | Frame from the app | 4,194,304 characters (bytes for a binary frame) | Close `1009`; calls in flight get `502 reply_too_large`, and the session is held for the app to resume, so its links keep working. The SDK never sends such a frame: it answers `413 result_too_large` for that call instead. Cloudflare's own cap on a received WebSocket message is 32 MiB. | 49, 67 |
 | `agentsMd` | 65,536 characters | `register`/`resume`: `agents_md_too_large`, close `4413`. `update_tools`: error reply, nothing changes. | 56, 62 |
 | Tools | No count limit; the whole `register`/`resume` frame must fit the frame cap. Paths `^/[a-zA-Z0-9_\-/.]+$`, reserved paths refused, one tool per method and path. | `register`/`resume`: `reserved_path` or `protocol_error`, close `4400`. `update_tools`: error reply. | 16, 17, 56, 62 |
