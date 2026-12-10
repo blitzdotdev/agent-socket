@@ -5,6 +5,7 @@
 //
 //   SESSIONS_PER_IP_DAY   new sessions per address in a rolling 24 h
 //   LIVE_SESSIONS_PER_IP  sessions per address open at once (connected or held for resume)
+//   APP_SESSIONS_PER_ADDRESS_HOUR  app mode: new app sessions per address in a rolling hour (apps.ts)
 //
 // Unset or 0 turns a limit off. An entry stops counting as open after LIVE_MS
 // (longer than the 24 h resume hold), so a lost "ended" call can't lock an
@@ -16,6 +17,7 @@ import type { Env } from "./types"
 
 const DAY_MS = 86_400_000
 const LIVE_MS = 25 * 3_600_000
+const HOUR_MS = 3_600_000
 
 // Global caps, counted in one LimitsServer named GLOBAL_KEY (unset or 0 = off):
 //   GLOBAL_SESSIONS_PER_MIN  new sessions on the whole relay in a minute
@@ -123,6 +125,7 @@ export class LimitsServer extends DurableObject<Env> {
     const sql = this.ctx.storage.sql
     if (!this.ready) {
       sql.exec("CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, opened INTEGER NOT NULL, live_until INTEGER NOT NULL)")
+      sql.exec("CREATE TABLE IF NOT EXISTS app_starts (session TEXT PRIMARY KEY, at INTEGER NOT NULL)")
       this.ready = true
     }
     return sql
@@ -157,12 +160,28 @@ export class LimitsServer extends DurableObject<Env> {
     this.table().exec("UPDATE sessions SET live_until = 0 WHERE id = ?", sessionId)
   }
 
+  /** App mode: counts a new app session; false when the address has had `cap` in the last hour. */
+  startAppSession(cap: number, session: string): boolean {
+    const sql = this.table()
+    const now = Date.now()
+    sql.exec("DELETE FROM app_starts WHERE at <= ?", now - HOUR_MS)
+    // Counted once per session: the page's first events can arrive together.
+    if (sql.exec("SELECT 1 FROM app_starts WHERE session = ?", session).toArray().length) return true
+    if (sql.exec<{ n: number }>("SELECT count(*) AS n FROM app_starts").one().n >= cap) return false
+    sql.exec("INSERT INTO app_starts (session, at) VALUES (?, ?)", session, now)
+    void this.ctx.storage.setAlarm(now + HOUR_MS + 60_000)
+    return true
+  }
+
+
   async alarm(): Promise<void> {
     const sql = this.table()
     const now = Date.now()
     sql.exec("DELETE FROM sessions WHERE opened < ? AND live_until < ?", now - DAY_MS, now)
-    if (sql.exec<{ n: number }>("SELECT count(*) AS n FROM sessions").one().n > 0) {
-      await this.ctx.storage.setAlarm(now + DAY_MS)
+    sql.exec("DELETE FROM app_starts WHERE at <= ?", now - HOUR_MS)
+    const left = sql.exec<{ n: number }>("SELECT (SELECT count(*) FROM sessions) + (SELECT count(*) FROM app_starts) AS n").one().n
+    if (left > 0) {
+      await this.ctx.storage.setAlarm(now + HOUR_MS)
       return
     }
     await this.ctx.storage.deleteAll()

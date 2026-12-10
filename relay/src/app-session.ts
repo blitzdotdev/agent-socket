@@ -1,0 +1,215 @@
+// AppSession: one Durable Object per session of an app inside an AI chat
+// (apps.ts), SQLite-backed, named by the session id (sealed by the relay:
+// apps.ts checks it before it reaches this object). Open and listen store
+// nothing; the table is made by the page's first event (the worker counts it
+// against the page's address; a listen before it waits in memory). It holds the
+// session's event stream in one table:
+//
+//   events (seq INTEGER PRIMARY KEY, kind TEXT, data TEXT, at INTEGER)
+//
+//   open                          the first row: {host, paged?, opened?} (the options stay in the open tool's result);
+//                                 paged: the page's first event was admitted (counted against its address);
+//                                 opened: the page posted "opened" (kept here: the window may drop that event)
+//   listen                        the listen tool: the agent listens from this seq on, {until, task}; only the latest is kept
+//   host                          the page: what its host told it (debug)
+//   opened, action, message,      the page: what the agent should hear ("wake" events)
+//   result                        the page: an async tool call finished
+//
+// Everything else is read from it: a listen task completes once a wake event
+// with a higher seq exists (reads only, nothing is marked as taken), and
+// "The agent listens" means the last listen has no wake event after it and its
+// `until` hasn't passed. The poller runs on Anthropic's side and keeps polling
+// when the person's tab closes, so no poll writes anything.
+//
+// Limits (vars; 0 turns one off): APP_EVENTS_PER_MIN page events a minute;
+// a rolling window of APP_EVENTS_MAX page events (200) and APP_SESSION_MAX_BYTES
+// in all (1 MiB): the oldest go first, so a long session never stops. The
+// alarm deletes the session APP_SESSION_TTL_MS (7 days) after its last event,
+// or APP_UNOPENED_TTL_MS (1 hour) after it was made if the page never opened.
+
+import { DurableObject } from "cloudflare:workers"
+import type { Env } from "./types"
+import { envNum } from "./app-manifest"
+
+export const WAKE_KINDS = ["opened", "action", "message", "result"] as const
+export const PAGE_KINDS = ["host", ...WAKE_KINDS] as const
+const WAKE_SQL = WAKE_KINDS.map((k) => `'${k}'`).join(", ")
+const DAY_MS = 86_400_000
+const HOUR_MS = 3_600_000
+export const MAX_WAKE_EVENTS = 20
+
+/** data: the event's JSON text (kept as text across the RPC boundary). */
+export type AppEvent = { seq: number; kind: string; data: string; at: number }
+export type PostResult = { ok: true; seq: number; listening: boolean } | { ok: false; new: true } | { ok: false; status: number; code: "not_found" | "rate_limited"; message: string }
+export type ListenResult = { ok: true; seq: number } | { ok: false; message: string }
+
+type Row = { seq: number; kind: string; data: string; at: number }
+
+export class AppSession extends DurableObject<Env> {
+  private host: string | null = null
+  private recent: number[] = []
+  // A listen before the page's first event: kept in memory, so a session
+  // stores nothing until that event, which is counted per client address
+  // (open and listen are called from the chat's servers). The agent's polls
+  // keep the object, and so this, in memory; a listen task waits from seq 0.
+  private early: { until: number; task: boolean } | null = null
+
+  private get sql(): SqlStorage { return this.ctx.storage.sql }
+
+  // Read without creating anything: a session that ended (or never was) keeps no storage.
+  private exists(): boolean {
+    return this.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'events'").toArray().length > 0
+  }
+
+  /** Whose session this is: null when it holds nothing yet. */
+  private owner(): string | null {
+    if (this.host === null) {
+      if (!this.exists()) return null
+      const row = this.sql.exec<Row>("SELECT data FROM events WHERE kind = 'open' ORDER BY seq LIMIT 1").toArray()[0]
+      this.host = row ? (JSON.parse(row.data) as { host: string }).host : ""
+    }
+    return this.host
+  }
+
+  // The first row's flags: kept apart from the event history, which the window trims.
+  private meta(): { host?: string; paged?: boolean; opened?: boolean } {
+    const row = this.sql.exec<Row>("SELECT data FROM events WHERE kind = 'open' ORDER BY seq LIMIT 1").toArray()[0]
+    return row ? (JSON.parse(row.data) as { host?: string; paged?: boolean; opened?: boolean }) : {}
+  }
+  private setMeta(flags: { paged?: boolean; opened?: boolean }): void {
+    this.sql.exec("UPDATE events SET data = ? WHERE kind = 'open'", JSON.stringify({ ...this.meta(), ...flags }))
+  }
+
+  // The first write: the table and its first row.
+  private start(host: string): void {
+    this.sql.exec("CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY, kind TEXT NOT NULL, data TEXT NOT NULL, at INTEGER NOT NULL)")
+    this.host = host
+    this.append("open", JSON.stringify({ host }))
+  }
+
+  // The rolling window: the oldest page events go once there are more than
+  // APP_EVENTS_MAX of them or the session holds more than APP_SESSION_MAX_BYTES.
+  // The first row and the latest listen stay.
+  private trim(): void {
+    const keep = "kind NOT IN ('open', 'listen')"
+    const rows = envNum(this.env.APP_EVENTS_MAX, 200)
+    if (rows > 0) this.sql.exec(`DELETE FROM events WHERE ${keep} AND seq NOT IN (SELECT seq FROM events WHERE ${keep} ORDER BY seq DESC LIMIT ?)`, rows)
+    const bytes = envNum(this.env.APP_SESSION_MAX_BYTES, 1024 * 1024)
+    if (bytes <= 0) return
+    let total = this.sql.exec<{ b: number }>("SELECT coalesce(sum(length(data)), 0) AS b FROM events").one().b
+    while (total > bytes) {
+      const old = this.sql.exec<{ seq: number; n: number }>(`SELECT seq, length(data) AS n FROM events WHERE ${keep} ORDER BY seq LIMIT 1`).toArray()[0]
+      if (!old) break
+      this.sql.exec("DELETE FROM events WHERE seq = ?", old.seq)
+      total -= old.n
+    }
+  }
+
+  // data: JSON text
+  private append(kind: string, data: string): number {
+    const now = Date.now()
+    const row = this.sql.exec<{ seq: number }>("INSERT INTO events (kind, data, at) VALUES (?, ?, ?) RETURNING seq", kind, data, now).one()
+    void this.ctx.storage.setAlarm(this.deadline(now))
+    return row.seq
+  }
+
+  // When the session ends: after its last event once the page opened, else a while after it was made.
+  private deadline(last: number): number {
+    const opened = !!this.meta().opened
+    if (opened) return last + envNum(this.env.APP_SESSION_TTL_MS, 7 * DAY_MS)
+    const made = this.sql.exec<{ at: number }>("SELECT at FROM events ORDER BY seq LIMIT 1").one().at
+    return made + envNum(this.env.APP_UNOPENED_TTL_MS, HOUR_MS)
+  }
+
+  private isListening(): boolean {
+    if (!this.exists()) return !!this.early && Date.now() < this.early.until
+    const listen = this.sql.exec<Row>("SELECT seq, data FROM events WHERE kind = 'listen' ORDER BY seq DESC LIMIT 1").toArray()[0]
+    if (!listen) return false
+    const d = JSON.parse(listen.data) as { until: number; woken?: boolean }
+    // woken is kept on the listen row: the window may trim the wake event itself.
+    return !d.woken && Date.now() < d.until
+  }
+
+  /**
+   * An event from the page. `listening`: whether the agent was listening when it came (so it hears this one).
+   * A session that holds nothing yet answers {new: true} unless `start` (the worker counts it first).
+   */
+  post(host: string, kind: (typeof PAGE_KINDS)[number], data: string, start: boolean): PostResult {
+    const owner = this.owner()
+    if (owner !== null && owner !== host) return { ok: false, status: 404, code: "not_found", message: "no such session (it ended, or the id is wrong)" }
+    // The page's first event is admitted once the worker has counted it against the address, even when a
+    // listen already made the table (open → listen → the page's first event is the usual order).
+    if (owner === null || !this.meta().paged) {
+      if (!start) return { ok: false, new: true }
+      if (owner === null) {
+        this.start(host)
+        if (this.early) { this.append("listen", JSON.stringify(this.early)); this.early = null }
+      }
+      this.setMeta({ paged: true })
+    }
+    // Counted in memory, not from the rows: the rolling window deletes rows. An evicted object forgets, which lets a few more through.
+    const perMin = envNum(this.env.APP_EVENTS_PER_MIN, 60)
+    const now = Date.now()
+    this.recent = this.recent.filter((t) => t > now - 60_000)
+    if (perMin > 0 && this.recent.length >= perMin) {
+      return { ok: false, status: 429, code: "rate_limited", message: `at most ${perMin} events a minute per session` }
+    }
+    this.recent.push(now)
+    const listening = this.isListening()
+    if (kind === "opened" && !this.meta().opened) this.setMeta({ opened: true })
+    // A wake event ends the latest listen (its task completes on it); remembered on the listen row.
+    if (listening && (WAKE_KINDS as readonly string[]).includes(kind)) {
+      this.sql.exec("UPDATE events SET data = json_set(data, '$.woken', json('true')) WHERE kind = 'listen'")
+    }
+    const seq = this.append(kind, data)
+    this.trim()
+    return { ok: true, seq, listening }
+  }
+
+  /** The agent listens from here on, until `until` (or a wake event). Only the latest listen is kept. */
+  listen(host: string, until: number, task: boolean): ListenResult {
+    const owner = this.owner()
+    if (owner === null) { this.early = { until, task }; return { ok: true, seq: 0 } }
+    if (owner !== host) return { ok: false, message: "no such session: it ended, or the id is wrong. Open the app again." }
+    this.sql.exec("DELETE FROM events WHERE kind = 'listen'")
+    return { ok: true, seq: this.append("listen", JSON.stringify({ until, task })) }
+  }
+
+  /**
+   * The wake events after seq `after` (at most 20). Null when the session ended or is another app's: one that
+   * stores nothing yet (no page event) ends APP_UNOPENED_TTL_MS after `made`, when it was opened.
+   */
+  wake(host: string, after: number, made: number): AppEvent[] | null {
+    const owner = this.owner()
+    if (owner === null) return Date.now() < made + envNum(this.env.APP_UNOPENED_TTL_MS, HOUR_MS) ? [] : null
+    if (owner !== host) return null
+    const events = this.sql.exec<Row>(`SELECT seq, kind, data, at FROM events WHERE seq > ? AND kind IN (${WAKE_SQL}) ORDER BY seq LIMIT ${MAX_WAKE_EVENTS}`, after)
+      .toArray().map((r) => ({ seq: r.seq, kind: r.kind, data: r.data, at: r.at }))
+    if (events.length) return events
+    // This listen was woken, but the window has since dropped the event: still done.
+    const listen = this.sql.exec<Row>("SELECT seq, data FROM events WHERE kind = 'listen'").toArray()[0]
+    const woken = !!listen && (JSON.parse(listen.data) as { woken?: boolean }).woken
+    if (woken && (listen!.seq === after || after === 0)) {
+      return [{ seq: listen!.seq, kind: "trimmed", data: JSON.stringify({ text: "Something happened, but the session's event window has dropped it since. Look at the app." }), at: Date.now() }]
+    }
+    return []
+  }
+
+  /** Whether the agent listens now; null when the session is another app's. */
+  listening(host: string): boolean | null {
+    const owner = this.owner()
+    if (owner === null) return this.isListening()
+    return owner === host ? this.isListening() : null
+  }
+
+  async alarm(): Promise<void> {
+    if (!this.exists()) { await this.ctx.storage.deleteAlarm(); return }
+    const last = this.sql.exec<{ at: number }>("SELECT max(at) AS at FROM events").one().at
+    const end = this.deadline(last)
+    if (Date.now() < end) { await this.ctx.storage.setAlarm(end); return }
+    this.host = null
+    // deleteAll() leaves the alarm in place before compatibility date 2026-02-24.
+    await this.ctx.storage.deleteAlarm()
+    await this.ctx.storage.deleteAll()
+  }
+}

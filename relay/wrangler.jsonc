@@ -15,6 +15,12 @@
   "durable_objects": {
     "bindings": [
       { "name": "RELAY", "class_name": "RelayServer" },
+      // App mode (src/apps.ts): one AppSession per session of an app inside
+      // an AI chat (SQLite: its event stream), one AppHost per app host (memory
+      // only: the cached manifest). New app sessions per address are counted
+      // in LIMITS (limits.ts).
+      { "name": "APP_SESSION", "class_name": "AppSession" },
+      { "name": "APP_HOST", "class_name": "AppHost" },
       { "name": "LIMITS", "class_name": "LimitsServer" }
     ]
   },
@@ -28,9 +34,14 @@
   // Sessions are kept in Durable Object storage through the key-value API,
   // which both storage backends support, so the backend doesn't matter. New
   // accounts (and the Workers Free plan) can only create SQLite-backed classes.
+  // v2 is taken by the relay-limits branch (PR #4, LimitsServer), so app mode
+  // is v3. Deploy #4's v2 first: once v3 is live, wrangler skips a later v2
+  // and LimitsServer would never be created. If app mode must go first,
+  // renumber #4's migration to v4.
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["RelayServer"] },
-    { "tag": "v2", "new_sqlite_classes": ["LimitsServer"] }
+    { "tag": "v2", "new_sqlite_classes": ["LimitsServer"] },
+    { "tag": "v3", "new_sqlite_classes": ["AppSession", "AppHost"] }
   ],
 
   "vars": {
@@ -41,6 +52,8 @@
     // long, in Durable Object storage, so the app can resume it with the same
     // agent URLs after a network loss or a laptop sleep: 24 h. 0 disables resume.
     "RESUME_GRACE_MS": "86400000"
+    // App mode's limits and times are code defaults (src/apps.ts, app-session.ts;
+    // listed in relay/README.md); set an APP_* var here only to change one.
     // DEBUG is intentionally not set — production must NOT have it. For local
     // dev, set it in `.dev.vars` (gitignored), which only `wrangler dev` reads.
   },
@@ -56,7 +69,8 @@
       // can't change that, so production keeps its original v1 migration.
       "migrations": [
         { "tag": "v1", "new_classes": ["RelayServer"] },
-        { "tag": "v2", "new_sqlite_classes": ["LimitsServer"] }
+        { "tag": "v2", "new_sqlite_classes": ["LimitsServer"] },
+        { "tag": "v3", "new_sqlite_classes": ["AppSession", "AppHost"] }
       ],
       // agentsocket.dev is canonical; aisocket.dev is an alias on the same Worker.
       "routes": [
@@ -68,6 +82,8 @@
       "durable_objects": {
         "bindings": [
           { "name": "RELAY", "class_name": "RelayServer" },
+          { "name": "APP_SESSION", "class_name": "AppSession" },
+          { "name": "APP_HOST", "class_name": "AppHost" },
           { "name": "LIMITS", "class_name": "LimitsServer" }
         ]
       },
