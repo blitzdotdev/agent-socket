@@ -449,7 +449,12 @@ class McpAppDoor implements McpApp {
     if (r.status === 202 && r.taskId) {
       return host.reply(m.id, { content: [{ type: "text", text: `Started: task ${r.taskId} is running. Its outcome comes as a result event (${this.listenTool} wakes you with it).` }], structuredContent: { taskId: r.taskId } })
     }
-    host.reply(m.id, callResult(r.status, r.body))
+    let result
+    try { result = callResult(r.status, r.body) } catch (e) {
+      // A BigInt, a cycle or a throwing toJSON(): the handler finished, so answer with why.
+      return err(`${p.name} finished, but its result can't be sent as JSON: ${String((e as { message?: string })?.message ?? e)}`)
+    }
+    host.reply(m.id, result)
   }
 
   private finish(text: string, status: number, body: unknown): void {
@@ -474,6 +479,8 @@ class McpAppDoor implements McpApp {
 
   /** Posts an event to the session's stream; a wake event the agent won't hear by it goes as ui/message. */
   private async post(kind: string, text: string | undefined, data?: unknown): Promise<void> {
+    // Data that can't go as JSON (a BigInt, a cycle, a throwing toJSON) is sent as the reason instead.
+    try { JSON.stringify(data) } catch (e) { data = { error: `can't be sent as JSON: ${String((e as { message?: string })?.message ?? e)}` } }
     let heard = false
     if (text !== undefined && text.length > MAX_EVENT_TEXT) text = text.slice(0, MAX_EVENT_TEXT - 1) + "…"
     if (this.from.events) {
