@@ -65,7 +65,7 @@ export class LimitsServer extends DurableObject<Env> {
     const sql = this.ctx.storage.sql
     if (!this.ready) {
       sql.exec("CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, opened INTEGER NOT NULL, live_until INTEGER NOT NULL)")
-      sql.exec("CREATE TABLE IF NOT EXISTS app_starts (at INTEGER NOT NULL)")
+      sql.exec("CREATE TABLE IF NOT EXISTS app_starts (session TEXT PRIMARY KEY, at INTEGER NOT NULL)")
       this.ready = true
     }
     return sql
@@ -96,15 +96,18 @@ export class LimitsServer extends DurableObject<Env> {
   }
 
   /** App mode: counts a new app session; false when the address has had `cap` in the last hour. */
-  startAppSession(cap: number): boolean {
+  startAppSession(cap: number, session: string): boolean {
     const sql = this.table()
     const now = Date.now()
     sql.exec("DELETE FROM app_starts WHERE at <= ?", now - HOUR_MS)
+    // Counted once per session: the page's first events can arrive together.
+    if (sql.exec("SELECT 1 FROM app_starts WHERE session = ?", session).toArray().length) return true
     if (sql.exec<{ n: number }>("SELECT count(*) AS n FROM app_starts").one().n >= cap) return false
-    sql.exec("INSERT INTO app_starts (at) VALUES (?)", now)
+    sql.exec("INSERT INTO app_starts (session, at) VALUES (?, ?)", session, now)
     void this.ctx.storage.setAlarm(now + HOUR_MS + 60_000)
     return true
   }
+
 
   async alarm(): Promise<void> {
     const sql = this.table()
