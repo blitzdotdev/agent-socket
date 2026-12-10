@@ -20,7 +20,7 @@
 // resume secret.
 
 import { RelayServer } from "./relay-do"
-import { LIMIT_KEY_HEADER, LimitsServer, addressKey, sessionLimits } from "./limits"
+import { GLOBAL_KEY, LIMIT_KEY_HEADER, LimitsServer, addressKey, globalLimits, sessionLimits } from "./limits"
 import type { Env } from "./types"
 import { SESSION_ID_RE, generateSessionId, parseAgentToken } from "./tokens"
 import { errorResponse } from "./errors"
@@ -73,20 +73,40 @@ const worker = {
         sessionId = generateSessionId()
       }
       const session = env.RELAY.get(env.RELAY.idFromName(sessionId))
-      // A new session counts against its address (a resume was counted when it
-      // started). The session's object is told the key, so it can report the end.
+      if (resumeParam !== null) return session.fetch(stripLimitKey(req))
+      // A new session counts against its address first, then against the
+      // relay-wide minute, so a source its address limits refuse can't use up
+      // the relay-wide count. The session's object is told the address key, so
+      // it can report the end.
       const limits = sessionLimits(env)
-      if (!limits || resumeParam !== null) return session.fetch(stripLimitKey(req))
-      const key = await addressKey(ip)
-      let verdict
-      try {
-        verdict = await env.LIMITS.get(env.LIMITS.idFromName(key)).openSession(sessionId, limits)
-      } catch (e) {
-        // A failing limits object mustn't stop people connecting: let this one through uncounted.
-        console.error(`limits check failed: ${e instanceof Error ? e.message : String(e)}`)
-        return session.fetch(stripLimitKey(req))
+      let key: string | null = null
+      if (limits) {
+        key = await addressKey(ip)
+        let verdict
+        try {
+          verdict = await env.LIMITS.get(env.LIMITS.idFromName(key)).openSession(sessionId, limits)
+        } catch (e) {
+          // A failing limits object mustn't stop people connecting: let this one through uncounted.
+          console.error(`limits check failed: ${e instanceof Error ? e.message : String(e)}`)
+          key = null
+        }
+        if (verdict && !verdict.ok) return refuseSocket(4429, verdict.reason)
       }
-      if (!verdict.ok) return refuseSocket(4429, verdict.reason)
+      const global = globalLimits(env)
+      if (global?.sessionsPerMin) {
+        let ok = true
+        try {
+          ok = await env.LIMITS.get(env.LIMITS.idFromName(GLOBAL_KEY)).countGlobal("sessions", 1, global.sessionsPerMin)
+        } catch (e) {
+          console.error(`global limits check failed: ${e instanceof Error ? e.message : String(e)}`)
+        }
+        if (!ok) {
+          // Give the address its place back: this session never started.
+          if (key) await env.LIMITS.get(env.LIMITS.idFromName(key)).forgetSession(sessionId).catch(() => {})
+          return refuseSocket(4429, "the relay is busy: too many new sessions right now; try again in a minute")
+        }
+      }
+      if (!key) return session.fetch(stripLimitKey(req))
       const headers = new Headers(req.headers)
       headers.set(LIMIT_KEY_HEADER, key)
       return session.fetch(new Request(req, { headers }))
