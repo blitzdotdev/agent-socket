@@ -51,7 +51,8 @@ export async function httpPost(path, body) {
 export function openRawWs(opts = {}) {
   const qs = opts.resumeSession ? `?session=${encodeURIComponent(opts.resumeSession)}`
     : opts.forceSession ? `?force_session=${encodeURIComponent(opts.forceSession)}` : ""
-  const url = `${RELAY_WS}/v1/_ws${qs}`
+  // opts.base: another relay's http(s) base (68-hosted-limits boots its own).
+  const url = `${opts.base ? opts.base.replace(/^http/, "ws") : RELAY_WS}/v1/_ws${qs}`
   const headers = { ...(opts.headers ?? {}) }
   if (opts.origin) headers.origin = opts.origin
   const ws = new WebSocket(url, { headers })

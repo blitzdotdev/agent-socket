@@ -14,7 +14,8 @@
   "assets": { "directory": "./public" },
   "durable_objects": {
     "bindings": [
-      { "name": "RELAY", "class_name": "RelayServer" }
+      { "name": "RELAY", "class_name": "RelayServer" },
+      { "name": "LIMITS", "class_name": "LimitsServer" }
     ]
   },
 
@@ -28,7 +29,8 @@
   // which both storage backends support, so the backend doesn't matter. New
   // accounts (and the Workers Free plan) can only create SQLite-backed classes.
   "migrations": [
-    { "tag": "v1", "new_sqlite_classes": ["RelayServer"] }
+    { "tag": "v1", "new_sqlite_classes": ["RelayServer"] },
+    { "tag": "v2", "new_sqlite_classes": ["LimitsServer"] }
   ],
 
   "vars": {
@@ -53,7 +55,8 @@
       // The hosted relay's class was created key-value backed; a migration
       // can't change that, so production keeps its original v1 migration.
       "migrations": [
-        { "tag": "v1", "new_classes": ["RelayServer"] }
+        { "tag": "v1", "new_classes": ["RelayServer"] },
+        { "tag": "v2", "new_sqlite_classes": ["LimitsServer"] }
       ],
       // agentsocket.dev is canonical; aisocket.dev is an alias on the same Worker.
       "routes": [
@@ -64,7 +67,8 @@
       ],
       "durable_objects": {
         "bindings": [
-          { "name": "RELAY", "class_name": "RelayServer" }
+          { "name": "RELAY", "class_name": "RelayServer" },
+          { "name": "LIMITS", "class_name": "LimitsServer" }
         ]
       },
       "ratelimits": [
@@ -73,7 +77,13 @@
       "vars": {
         "MAX_SYNC_TOOL_MS": "30000",
         "HEARTBEAT_TIMEOUT_MS": "50000",
-        "RESUME_GRACE_MS": "86400000"
+        "RESUME_GRACE_MS": "86400000",
+        // Limits for the hosted relay (limits.ts, relay-do.ts linkWait). Set
+        // 2026-12-08; review against real usage in January.
+        "SESSIONS_PER_IP_DAY": "5000",
+        "LIVE_SESSIONS_PER_IP": "50",
+        "LINK_CALLS_PER_SEC": "25",
+        "LINK_CALL_BURST": "100"
       }
     }
   }

@@ -7,7 +7,8 @@
 //   POST /_debug/kill-ws/<sessionId>          → close that session's WS (DEBUG=1 only)
 //   GET  /_debug/state/<sessionId>            → what that session's DO holds (DEBUG=1 only)
 //   POST /_debug/evict/<sessionId>            → reset that session's DO (DEBUG=1 only)
-//   WSS  /v1/_ws                              → upgrade, route to a fresh session DO (rate-limited per IP)
+//   WSS  /v1/_ws                              → upgrade, route to a fresh session DO (rate-limited per IP;
+//                                                optional per-address session caps, limits.ts)
 //   WSS  /v1/_ws?session=<sessionId>          → resume: route to that session's DO, which checks the secret
 //   *    /v1/t/<token>/<path>                 → route to existing session DO (no WS upgrades, body ≤ 1 MiB)
 //   POST /mcp                                 → the same agent surface as MCP tools (mcp.ts), forwarded to /v1/t/…
@@ -19,12 +20,13 @@
 // resume secret.
 
 import { RelayServer } from "./relay-do"
+import { LIMIT_KEY_HEADER, LimitsServer, addressKey, sessionLimits } from "./limits"
 import type { Env } from "./types"
 import { SESSION_ID_RE, generateSessionId, parseAgentToken } from "./tokens"
 import { errorResponse } from "./errors"
 import { handleMcp } from "./mcp"
 
-export { RelayServer }
+export { RelayServer, LimitsServer }
 
 const MAX_REQUEST_BODY_BYTES = 1024 * 1024
 // GitHub serves the newest release's asset at this URL, so the zip name must stay fixed.
@@ -39,7 +41,7 @@ const worker = {
 
     // MCP tools for agents whose harness blocks web requests; each call is
     // sent back through this same routing as /v1/t/<token>/….
-    if (pathname === "/mcp") return handleMcp(req, (inner) => worker.fetch(inner, env))
+    if (pathname === "/mcp") return handleMcp(req, (inner) => worker.fetch(inner, env), { taskSecret: env.MCP_TASK_SECRET })
 
     // ── Debug endpoints (DEBUG=1 only) ─────────────────────────────
     if (env.DEBUG === "1" && pathname.startsWith("/_debug/")) {
@@ -70,7 +72,24 @@ const worker = {
       } else {
         sessionId = generateSessionId()
       }
-      return env.RELAY.get(env.RELAY.idFromName(sessionId)).fetch(req)
+      const session = env.RELAY.get(env.RELAY.idFromName(sessionId))
+      // A new session counts against its address (a resume was counted when it
+      // started). The session's object is told the key, so it can report the end.
+      const limits = sessionLimits(env)
+      if (!limits || resumeParam !== null) return session.fetch(stripLimitKey(req))
+      const key = await addressKey(ip)
+      let verdict
+      try {
+        verdict = await env.LIMITS.get(env.LIMITS.idFromName(key)).openSession(sessionId, limits)
+      } catch (e) {
+        // A failing limits object mustn't stop people connecting: let this one through uncounted.
+        console.error(`limits check failed: ${e instanceof Error ? e.message : String(e)}`)
+        return session.fetch(stripLimitKey(req))
+      }
+      if (!verdict.ok) return refuseSocket(4429, verdict.reason)
+      const headers = new Headers(req.headers)
+      headers.set(LIMIT_KEY_HEADER, key)
+      return session.fetch(new Request(req, { headers }))
     }
 
     // ── Agent HTTPS to a token-scoped path ────────────────────────
@@ -104,6 +123,22 @@ const worker = {
     return errorResponse("not_found", "no route", 404)
   },
 } satisfies ExportedHandler<Env>
+function stripLimitKey(req: Request): Request {
+  if (!req.headers.has(LIMIT_KEY_HEADER)) return req
+  const headers = new Headers(req.headers)
+  headers.delete(LIMIT_KEY_HEADER)
+  return new Request(req, { headers })
+}
+
+// Completes the upgrade and closes at once with a reason the client can show
+// (a plain HTTP error on an upgrade only reaches a browser as "failed").
+function refuseSocket(code: number, reason: string): Response {
+  const { 0: client, 1: server } = new WebSocketPair()
+  server.accept()
+  server.close(code, reason)
+  return new Response(null, { status: 101, webSocket: client })
+}
+
 export default worker
 
 // Returns the body, or null once it exceeds `max` bytes.

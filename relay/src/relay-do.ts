@@ -64,6 +64,7 @@ import {
   verifierId,
 } from "./tokens"
 import { errorResponse, type ErrorCode } from "./errors"
+import { LIMIT_KEY_HEADER } from "./limits"
 // Source of truth for the framework's "how to call tools" reference card
 // lives in the SDK so the constant doesn't drift between served bytes and
 // the doc the SDK template emits.
@@ -79,6 +80,11 @@ const MAX_AGENTS_MD_BYTES = 64 * 1024
 // `task_complete` frames with arbitrary IDs and bodies and grow the session's
 // memory and storage without bound.
 const MAX_TASKS_PER_SESSION = 100
+// A finished task result stays readable this long after its first read, so a
+// client that repeats a poll (a lost reply, an MCP tasks/get) still gets it.
+// Read results don't count toward MAX_TASKS_PER_SESSION; at most that many
+// are kept, oldest read first out.
+const READ_KEEP_MS = 3_600_000
 // UTF-8 bytes of the result body as JSON; also keeps a stored task under the
 // 128 KiB value cap of a key-value-backed Durable Object.
 const MAX_TASK_BODY_BYTES = 64 * 1024
@@ -136,6 +142,8 @@ interface PendingTask {
   completed: boolean
   /** Handler-supplied content-type for non-JSON responses (HTML, text, etc.). */
   contentType?: string
+  /** When the finished result was first read; it stays readable for READ_KEEP_MS after. */
+  readAt?: number
 }
 
 interface SessionMeta {
@@ -148,6 +156,8 @@ interface SessionMeta {
   heldUntil: number | null
   /** When the app's socket went away (for the agent's "offline for" message). */
   detachedAt: number | null
+  /** The address key this session counts against (limits.ts), told to the limits object when it ends. */
+  limitKey?: string
 }
 
 interface StoredToken {
@@ -162,6 +172,7 @@ interface StoredTask {
   completed: boolean
   contentType?: string
   body?: Uint8Array
+  readAt?: number
 }
 
 // Per-socket state, kept by the runtime with the socket (survives
@@ -175,6 +186,8 @@ interface SocketState {
   seenAt?: number
   /** The session's token-sealing key, once registered or resumed. */
   key?: string
+  /** Before register: the address key from the worker (limits.ts). */
+  limitKey?: string
 }
 
 function stateOf(c: Connection): SocketState | null {
@@ -204,6 +217,9 @@ export class RelayServer extends Server<Env> {
   // Register/resume deadlines by connection id. Cleared as soon as the socket
   // registers or resumes: a pending timer keeps the object from hibernating.
   deadlines: Map<string, ReturnType<typeof setTimeout>> = new Map()
+  // LINK_CALLS_PER_SEC token buckets by verifierId. Lost when the object is
+  // reset, which only ever lets a few more calls through.
+  linkBuckets: Map<string, { tokens: number; at: number }> = new Map()
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
@@ -258,7 +274,7 @@ export class RelayServer extends Server<Env> {
       } else if (k.startsWith("k:")) {
         const t = v as StoredTask
         const body = t.body ? JSON.parse(new TextDecoder().decode(t.body)) : undefined
-        this.tasks.set(k.slice(2), { status: t.status, completed: t.completed, body, contentType: t.contentType })
+        this.tasks.set(k.slice(2), { status: t.status, completed: t.completed, body, contentType: t.contentType, ...(t.readAt ? { readAt: t.readAt } : {}) })
       }
     }
     // An app socket survives hibernation; a restart or eviction drops it.
@@ -333,7 +349,8 @@ export class RelayServer extends Server<Env> {
       })
       return
     }
-    c.setState({ role: "app", since: Date.now() } satisfies SocketState)
+    const limitKey = ctx.request.headers.get(LIMIT_KEY_HEADER) ?? undefined
+    c.setState({ role: "app", since: Date.now(), limitKey } satisfies SocketState)
     this.appWs = c
     // Don't let a socket that never registers pin this DO.
     this.setDeadline(c, () => {
@@ -373,16 +390,17 @@ export class RelayServer extends Server<Env> {
   // the session is held until meta.heldUntil so the app can resume.
   // Doesn't wait for onClose: a dead peer may never complete the handshake.
   private detachApp(code?: number, reason?: string, holdMs?: number): void {
+    const graceMs = holdMs ?? parseInt(this.env.RESUME_GRACE_MS || String(DEFAULT_RESUME_GRACE_MS), 10)
+    // Nothing to hold: end it while appWs still carries the socket's limit key.
+    if (this.meta === null || !(graceMs > 0)) {
+      this.endSession(code, reason)
+      return
+    }
     if (code !== undefined) {
       try { this.appWs?.close(code, reason) } catch {}
     }
     this.appWs = null
     this.failPending("App's WebSocket dropped")
-    const graceMs = holdMs ?? parseInt(this.env.RESUME_GRACE_MS || String(DEFAULT_RESUME_GRACE_MS), 10)
-    if (this.meta === null || !(graceMs > 0)) {
-      this.endSession()
-      return
-    }
     const now = Date.now()
     this.meta = { ...this.meta, heldUntil: now + graceMs, detachedAt: now }
     this.write(this.ctx.storage.put("m", this.meta))
@@ -409,10 +427,16 @@ export class RelayServer extends Server<Env> {
   // End the session: close the app socket (if asked), fail in-flight calls,
   // and wipe memory and storage, so a later socket on this DO starts from scratch.
   private endSession(code?: number, reason?: string): void {
+    const limitKey = this.meta?.limitKey ?? (this.appWs ? stateOf(this.appWs)?.limitKey : undefined)
+    if (limitKey) {
+      // Best effort: an entry that is never closed stops counting after 25 h.
+      this.ctx.waitUntil(this.env.LIMITS.get(this.env.LIMITS.idFromName(limitKey)).closeSession(this.sessionId).catch(() => {}))
+    }
     if (code !== undefined) {
       try { this.appWs?.close(code, reason) } catch {}
     }
     this.appWs = null
+    this.linkBuckets.clear()
     this.failPending("App's WebSocket dropped")
     this.meta = null
     this.reg = null
@@ -435,6 +459,26 @@ export class RelayServer extends Server<Env> {
   // until they are durable (if a write fails, the object is reset instead).
   private write(p: Promise<unknown>): void {
     p.catch((e) => console.error(`[DO] storage write failed sessionId=${this.sessionId}:`, e))
+  }
+
+  private unreadTasks(): number {
+    let n = 0
+    for (const t of this.tasks.values()) if (!t.readAt) n++
+    return n
+  }
+
+  // Drops read results older than READ_KEEP_MS, and the oldest read ones
+  // beyond MAX_TASKS_PER_SESSION.
+  private purgeReadTasks(): void {
+    const now = Date.now()
+    const read = [...this.tasks.entries()].filter(([, t]) => t.readAt).sort((a, b) => a[1].readAt! - b[1].readAt!)
+    const drop = read.filter(([, t]) => now - t.readAt! > READ_KEEP_MS).map(([id]) => id)
+    const keep = read.length - drop.length
+    if (keep > MAX_TASKS_PER_SESSION) drop.push(...read.filter(([id]) => !drop.includes(id)).slice(0, keep - MAX_TASKS_PER_SESSION).map(([id]) => id))
+    for (const id of drop) {
+      this.tasks.delete(id)
+      this.write(this.ctx.storage.delete(`k:${id}`))
+    }
   }
 
   private failPending(message: string, code: ErrorCode = "app_offline", status = 503): void {
@@ -612,7 +656,8 @@ export class RelayServer extends Server<Env> {
     }
     const resumeSecret = generateResumeSecret()
     const keys = deriveResumeKeys(resumeSecret)
-    this.meta = { v: 1, check: keys.check, regChunks: 0, heldUntil: null, detachedAt: null }
+    const limitKey = stateOf(c)?.limitKey
+    this.meta = { v: 1, check: keys.check, regChunks: 0, heldUntil: null, detachedAt: null, ...(limitKey ? { limitKey } : {}) }
     this.setRegistration(v.registration)
     this.attachApp(c, keys.tokenKey)
     this.send({ type: "register_reply", ok: true, sessionId: this.sessionId, resumeSecret })
@@ -762,9 +807,29 @@ export class RelayServer extends Server<Env> {
     this.send(reply)
   }
 
+  // LINK_CALLS_PER_SEC (average) with bursts of LINK_CALL_BURST per link. Takes
+  // one call from the link's bucket: 0 if it was there, else the seconds until
+  // one is.
+  private linkWait(linkId: string): number {
+    const rate = parseFloat(this.env.LINK_CALLS_PER_SEC || "0")
+    if (!(rate > 0)) return 0
+    const burst = Math.max(1, parseInt(this.env.LINK_CALL_BURST || "0", 10) || Math.ceil(rate))
+    const now = Date.now()
+    const b = this.linkBuckets.get(linkId) ?? { tokens: burst, at: now }
+    b.tokens = Math.min(burst, b.tokens + ((now - b.at) / 1000) * rate)
+    b.at = now
+    this.linkBuckets.set(linkId, b)
+    if (b.tokens >= 1) {
+      b.tokens -= 1
+      return 0
+    }
+    return Math.max(1, Math.ceil((1 - b.tokens) / rate))
+  }
+
   private revoke(verifier: string): boolean {
     const id = verifierId(verifier)
     if (!this.tokens.delete(id)) return false
+    this.linkBuckets.delete(id)
     this.write(this.ctx.storage.delete(`t:${id}`))
     return true
   }
@@ -815,15 +880,18 @@ export class RelayServer extends Server<Env> {
         p.resolve(errorResponse("protocol_error", "invalid taskId (use [A-Za-z0-9_-]{1,64})", 502))
         return
       }
-      if (this.tasks.size >= MAX_TASKS_PER_SESSION) {
+      this.purgeReadTasks()
+      if (this.unreadTasks() >= MAX_TASKS_PER_SESSION) {
         p.resolve(errorResponse("too_many_tasks", `max ${MAX_TASKS_PER_SESSION} pending tasks per session`, 503))
         return
       }
       this.tasks.set(msg.taskId, { status: 0, body: undefined, completed: false })
       this.write(this.ctx.storage.put(`k:${msg.taskId}`, { status: 0, completed: false } satisfies StoredTask))
+      // x-as-task marks a real async start (the agent polls /_as_tasks/<id>),
+      // as opposed to an app's own reply that happens to be a 202 with a taskId.
       p.resolve(new Response(JSON.stringify({ taskId: msg.taskId }), {
         status: 202,
-        headers: { "content-type": "application/json; charset=utf-8" },
+        headers: { "content-type": "application/json; charset=utf-8", "x-as-task": msg.taskId },
       }))
       return
     }
@@ -844,6 +912,12 @@ export class RelayServer extends Server<Env> {
     // Combined with the cap on the 202 path, the Map size is bounded.
     if (!this.tasks.has(taskId)) {
       if (this.debug) console.log("[DO] task_complete dropped: taskId not pending:", taskId)
+      return
+    }
+    // A result is final. The shell and Blender resend recent answers after a
+    // reconnect; replacing one would lose its read marker (and its slot).
+    if (this.tasks.get(taskId)!.completed) {
+      if (this.debug) console.log("[DO] task_complete dropped: already completed:", taskId)
       return
     }
     if (typeof status !== "number" || !Number.isInteger(status) || status < 200 || status > 599) {
@@ -908,8 +982,13 @@ export class RelayServer extends Server<Env> {
     if (!parsed || parsed.sessionId !== this.sessionId) {
       return errorResponse("token_invalid", "token format or session mismatch", 401)
     }
-    if (!this.tokens.has(verifierId(parsed.verifier))) {
+    const linkId = verifierId(parsed.verifier)
+    if (!this.tokens.has(linkId)) {
       return errorResponse("token_invalid", "agent-token unknown or revoked", 401)
+    }
+    const waitS = this.linkWait(linkId)
+    if (waitS > 0) {
+      return errorResponse("rate_limited", `too many calls on this link; retry in ${waitS} s`, 429, { "retry-after": String(waitS) })
     }
 
     // The worker already buffered (and capped) the body, so returning above
@@ -958,14 +1037,18 @@ export class RelayServer extends Server<Env> {
     }
     if (userPath.startsWith("/_as_tasks/")) {
       const taskId = userPath.slice("/_as_tasks/".length)
+      this.purgeReadTasks()
       const task = this.tasks.get(taskId)
-      if (!task) return errorResponse("not_found", "task unknown", 404)
+      // x-as-task-state tells the relay's own answers apart from the app's
+      // result (which can be any status, 202 and 404 included); /mcp reads it.
+      if (!task) return errorResponse("not_found", "task unknown", 404, { "x-as-task-state": "unknown" })
       if (!task.completed) {
         return new Response(JSON.stringify({ taskId, completed: false }), {
           status: 202,
           headers: {
             "content-type": "application/json; charset=utf-8",
             "x-content-type-options": "nosniff",
+            "x-as-task-state": "pending",
           },
         })
       }
@@ -976,12 +1059,14 @@ export class RelayServer extends Server<Env> {
         task.body ?? null,
         task.contentType ? { "content-type": task.contentType } : undefined,
       )
-      // Single-read consumption: free the slot once a completed task has been
-      // delivered. Without this the session's tasks pile up and, once
-      // MAX_TASKS_PER_SESSION completed tasks accumulate, the cap check on the
-      // 202 path permanently bricks the session's async path.
-      this.tasks.delete(taskId)
-      this.write(this.ctx.storage.delete(`k:${taskId}`))
+      resp.headers.set("x-as-task-state", "done")
+      // Delivered: the slot is freed for the cap (read results don't count),
+      // and the result stays readable for READ_KEEP_MS for a repeated poll.
+      if (!task.readAt) {
+        task.readAt = Date.now()
+        const body = new TextEncoder().encode(JSON.stringify(task.body ?? null))
+        this.write(this.ctx.storage.put(`k:${taskId}`, { status: task.status, completed: true, body, readAt: task.readAt, ...(task.contentType !== undefined ? { contentType: task.contentType } : {}) } satisfies StoredTask))
+      }
       return resp
     }
     if (userPath.startsWith("/_as_")) {
