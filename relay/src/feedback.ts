@@ -10,12 +10,15 @@
 //
 // The body is the feedback, as text (any content type), at most 1 MB (D1
 // holds at most 2 MB a row). Per client address at most FEEDBACK_PER_ADDRESS_HOUR
-// (100) in a rolling hour, counted in its LimitsServer. Rows are kept
-// FEEDBACK_KEEP_DAYS (90); older ones are deleted with each new one. The
-// client address is not stored.
+// (100) in a rolling hour, counted in its LimitsServer, and relay-wide at most
+// FEEDBACK_PER_HOUR (1,000), counted in the global one (a refusal alerts). Once
+// the database is over FEEDBACK_MAX_DB_BYTES (2 GB; D1 reports its size after
+// each write, so this costs no query) new feedback is refused (507) until old
+// rows go. Rows are kept FEEDBACK_KEEP_DAYS (90); older ones are deleted with
+// each new one. The client address is not stored.
 
 import type { Env } from "./types"
-import { addressKey } from "./limits"
+import { GLOBAL_KEY, addressKey } from "./limits"
 import { errorResponse } from "./errors"
 
 export const FEEDBACK_MAX_BYTES = 1_000_000
@@ -28,6 +31,8 @@ export interface FeedbackAbout {
 }
 
 let schemaReady: Promise<unknown> | null = null
+// The database's size after this isolate's last write (D1's meta.size_after).
+let dbBytes = 0
 
 function schema(db: D1Database): Promise<unknown> {
   // Once per isolate; a failure is retried by the next request.
@@ -58,6 +63,11 @@ export async function saveFeedback(req: Request, env: Env, body: string, about: 
   if (new TextEncoder().encode(text).byteLength > FEEDBACK_MAX_BYTES) {
     return errorResponse("body_too_large", `feedback is at most ${FEEDBACK_MAX_BYTES} bytes`, 413)
   }
+  const maxDb = envNum(env.FEEDBACK_MAX_DB_BYTES, 2_000_000_000)
+  if (maxDb > 0 && dbBytes > maxDb) {
+    await env.LIMITS.get(env.LIMITS.idFromName(GLOBAL_KEY)).alertOnce("feedback:db", `⛔ agent-socket relay: the feedback database is over ${maxDb} bytes; new feedback is refused until old rows go.`).catch(() => {})
+    return errorResponse("storage_full", "the relay's feedback store is full: try again later", 507)
+  }
   const cap = envNum(env.FEEDBACK_PER_ADDRESS_HOUR, 100)
   if (cap > 0) {
     const key = await addressKey(req.headers.get("cf-connecting-ip") ?? "")
@@ -65,9 +75,14 @@ export async function saveFeedback(req: Request, env: Env, body: string, about: 
       return errorResponse("rate_limited", `too much feedback from this address: at most ${cap} an hour`, 429)
     }
   }
+  // Relay-wide, after the address's own cap, so an address it refuses doesn't use up the relay's hour.
+  const all = envNum(env.FEEDBACK_PER_HOUR, 1000)
+  if (all > 0 && !(await env.LIMITS.get(env.LIMITS.idFromName(GLOBAL_KEY)).countFeedbackGlobal(all))) {
+    return errorResponse("rate_limited", "the relay has had too much feedback this hour: try again later", 429)
+  }
   const now = Date.now()
   await schema(db)
-  await db.batch([
+  const done = await db.batch([
     db.prepare("DELETE FROM feedback WHERE at < ?").bind(now - envNum(env.FEEDBACK_KEEP_DAYS, 90) * DAY_MS),
     db.prepare("INSERT INTO feedback (at, app, link_label, user_agent, content_type, text) VALUES (?, ?, ?, ?, ?, ?)").bind(
       now,
@@ -78,5 +93,6 @@ export async function saveFeedback(req: Request, env: Env, body: string, about: 
       text,
     ),
   ])
+  dbBytes = done[1]?.meta.size_after ?? dbBytes
   return Response.json({ ok: true, message: "Thanks: your feedback is kept for the people who build this." }, { status: 201 })
 }

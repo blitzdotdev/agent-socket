@@ -5,13 +5,16 @@
 //   - agents.md tells the agent where to send it;
 //   - the MCP tool `feedback` sends either one;
 //   - empty → 400, over 1 MB → 413, GET → 405, from a web page → 403 (none counted);
-//   - the 6th in the hour from one address → 429.
+//   - the 6th in the hour from one address → 429;
+//   - relay-wide (FEEDBACK_PER_HOUR=7): another address gets 2 more, then 429;
+//   - a third relay with FEEDBACK_MAX_DB_BYTES=1: the first feedback is kept,
+//     after it the database is "full" → 507 storage_full.
 
 import { Assert } from "../lib/assert.mjs"
 import { openRawWs, RELAY_IS_LOCAL } from "../lib/relay.mjs"
 import { bootRelay } from "../lib/boot.mjs"
 
-const VARS = { DEBUG: "1", HEARTBEAT_TIMEOUT_MS: "300000", FEEDBACK_PER_ADDRESS_HOUR: "5" }
+const VARS = { DEBUG: "1", HEARTBEAT_TIMEOUT_MS: "300000", FEEDBACK_PER_ADDRESS_HOUR: "5", FEEDBACK_PER_HOUR: "7" }
 
 export default async function () {
   if (!RELAY_IS_LOCAL) return { skip: "boots a second local relay" }
@@ -64,9 +67,27 @@ export default async function () {
     a.equal((await post(`${base}/v1/feedback`, "x".repeat(999_000))).status, 201, "feedback just under 1 MB → 201 (the 5th this hour)")
     const sixth = await post(`${base}/v1/feedback`, "one too many")
     const body = await sixth.json()
-    a.ok(sixth.status === 429 && body.error?.code === "rate_limited", "the 6th in the hour from one address → 429", { status: sixth.status, body })
+    a.ok(sixth.status === 429 && body.error?.code === "rate_limited" && /this address/.test(body.error.message), "the 6th in the hour from one address → 429", { status: sixth.status, body })
+    // The relay-wide hour: 5 kept so far (the refused 6th doesn't count); another address gets 2 more.
+    const other = { "cf-connecting-ip": "10.9.8.7" }
+    const fromOther = [await post(`${base}/v1/feedback`, "other 1", other), await post(`${base}/v1/feedback`, "other 2", other), await post(`${base}/v1/feedback`, "other 3", other)]
+    const third = await fromOther[2].json()
+    a.ok(fromOther[0].status === 201 && fromOther[1].status === 201 && fromOther[2].status === 429 && /relay has had too much/.test(third.error?.message ?? ""),
+      "relay-wide: another address gets the 6th and 7th, then 429 (the relay's hour is full)", { statuses: fromOther.map((r) => r.status), third })
     c.close()
   } finally {
     await relay.stop()
+  }
+
+  // The database size cap: D1 reports the size after each write.
+  const full = await bootRelay({ vars: { DEBUG: "1", FEEDBACK_MAX_DB_BYTES: "1" } })
+  try {
+    const send = (t) => fetch(`${full.url}/v1/feedback`, { method: "POST", headers: { "content-type": "text/plain" }, body: t })
+    a.equal((await send("first")).status, 201, "FEEDBACK_MAX_DB_BYTES=1: the first feedback is kept (the size isn't known before a write)")
+    const r = await send("second")
+    const j = await r.json()
+    a.ok(r.status === 507 && j.error?.code === "storage_full", "after it the database is over the cap → 507 storage_full", { status: r.status, j })
+  } finally {
+    await full.stop()
   }
 }

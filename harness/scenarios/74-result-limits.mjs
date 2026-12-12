@@ -1,7 +1,8 @@
 // 74-result-limits — the per-session caps on stored results and their expiry,
 // on a second relay booted with small ones (RESULTS_PER_HOUR=3,
 // RESULT_BYTES_PER_HOUR=2000, RESULT_BYTES_HELD=1800, RESULT_KEEP_MS=3000):
-//   - a 4th result in the hour → 429 too_many_results (a link isn't made; a
+//   - a 4th result in the hour → 429 too_many_results (a link asked for isn't
+//     made; an automatic one answers the body inline instead; a
 //     task gets it as its result);
 //   - results over the hour's bytes → 429 too_many_results;
 //   - results over the bytes a session may hold at once → 429 too_many_results;
@@ -53,6 +54,11 @@ export default async function () {
     a.equal(counts.join(","), "200,200,200", "three stored results in the hour")
     const fourth = await s1.link("small 3")
     a.ok(fourth.status === 429 && fourth.json.error?.code === "too_many_results" && /3 results/.test(fourth.json.error.message), "the 4th → 429 too_many_results naming the limit", { fourth })
+    // An automatic link (a result over 256 KiB, no Prefer) past the cap: the body itself, not a lost result.
+    const bigBody = "b".repeat(300 * 1024)
+    const auto = await fetch(`${base}/v1/t/${s1.token}/say`, { method: "POST", body: bigBody })
+    const autoText = await auto.text()
+    a.ok(auto.status === 200 && autoText === bigBody && !auto.headers.get("x-as-result"), "an automatic link past the cap → 200 with the body inline", { status: auto.status, bytes: autoText.length })
     const started = await (await fetch(`${base}/v1/t/${s1.token}/later`, { method: "POST", body: "{}" })).json()
     s1.c.send({ type: "task_complete", taskId: started.taskId, status: 200, body: { kept: false } })
     await sleep(200)

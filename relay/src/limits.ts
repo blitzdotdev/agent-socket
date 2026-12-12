@@ -6,7 +6,8 @@
 //   SESSIONS_PER_IP_DAY   new sessions per address in a rolling 24 h
 //   LIVE_SESSIONS_PER_IP  sessions per address open at once (connected or held for resume)
 //   APP_SESSIONS_PER_ADDRESS_HOUR  app mode: new app sessions per address in a rolling hour (apps.ts)
-//   FEEDBACK_PER_ADDRESS_HOUR      agent feedback per address in a rolling hour (feedback.ts)
+//   FEEDBACK_PER_ADDRESS_HOUR      agent feedback per address in a rolling hour (feedback.ts);
+//                                  FEEDBACK_PER_HOUR counts it relay-wide in the global object
 //
 // Unset or 0 turns a limit off. An entry stops counting as open after LIVE_MS
 // (longer than the 24 h resume hold), so a lost "ended" call can't lock an
@@ -150,17 +151,28 @@ export class LimitsServer extends DurableObject<Env> {
 
   // At most one alert per kind and level every 10 minutes.
   private async alert(kind: GlobalKind, level: "half" | "full" | "paused", limit: number): Promise<void> {
-    const key = `${kind}:${level}`
-    const now = Date.now()
-    if ((this.alerted.get(key) ?? 0) > now - 10 * 60_000) return
-    this.alerted.set(key, now)
     const what = kind === "sessions" ? "new sessions" : kind === "calls" ? "agent requests" : "Events webhook deliveries"
     const content = level === "paused"
       ? `⛔ agent-socket relay: ${what} passed ${2 * limit} a minute (twice the cap of ${limit}); refusing more until the minute ends.`
       : `⚠️ agent-socket relay: ${what} reached ${level === "half" ? limit / 2 : limit} a minute (${level === "half" ? "half the" : "the"} cap of ${limit}; it pauses at ${2 * limit}).`
+    await this.alertOnce(`${kind}:${level}`, content)
+  }
+
+  /** Logs `content` and posts it to ALERT_WEBHOOK_URL, at most once per `key` every 10 minutes. */
+  async alertOnce(key: string, content: string): Promise<void> {
+    const now = Date.now()
+    if ((this.alerted.get(key) ?? 0) > now - 10 * 60_000) return
+    this.alerted.set(key, now)
     console.warn(content)
     if (!this.env.ALERT_WEBHOOK_URL) return
     await fetch(this.env.ALERT_WEBHOOK_URL, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ content }) }).catch(() => {})
+  }
+
+  /** The global object: relay-wide feedback in a rolling hour; a refusal alerts (once in 10 minutes). */
+  async countFeedbackGlobal(cap: number): Promise<boolean> {
+    if (this.countFeedback(cap)) return true
+    await this.alertOnce("feedback:full", `⛔ agent-socket relay: feedback reached ${cap} in an hour (the relay-wide cap); refusing more until the hour's oldest age out.`)
+    return false
   }
 
   private table(): SqlStorage {

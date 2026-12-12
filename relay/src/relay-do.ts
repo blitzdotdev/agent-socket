@@ -94,8 +94,8 @@ const MAX_AGENTS_MD_BYTES = 64 * 1024
 const MAX_TASKS_PER_SESSION = 100
 // A finished task result stays readable this long after its first read, so a
 // client that repeats a poll (a lost reply, an MCP tasks/get) still gets it.
-// Read results don't count toward MAX_TASKS_PER_SESSION; at most that many
-// are kept, oldest read first out.
+// Read results don't count toward MAX_TASKS_PER_SESSION (on a SQLite-backed
+// object, no finished one does); at most that many are kept, oldest read first out.
 const READ_KEEP_MS = 3_600_000
 // UTF-8 bytes of the result body as JSON; also keeps a stored task under the
 // 128 KiB value cap of a key-value-backed Durable Object.
@@ -566,7 +566,10 @@ export class RelayServer extends Server<Env> {
   }
 
   private unreadTasks(): number {
-    if (this.db) return this.results().exec<{ n: number }>("SELECT count(*) AS n FROM results WHERE task = 1 AND read_at IS NULL").one().n
+    // SQLite: only tasks still running. Finished ones are results, which the
+    // result limits bound; counting them let an agent that never polls its
+    // 202s block every slow call for a day.
+    if (this.db) return this.results().exec<{ n: number }>("SELECT count(*) AS n FROM results WHERE task = 1 AND status IS NULL").one().n
     let n = 0
     for (const t of this.tasks.values()) if (!t.readAt) n++
     return n
@@ -822,7 +825,10 @@ export class RelayServer extends Server<Env> {
   private answer(r: StoredResult, base: string, wantLink: boolean, inline: boolean): Response {
     if (!this.db || !(wantLink || (!inline && r.body.byteLength > LINK_OVER_BYTES))) return resultResponse(r)
     const kept = this.storable(r)
-    if (kept !== r) return resultResponse(kept)
+    // Can't be kept (the session's result limits): a link the agent asked for
+    // gets the error; an automatic one gets the body, which is here anyway, so
+    // the call's result isn't lost (a retry could repeat the action).
+    if (kept !== r) return resultResponse(wantLink ? kept : r)
     const id = generateVerifier()
     const now = Date.now()
     const expires = now + this.resultKeepMs()

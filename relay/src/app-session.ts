@@ -65,8 +65,10 @@ export class AppSession extends DurableObject<Env> {
   private recent: number[] = []
   // A listen before the page's first event: kept in memory, so a session
   // stores nothing until that event, which is counted per client address
-  // (open and listen are called from the chat's servers). The agent's polls
-  // keep the object, and so this, in memory; a listen task waits from seq 0.
+  // (open and listen are called from the chat's servers). A listen task's
+  // polls keep the object, and so this, in memory; a listen without tasks
+  // waits on a hibernating socket, which doesn't, so its deadline is also in
+  // that socket's attachment (earlyListen()). A listen task waits from seq 0.
   private early: { until: number; task: boolean } | null = null
   // Polls, subscriptions, streams and webhook deliveries count against the relay-wide request count.
   private readonly counter = new CallCounter(this.env)
@@ -115,7 +117,9 @@ export class AppSession extends DurableObject<Env> {
   private begin(host: string): void {
     if (this.owner() !== null) return
     this.start(host)
-    if (this.early) { this.append("listen", JSON.stringify(this.early)); this.early = null }
+    const early = this.earlyListen()
+    if (early) this.append("listen", JSON.stringify(early))
+    this.early = null
   }
 
   // The rolling window: the oldest page events go once there are more than
@@ -169,8 +173,18 @@ export class AppSession extends DurableObject<Env> {
     return made + envNum(this.env.APP_UNOPENED_TTL_MS, HOUR_MS)
   }
 
+  // The listen made before the page's first event, if it still runs: in memory, or (after a hibernation)
+  // a wait socket's deadline.
+  private earlyListen(): { until: number; task: boolean } | null {
+    const now = Date.now()
+    if (this.early && now < this.early.until) return this.early
+    let until = 0
+    for (const ws of this.ctx.getWebSockets("wait")) until = Math.max(until, (ws.deserializeAttachment() as { until?: number } | null)?.until ?? 0)
+    return until > now ? { until, task: false } : null
+  }
+
   private isListening(): boolean {
-    if (!this.exists()) return !!this.early && Date.now() < this.early.until
+    if (!this.exists()) return this.earlyListen() !== null
     const listen = this.sql.exec<Row>("SELECT seq, data FROM events WHERE kind = 'listen' ORDER BY seq DESC LIMIT 1").toArray()[0]
     if (!listen) return false
     const d = JSON.parse(listen.data) as { until: number; woken?: boolean }
@@ -217,13 +231,13 @@ export class AppSession extends DurableObject<Env> {
 
   // ── Waits (a listen without MCP tasks) ──
   // The Worker holds the agent's call and waits on a WebSocket to this object
-  // (GET /wait?host=&after=&made=). The socket hibernates, so a waiting session
+  // (GET /wait?host=&after=&made=&until=). The socket hibernates, so a waiting session
   // costs nothing; a wake event answers it at once. The Worker closes it at its
   // own deadline.
   override async fetch(req: Request): Promise<Response> {
     const url = new URL(req.url)
     if (url.pathname !== "/wait" || req.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response(null, { status: 404 })
-    const wait = { host: url.searchParams.get("host") ?? "", after: Number(url.searchParams.get("after")), made: Number(url.searchParams.get("made")) }
+    const wait = { host: url.searchParams.get("host") ?? "", after: Number(url.searchParams.get("after")), made: Number(url.searchParams.get("made")), until: Number(url.searchParams.get("until")) || 0 }
     const { 0: client, 1: server } = new WebSocketPair()
     this.ctx.acceptWebSocket(server, ["wait"])
     server.serializeAttachment(wait)
