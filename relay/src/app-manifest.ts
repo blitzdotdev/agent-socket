@@ -54,9 +54,11 @@ const DEV_HOST_RE = /^(?:127\.0\.0\.1|localhost):\d{1,5}$/
 export const devHosts = (env: Env) => env.DEBUG === "1" && env.APP_DEV_LOCALHOST === "1"
 
 /** The app's origin for a host from the URL, or null when it isn't a valid app host. */
-export function appOrigin(host: string, env: Env): string | null {
+export const appOrigin = (host: string, env: Env): string | null => hostOrigin(host, devHosts(env))
+
+export function hostOrigin(host: string, dev: boolean): string | null {
   if (DNS_RE.test(host)) return `https://${host}`
-  if (devHosts(env) && DEV_HOST_RE.test(host)) return `http://${host}`
+  if (dev && DEV_HOST_RE.test(host)) return `http://${host}`
   return null
 }
 

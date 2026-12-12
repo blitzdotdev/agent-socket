@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Relay**: approved apps on the generic connector. A relay's app list (`relay/apps.json`, empty for now; or the `APPS_JSON` var) names apps by manifest name, host and the Subresource Integrity hash of their script, and `/mcp` then serves each of them next to the link tools: `open_<name>`, `<name>_listen`, its card and `app.event`, the same as at `/apps/<host>/mcp`. They are listed only to clients that show MCP Apps (`io.modelcontextprotocol/ui`: per request on 2026-07-28; on the initialize era `initialize` gives such a client an `Mcp-Session-Id` that says so); other clients see `/mcp` as before. The card loads the app's script through `/apps/<host>/script.js`, which pins it to the approved hash (the app's host must serve it with CORS). A clash between apps' tool names is refused when the list loads. `/apps/<host>/mcp` stays open to any host.
 - **Relay** (fixes from a code review of today's changes):
   - App mode: a listen made before the page's first event survives the session object's hibernation (the page saw "AI not listening").
   - A result over 256 KiB that the session can't keep (past its result limits) comes back inline instead of `429`; only a link the agent asked for gets the error.

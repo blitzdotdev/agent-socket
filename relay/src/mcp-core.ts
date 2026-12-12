@@ -1,6 +1,7 @@
 // What every MCP endpoint of the relay shares: the two protocol eras, the
 // JSON-RPC plumbing, and MCP tasks with sealed ids. Two servers use it: /mcp
-// (mcp.ts, the link door) and, with app mode, /apps/<host>/mcp (apps.ts).
+// (mcp.ts, the link door and the approved apps) and, with app mode,
+// /apps/<host>/mcp (apps.ts).
 //
 // Both protocol eras: 2026-07-28 (no initialize; each request names its
 // version and the client's capabilities in params._meta, the MCP-Protocol-
@@ -39,6 +40,9 @@ export const TASKS_EXT = "io.modelcontextprotocol/tasks"
 // The hosted relay's names: its links are served on any of them, and an Events webhook may not point at them.
 export const RELAY_HOSTS = new Set(["agentsocket.dev", "www.agentsocket.dev", "aisocket.dev", "www.aisocket.dev"])
 export const EVENTS_EXT = "io.modelcontextprotocol/events"
+// MCP Apps (SEP-1865): a client that shows an app's page declares this extension, with the page's MIME type.
+export const UI_EXT = "io.modelcontextprotocol/ui"
+export const UI_MIME = "text/html;profile=mcp-app"
 
 /** One MCP server: what it says about itself, and its answer to each request the core doesn't answer itself. */
 export interface McpServer {
@@ -56,6 +60,11 @@ export interface McpServer {
    * JSON-RPC result or error, or (events/stream) a Response of its own.
    */
   events?: (m: Rpc) => Promise<object | Response>
+  /**
+   * The server lists some tools only to clients that show MCP Apps (declaresUi). On 2026-07-28 each request says so;
+   * before it only initialize does, so its reply hands such a client a session id that says it (below).
+   */
+  uiSessions?: boolean
 }
 
 const metaOf = (m: Rpc | undefined) => (m?.params?._meta && typeof m.params._meta === "object" && !Array.isArray(m.params._meta) ? m.params._meta : {}) as { [k: string]: Json }
@@ -96,16 +105,39 @@ export async function serveMcp(req: Request, load: ServerLoader): Promise<Respon
   if (!messages.length || messages.length > MAX_MESSAGES) return rpcReply(rpcError(null, -32600, `send 1 to ${MAX_MESSAGES} messages`))
 
   const replies: object[] = []
+  let ui = false
   for (const m of messages) {
     if (!m || typeof m !== "object" || m.jsonrpc !== "2.0" || typeof m.method !== "string") {
       replies.push(rpcError(m?.id ?? null, -32600, "not a JSON-RPC 2.0 request"))
       continue
     }
     if (m.id === undefined) continue  // a notification (e.g. notifications/initialized): no reply
+    if (m.method === "initialize" && server.uiSessions && hasUi(m.params?.capabilities)) ui = true
     replies.push(await answerOne(m, server))
   }
   if (!replies.length) return new Response(null, { status: 202 })
-  return rpcReply(batch ? replies : replies[0]!)
+  // The client sends the session id back on every request (Streamable HTTP), so later requests can tell it shows apps.
+  return rpcReply(batch ? replies : replies[0]!, 200, ui ? { "mcp-session-id": UI_SESSION + toB64url(crypto.getRandomValues(new Uint8Array(16))) } : {})
+}
+
+// ── Which clients show MCP Apps ──────────────────────────────────────────
+// The relay keeps no sessions: on the initialize era the session id it gives a
+// client that declared the extension carries that fact, and nothing else. It
+// isn't a credential: a client that fakes it only gets the app tools listed.
+const UI_SESSION = "ui."
+
+// Declared with the page's MIME type in mimeTypes (required by the spec; a declaration without the list is taken too).
+function hasUi(caps: Json | undefined): boolean {
+  const ext = caps && typeof caps === "object" && !Array.isArray(caps) ? (caps.extensions as { [k: string]: Json } | undefined)?.[UI_EXT] : undefined
+  if (!ext || typeof ext !== "object" || Array.isArray(ext)) return false
+  return !Array.isArray(ext.mimeTypes) || ext.mimeTypes.includes(UI_MIME)
+}
+
+/** Whether the client shows MCP Apps: on 2026-07-28 from this request's _meta, before it from the session id initialize gave it. */
+export function declaresUi(req: Request, m: Rpc): boolean {
+  const meta = metaOf(m)
+  if (typeof meta[META_VERSION] === "string") return hasUi(meta[META_CLIENT_CAPS])
+  return (req.headers.get("mcp-session-id") ?? "").startsWith(UI_SESSION)
 }
 
 // One request of the initialize-based era (or, from handleModern, of either).
@@ -202,7 +234,7 @@ function headerValue(v: string | null): string | null {
 
 export const rpcResult = (id: Rpc["id"], result: object) => ({ jsonrpc: "2.0", id, result })
 export const rpcError = (id: Rpc["id"], code: number, message: string, data?: Json) => ({ jsonrpc: "2.0", id, error: { code, message, ...(data !== undefined ? { data } : {}) } })
-export const rpcReply = (body: object, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json; charset=utf-8", "x-content-type-options": "nosniff" } })
+export const rpcReply = (body: object, status = 200, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json; charset=utf-8", "x-content-type-options": "nosniff", ...headers } })
 
 // ── MCP tasks (the io.modelcontextprotocol/tasks extension) ─────────────
 // A client that offers the extension on a tools/call can get a task instead

@@ -13,7 +13,8 @@
 //   *    /v1/t/<token>/<path>                 → route to existing session DO (no WS upgrades, body ≤ 1 MiB)
 //   POST /v1/feedback                         → agent feedback about Agent Socket (feedback.ts; under a link: $BASE/_as_feedback)
 //   POST /mcp                                 → the same agent surface as MCP tools (mcp.ts), forwarded to /v1/t/…;
-//                                                its Events (task.completed) go to /v1/t/<token>/_as_events/…
+//                                                its Events (task.completed) go to /v1/t/<token>/_as_events/…;
+//                                                and the approved apps (app-list.ts) to clients that show MCP Apps
 //   *    /apps/<host>/…                       → app mode: an app inside an AI chat (apps.ts); /apps/runtime.js is a static asset
 //
 // The WS upgrade mints a random session-id at the edge and routes to

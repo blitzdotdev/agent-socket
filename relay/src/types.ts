@@ -49,6 +49,8 @@ export interface Env {
   FEEDBACK_KEEP_DAYS?: string        // how long feedback is kept (90)
   FEEDBACK_PER_HOUR?: string         // feedback relay-wide in a rolling hour (1000); 0 = no limit
   FEEDBACK_MAX_DB_BYTES?: string     // past this database size new feedback is refused (2000000000); 0 = no limit
+  // The approved apps the generic /mcp serves (app-list.ts): a JSON array that replaces relay/apps.json.
+  APPS_JSON?: string
   // Harness only, and only with DEBUG=1: app hosts may be 127.0.0.1:<port> over http.
   APP_PAGE_ORIGINS?: string        // exact page origins of MCP Apps hosts beyond the known ones, comma-separated
   APP_DEV_LOCALHOST?: string
