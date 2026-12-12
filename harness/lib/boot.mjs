@@ -23,31 +23,38 @@ export function freePort() {
 }
 
 /**
- * Returns { url, log, stop }. `port` defaults to a free one; `env` picks a
- * wrangler env; `inspectorPort` pins the inspector (else wrangler picks).
+ * Returns { url, log, stop }; stop() resolves once wrangler has exited. `port`
+ * defaults to a free one; `env` picks a wrangler env; `inspectorPort` pins the
+ * inspector (else wrangler picks); `config` is another wrangler config file;
+ * `state` is a storage dir the caller keeps (else a fresh one, removed at stop).
  */
-export async function bootRelay({ vars, port, log, env, inspectorPort } = {}) {
+export async function bootRelay({ vars, port, log, env, inspectorPort, config, state } = {}) {
   port ??= await freePort()
   log ??= `/tmp/as-harness-wrangler-${port}.log`
   const out = openSync(log, "w")
   const varArgs = Object.entries(vars ?? {}).flatMap(([k, v]) => ["--var", `${k}:${v}`])
   // Sessions persist in DO storage; a fresh dir keeps runs independent.
-  const state = mkdtempSync(join(tmpdir(), "as-harness-state-"))
+  const ownState = !state
+  state ??= mkdtempSync(join(tmpdir(), "as-harness-state-"))
   const inspector = inspectorPort ? ["--inspector-port", String(inspectorPort)] : []
   const wenv = env ? ["--env", env] : []
-  const child = spawn(WRANGLER_BIN, ["dev", "--port", String(port), "--ip", "127.0.0.1", "--persist-to", state, ...inspector, ...wenv, ...varArgs], {
+  const cfg = config ? ["--config", config] : []
+  const child = spawn(WRANGLER_BIN, ["dev", "--port", String(port), "--ip", "127.0.0.1", "--persist-to", state, ...cfg, ...inspector, ...wenv, ...varArgs], {
     cwd: RELAY_DIR,
     stdio: ["ignore", out, out],
     detached: true,  // own process group, so teardown also kills workerd
     env: { ...process.env, FORCE_COLOR: "0" },
   })
   const url = `http://127.0.0.1:${port}`
+  const exited = new Promise((resolve) => child.once("exit", resolve))
   let stopped = false
   const stop = () => {
-    if (stopped) return
-    stopped = true
-    try { process.kill(-child.pid, "SIGTERM") } catch {}
-    try { rmSync(state, { recursive: true, force: true }) } catch {}
+    if (!stopped) {
+      stopped = true
+      try { process.kill(-child.pid, "SIGTERM") } catch {}
+      if (ownState) try { rmSync(state, { recursive: true, force: true }) } catch {}
+    }
+    return exited
   }
   process.on("exit", stop)
   const deadline = Date.now() + 60_000

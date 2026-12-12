@@ -1,4 +1,6 @@
-// RelayServer — one Durable Object instance per session.
+// RelayServer — one Durable Object instance per session. SessionServer (end of
+// file) is the same code under a new class name: production's RelayServer is
+// key-value-backed, and a class can't change its storage backend.
 //
 // Holds:
 //   - the app's WebSocket connection
@@ -16,9 +18,8 @@
 // and wipes memory and storage.
 //
 // Durable: everything but in-flight calls is written to ctx.storage (the KV
-// API, which both the key-value-backed production class and the SQLite-backed
-// self-host class support) and reloaded in onStart, so a session survives
-// hibernation, eviction and relay restarts. One alarm drives both deadlines:
+// API, which both storage backends support) and reloaded in onStart, so a
+// session survives hibernation, eviction and relay restarts. One alarm drives both deadlines:
 // the hold's expiry while the app is away, and the liveness check while it is
 // connected. Hibernation: the SDK's heartbeat ping is answered by the runtime
 // (setWebSocketAutoResponse) without waking the object, and liveness counts
@@ -107,6 +108,8 @@ const RECONNECTING_RETRY_AFTER_S = "2"
 // ever existed, so it tells the agent what to do without revealing which.
 const APP_OFFLINE_MESSAGE =
   "The app is not connected to this link. If this keeps happening, the link is probably stale: ask the user to reconnect the app (in the Agent Socket extension: open it and copy the current link) and share the new link."
+/** Session object → worker: this object holds no session, so the worker may try the old class (worker.ts). */
+export const NO_SESSION_HEADER = "x-as-no-session"
 
 const TOOL_PATH_RE = /^\/[a-zA-Z0-9_\-/.]+$/
 const APP_ID_RE = /^[A-Za-z0-9_.-]{1,64}$/
@@ -305,18 +308,31 @@ export class RelayServer extends Server<Env> {
   // server-side close of a hibernatable socket that never delivered a message
   // only when the object next goes idle (~10 s), so the client would sit in
   // CLOSING that long. onConnect re-checks for upgrades racing each other.
+  //
+  // An agent request to an object without a session is answered here too:
+  // partyserver's setup stores the object's name, and this way such a request
+  // (a stale link, or the worker looking for a session on the wrong class)
+  // writes nothing.
   async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url)
     if (request.headers.get("upgrade")?.toLowerCase() === "websocket") {
       await this.onStart()
-      const refusal = this.upgradeRefusal(new URL(request.url))
+      const refusal = this.upgradeRefusal(url)
       if (refusal) {
         const { 0: client, 1: server } = new WebSocketPair()
         server.accept()
         server.close(refusal.code, refusal.reason)
         return new Response(null, { status: 101, webSocket: client })
       }
+    } else if (url.pathname.startsWith("/v1/t/") && !(await this.hasSession())) {
+      return errorResponse("app_offline", APP_OFFLINE_MESSAGE, 503, { [NO_SESSION_HEADER]: "1" })
     }
     return super.fetch(request)
+  }
+
+  /** Also an RPC from the worker before a resume. Reads one key, without loading the object. */
+  async hasSession(): Promise<boolean> {
+    return (await this.ctx.storage.get("m")) !== undefined
   }
 
   private upgradeRefusal(url: URL, self?: Connection): { code: number; reason: string } | null {
@@ -1233,6 +1249,11 @@ export class RelayServer extends Server<Env> {
     return this.appWs ? sendTo(this.appWs, frame) : false
   }
 }
+
+// Production's session class since migration v4: SQLite-backed. RelayServer
+// there is the old, key-value-backed class, kept only for the sessions it
+// still holds (relay/README.md, "Session classes").
+export class SessionServer extends RelayServer {}
 
 // Close a socket from onConnect (only reached when two upgrades race past
 // fetch()'s check). Closed a tick later so the 101 response goes out first.

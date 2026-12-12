@@ -19,8 +19,12 @@
 // its session in ?session=; the session-id is public (it's in every agent
 // URL), so the DO only lets the socket in once its first frame proves the
 // resume secret.
+//
+// During production's move to SessionServer (relay/README.md, "Session
+// classes"), sessions made before it live on RELAY_OLD: a resume, or an agent
+// request that RELAY's object answers with NO_SESSION_HEADER, goes there.
 
-import { RelayServer } from "./relay-do"
+import { NO_SESSION_HEADER, RelayServer, SessionServer } from "./relay-do"
 import { AppSession } from "./app-session"
 import { AppHost, handleApps } from "./apps"
 import { GLOBAL_KEY, LIMIT_KEY_HEADER, LimitsServer, addressKey, globalLimits, sessionLimits } from "./limits"
@@ -30,7 +34,7 @@ import { errorResponse } from "./errors"
 import { handleMcp } from "./mcp"
 import { readBodyCapped } from "./body"
 
-export { RelayServer, AppSession, AppHost, LimitsServer }
+export { RelayServer, SessionServer, AppSession, AppHost, LimitsServer }
 
 const MAX_REQUEST_BODY_BYTES = 1024 * 1024
 // GitHub serves the newest release's asset at this URL, so the zip name must stay fixed.
@@ -79,8 +83,11 @@ const worker = {
       } else {
         sessionId = generateSessionId()
       }
+      if (resumeParam !== null) {
+        const ns = env.RELAY_OLD && !(await env.RELAY.get(env.RELAY.idFromName(sessionId)).hasSession()) ? env.RELAY_OLD : env.RELAY
+        return ns.get(ns.idFromName(sessionId)).fetch(stripLimitKey(req))
+      }
       const session = env.RELAY.get(env.RELAY.idFromName(sessionId))
-      if (resumeParam !== null) return session.fetch(stripLimitKey(req))
       // A new session counts against its address first, then against the
       // relay-wide minute, so a source its address limits refuse can't use up
       // the relay-wide count. The session's object is told the address key, so
@@ -143,8 +150,13 @@ const worker = {
         body = await readBodyCapped(req.body, MAX_REQUEST_BODY_BYTES)
         if (!body) return errorResponse("body_too_large", `max ${MAX_REQUEST_BODY_BYTES} bytes`, 413)
       }
-      const id = env.RELAY.idFromName(parsed.sessionId)
-      return env.RELAY.get(id).fetch(new Request(req, { body }))
+      let res = await env.RELAY.get(env.RELAY.idFromName(parsed.sessionId)).fetch(new Request(req, { body }))
+      if (!res.headers.has(NO_SESSION_HEADER)) return res
+      if (env.RELAY_OLD) res = await env.RELAY_OLD.get(env.RELAY_OLD.idFromName(parsed.sessionId)).fetch(new Request(req, { body }))
+      // The header is for the worker only: every request to a session that isn't there gets the same answer.
+      res = new Response(res.body, res)
+      res.headers.delete(NO_SESSION_HEADER)
+      return res
     }
 
     return errorResponse("not_found", "no route", 404)

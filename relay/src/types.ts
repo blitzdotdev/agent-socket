@@ -1,7 +1,9 @@
 // Shared types for the relay. Wire frames + tool definitions + env shape.
 
 export interface Env {
-  RELAY: DurableObjectNamespace
+  RELAY: DurableObjectNamespace<import("./relay-do").RelayServer>
+  // Production only, while sessions made before migration v4 drain (worker.ts).
+  RELAY_OLD?: DurableObjectNamespace<import("./relay-do").RelayServer>
   LIMITS: DurableObjectNamespace<import("./limits").LimitsServer>
   WS_RATE_LIMIT: RateLimit
   MAX_SYNC_TOOL_MS: string
