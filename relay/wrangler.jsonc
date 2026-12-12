@@ -119,6 +119,8 @@
         // minute, refused at twice it. ALERT_WEBHOOK_URL is a secret.
         "GLOBAL_SESSIONS_PER_MIN": "300",
         "GLOBAL_CALLS_PER_MIN": "3000"
+        // MCP Events (src/events.ts): the webhook caps are the code defaults,
+        // 50 per session, 600 deliveries a minute each, 5 retries.
       }
     }
   }

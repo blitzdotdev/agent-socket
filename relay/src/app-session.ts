@@ -2,14 +2,17 @@
 // (apps.ts), SQLite-backed, named by the session id (sealed by the relay:
 // apps.ts checks it before it reaches this object). Open and listen store
 // nothing; the table is made by the page's first event (the worker counts it
-// against the page's address; a listen before it waits in memory). It holds the
-// session's event stream in one table:
+// against the page's address; a listen before it waits in memory), or by an
+// Events webhook subscription, which must be stored (event-hooks.ts: its own
+// tables, wiped with the session). It holds the session's event stream
+// in one table:
 //
 //   events (seq INTEGER PRIMARY KEY, kind TEXT, data TEXT, at INTEGER)
 //
-//   open                          the first row: {host, paged?, opened?} (the options stay in the open tool's result);
+//   open                          the first row: {host, paged?, opened?, trimmed?} (the options stay in the open tool's result);
 //                                 paged: the page's first event was admitted (counted against its address);
-//                                 opened: the page posted "opened" (kept here: the window may drop that event)
+//                                 opened: the page posted "opened" (kept here: the window may drop that event);
+//                                 trimmed: the latest wake event the window dropped (an Events cursor before it has a gap)
 //   listen                        the listen tool: the agent listens from this seq on, {until, task}; only the latest is kept
 //   host                          the page: what its host told it (debug)
 //   opened, action, message,      the page: what the agent should hear ("wake" events)
@@ -19,7 +22,9 @@
 // with a higher seq exists (reads only, nothing is marked as taken), and
 // "The agent listens" means the last listen has no wake event after it and its
 // `until` hasn't passed. The poller runs on Anthropic's side and keeps polling
-// when the person's tab closes, so no poll writes anything.
+// when the person's tab closes, so no poll writes anything. The wake events are
+// also the Events extension's app.event (events.ts): a cursor is a seq, a poll
+// reads, and each new one goes to the session's webhooks.
 //
 // Limits (vars; 0 turns one off): APP_EVENTS_PER_MIN page events a minute;
 // a rolling window of APP_EVENTS_MAX page events (200) and APP_SESSION_MAX_BYTES
@@ -29,7 +34,11 @@
 
 import { DurableObject } from "cloudflare:workers"
 import type { Env } from "./types"
+import type { Json } from "./mcp-core"
 import { envNum } from "./app-manifest"
+import { CallCounter, busySeconds } from "./limits"
+import { EventSubs, type WebhookRequest } from "./event-hooks"
+import { APP_EVENT, type EventLog, type EventParams, type EventsFailure, type LoggedEvent, type PollResult, busyPoll, failure, pollLog } from "./events"
 
 export const WAKE_KINDS = ["opened", "action", "message", "result"] as const
 export const PAGE_KINDS = ["host", ...WAKE_KINDS] as const
@@ -45,6 +54,11 @@ export type ListenResult = { ok: true; seq: number } | { ok: false; message: str
 
 type Row = { seq: number; kind: string; data: string; at: number }
 
+// An app.event's payload: {kind, text?, data?}.
+const eventData = (kind: string, data: string): { [k: string]: Json } => ({ kind, ...(JSON.parse(data) as { [k: string]: Json }) })
+const ENDED = failure("Forbidden", "this app session has ended (or the id is wrong): open the app again")
+const busy = () => failure("ResourceExhausted", `the relay is busy: retry in ${busySeconds()} s`, { limit: "requests", retryAfterMs: busySeconds() * 1000 })
+
 export class AppSession extends DurableObject<Env> {
   private host: string | null = null
   private recent: number[] = []
@@ -53,6 +67,14 @@ export class AppSession extends DurableObject<Env> {
   // (open and listen are called from the chat's servers). The agent's polls
   // keep the object, and so this, in memory; a listen task waits from seq 0.
   private early: { until: number; task: boolean } | null = null
+  // Polls, subscriptions and webhook deliveries count against the relay-wide request count.
+  private readonly counter = new CallCounter(this.env)
+  // Webhook subscriptions. One principal: the session (its id is the credential).
+  private readonly subs = new EventSubs({
+    sql: this.ctx.storage.sql, env: this.env, ctx: this.ctx, counter: this.counter, name: APP_EVENT,
+    log: () => this.eventLog(),
+    arm: () => this.arm(),
+  })
 
   private get sql(): SqlStorage { return this.ctx.storage.sql }
 
@@ -72,11 +94,11 @@ export class AppSession extends DurableObject<Env> {
   }
 
   // The first row's flags: kept apart from the event history, which the window trims.
-  private meta(): { host?: string; paged?: boolean; opened?: boolean } {
+  private meta(): { host?: string; paged?: boolean; opened?: boolean; trimmed?: number } {
     const row = this.sql.exec<Row>("SELECT data FROM events WHERE kind = 'open' ORDER BY seq LIMIT 1").toArray()[0]
-    return row ? (JSON.parse(row.data) as { host?: string; paged?: boolean; opened?: boolean }) : {}
+    return row ? (JSON.parse(row.data) as { host?: string; paged?: boolean; opened?: boolean; trimmed?: number }) : {}
   }
-  private setMeta(flags: { paged?: boolean; opened?: boolean }): void {
+  private setMeta(flags: { paged?: boolean; opened?: boolean; trimmed?: number }): void {
     this.sql.exec("UPDATE events SET data = ? WHERE kind = 'open'", JSON.stringify({ ...this.meta(), ...flags }))
   }
 
@@ -87,30 +109,54 @@ export class AppSession extends DurableObject<Env> {
     this.append("open", JSON.stringify({ host }))
   }
 
+  // The session's storage starts, with a listen that came before it.
+  private begin(host: string): void {
+    if (this.owner() !== null) return
+    this.start(host)
+    if (this.early) { this.append("listen", JSON.stringify(this.early)); this.early = null }
+  }
+
   // The rolling window: the oldest page events go once there are more than
   // APP_EVENTS_MAX of them or the session holds more than APP_SESSION_MAX_BYTES.
   // The first row and the latest listen stay.
   private trim(): void {
     const keep = "kind NOT IN ('open', 'listen')"
+    // The latest wake event dropped, kept so an Events cursor before it reports the gap.
+    let dropped = 0
     const rows = envNum(this.env.APP_EVENTS_MAX, 200)
-    if (rows > 0) this.sql.exec(`DELETE FROM events WHERE ${keep} AND seq NOT IN (SELECT seq FROM events WHERE ${keep} ORDER BY seq DESC LIMIT ?)`, rows)
-    const bytes = envNum(this.env.APP_SESSION_MAX_BYTES, 1024 * 1024)
-    if (bytes <= 0) return
-    let total = this.sql.exec<{ b: number }>("SELECT coalesce(sum(length(CAST(data AS BLOB))), 0) AS b FROM events").one().b
-    while (total > bytes) {
-      const old = this.sql.exec<{ seq: number; n: number }>(`SELECT seq, length(CAST(data AS BLOB)) AS n FROM events WHERE ${keep} ORDER BY seq LIMIT 1`).toArray()[0]
-      if (!old) break
-      this.sql.exec("DELETE FROM events WHERE seq = ?", old.seq)
-      total -= old.n
+    if (rows > 0) {
+      const over = `${keep} AND seq NOT IN (SELECT seq FROM events WHERE ${keep} ORDER BY seq DESC LIMIT ${Math.floor(rows)})`
+      dropped = this.sql.exec<{ s: number | null }>(`SELECT max(seq) AS s FROM events WHERE ${over} AND kind IN (${WAKE_SQL})`).one().s ?? 0
+      this.sql.exec(`DELETE FROM events WHERE ${over}`)
     }
+    const bytes = envNum(this.env.APP_SESSION_MAX_BYTES, 1024 * 1024)
+    if (bytes > 0) {
+      let total = this.sql.exec<{ b: number }>("SELECT coalesce(sum(length(CAST(data AS BLOB))), 0) AS b FROM events").one().b
+      while (total > bytes) {
+        const old = this.sql.exec<{ seq: number; kind: string; n: number }>(`SELECT seq, kind, length(CAST(data AS BLOB)) AS n FROM events WHERE ${keep} ORDER BY seq LIMIT 1`).toArray()[0]
+        if (!old) break
+        this.sql.exec("DELETE FROM events WHERE seq = ?", old.seq)
+        if ((WAKE_KINDS as readonly string[]).includes(old.kind)) dropped = Math.max(dropped, old.seq)
+        total -= old.n
+      }
+    }
+    if (dropped > (this.meta().trimmed ?? 0)) this.setMeta({ trimmed: dropped })
   }
 
   // data: JSON text
   private append(kind: string, data: string): number {
     const now = Date.now()
     const row = this.sql.exec<{ seq: number }>("INSERT INTO events (kind, data, at) VALUES (?, ?, ?) RETURNING seq", kind, data, now).one()
-    void this.ctx.storage.setAlarm(this.deadline(now))
+    this.setAlarm(this.deadline(now))
     return row.seq
+  }
+
+  // The one alarm: the session's end, or a webhook retry if one is due sooner.
+  private setAlarm(at: number): void {
+    void this.ctx.storage.setAlarm(Math.min(at, this.subs.nextDue() ?? Infinity))
+  }
+  private arm(): void {
+    if (this.exists()) this.setAlarm(this.deadline(this.sql.exec<{ at: number }>("SELECT max(at) AS at FROM events").one().at))
   }
 
   // When the session ends: after its last event once the page opened, else a while after it was made.
@@ -141,10 +187,7 @@ export class AppSession extends DurableObject<Env> {
     // listen already made the table (open → listen → the page's first event is the usual order).
     if (owner === null || !this.meta().paged) {
       if (!start) return { ok: false, new: true }
-      if (owner === null) {
-        this.start(host)
-        if (this.early) { this.append("listen", JSON.stringify(this.early)); this.early = null }
-      }
+      this.begin(host)
       this.setMeta({ paged: true })
     }
     // Counted in memory, not from the rows: the rolling window deletes rows. An evicted object forgets, which lets a few more through.
@@ -163,7 +206,10 @@ export class AppSession extends DurableObject<Env> {
     }
     const seq = this.append(kind, data)
     this.trim()
-    if ((WAKE_KINDS as readonly string[]).includes(kind)) this.answerWaits()
+    if ((WAKE_KINDS as readonly string[]).includes(kind)) {
+      this.answerWaits()
+      this.subs.emit("", null, { seq, at: now, data: eventData(kind, data) })
+    }
     return { ok: true, seq, listening }
   }
 
@@ -242,12 +288,69 @@ export class AppSession extends DurableObject<Env> {
     if (!this.exists()) { await this.ctx.storage.deleteAlarm(); return }
     const last = this.sql.exec<{ at: number }>("SELECT max(at) AS at FROM events").one().at
     const end = this.deadline(last)
-    if (Date.now() < end) { await this.ctx.storage.setAlarm(end); return }
+    if (Date.now() < end) {
+      await this.subs.runDue()
+      this.setAlarm(end)
+      return
+    }
     this.host = null
-    // Anyone still waiting hears that the session ended.
+    // Anyone still waiting hears that the session ended; so do its webhooks.
     for (const ws of this.ctx.getWebSockets("wait")) this.answer(ws, null)
+    this.subs.end(null, ENDED.error)
     // deleteAll() leaves the alarm in place before compatibility date 2026-02-24.
     await this.ctx.storage.deleteAlarm()
     await this.ctx.storage.deleteAll()
+    this.subs.reset()
+  }
+
+  // ── Events (app.event: events.ts) ──
+  // Called by apps.ts with the session's host and when it was opened (from its sealed id).
+
+  /** Why this session can't be used for Events (it ended, or is another app's), or null. */
+  private gone(host: string, made: number): EventsFailure | null {
+    const owner = this.owner()
+    const ok = owner === null ? Date.now() < made + envNum(this.env.APP_UNOPENED_TTL_MS, HOUR_MS) : owner === host
+    return ok ? null : ENDED
+  }
+
+  /** The wake events as Events' log. A cursor is a seq; the log is the rolling window. */
+  private eventLog(): EventLog {
+    const wake = `kind IN (${WAKE_SQL})`
+    const rows = (q: string, ...args: (number | string)[]) => this.exists() ? this.sql.exec<Row>(q, ...args).toArray() : []
+    const head = () => this.exists() ? this.sql.exec<{ s: number | null }>("SELECT max(seq) AS s FROM events").one().s ?? 0 : 0
+    const logged = (r: Row): LoggedEvent => ({ seq: r.seq, at: r.at, data: eventData(r.kind, r.data) })
+    return {
+      head, now: head,
+      floor: () => this.exists() ? this.meta().trimmed ?? 0 : 0,
+      read: (after, since, limit, newest) => {
+        const got = rows(`SELECT seq, kind, data, at FROM events WHERE seq > ? AND at >= ? AND ${wake} ORDER BY seq ${newest ? "DESC" : ""} LIMIT ?`, after, since, limit).map(logged)
+        return newest ? got.reverse() : got
+      },
+      olderThan: (after, since) => rows(`SELECT seq FROM events WHERE seq > ? AND at < ? AND ${wake} LIMIT 1`, after, since).length > 0,
+      get: (seq) => { const r = rows(`SELECT seq, kind, data, at FROM events WHERE seq = ? AND ${wake}`, seq)[0]; return r ? logged(r) : null },
+    }
+  }
+
+  /** events/poll. Reads only. */
+  async pollEvents(host: string, made: number, p: EventParams): Promise<PollResult | EventsFailure> {
+    const gone = this.gone(host, made)
+    if (gone) return gone
+    if (!(await this.counter.take())) return busyPoll(p, busySeconds())
+    return pollLog(this.eventLog(), APP_EVENT, p)
+  }
+
+  /** events/subscribe: stored here, so it starts the session's storage (deleted with the session). */
+  async subscribeEvents(host: string, made: number, session: string, p: EventParams, hook: WebhookRequest): Promise<object | EventsFailure> {
+    const gone = this.gone(host, made)
+    if (gone) return gone
+    if (!(await this.counter.take())) return busy()
+    return this.subs.subscribe("", null, { session }, p, hook, () => this.begin(host))
+  }
+
+  async unsubscribeEvents(host: string, made: number, session: string, url: string): Promise<object | EventsFailure> {
+    const gone = this.gone(host, made)
+    if (gone) return gone
+    if (!(await this.counter.take())) return busy()
+    return (await this.subs.unsubscribe("", url, { session })) ? {} : failure("NotFound", "no such subscription (it expired, or was never made)", { kind: "subscription" })
   }
 }

@@ -50,6 +50,9 @@ export interface Env {
   // Harness only, and only with DEBUG=1: app hosts may be 127.0.0.1:<port> over http.
   APP_PAGE_ORIGINS?: string        // exact page origins of MCP Apps hosts beyond the known ones, comma-separated
   APP_DEV_LOCALHOST?: string
+  // The MCP Events extension (events.ts).
+  EVENTS_SUBS_PER_SESSION?: string    // webhook subscriptions per session (50)
+  EVENTS_DELIVERIES_PER_MIN?: string  // webhook delivery attempts per subscription per minute (600)
 }
 
 // Tool definition (as sent in the register frame).

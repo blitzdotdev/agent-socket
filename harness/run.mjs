@@ -34,6 +34,7 @@ const SCENARIOS_DIR = join(__dirname, "scenarios")
 // App mode (70, 71): app hosts on 127.0.0.1:<port>, a manifest cached 3 s,
 // a 1.5 s listen wait, sessions that expire in seconds, and limits low enough
 // to reach.
+// MCP Events: 77 boots a relay with the webhook caps small.
 const BOOT_VARS = {
   DEBUG: "1", HEARTBEAT_TIMEOUT_MS: "15000", RESUME_GRACE_MS: "3000",
   MCP_TASK_SECRET: "harness-only-mcp-task-secret",

@@ -47,6 +47,44 @@ export function callLease(callsPerMin: number): number {
 
 export type GlobalKind = "sessions" | "calls"
 
+/**
+ * One object's share of the relay-wide count of agent requests (GLOBAL_CALLS_PER_MIN), taken a lease at a time.
+ * Session objects use it for agent requests; Events webhook deliveries count too, since each is a subrequest
+ * the relay makes. A failing global object lets requests through.
+ */
+export class CallCounter {
+  private left = 0
+  // One lease at a time per object: requests arriving together wait for it and share it.
+  private fetching: Promise<boolean> | null = null
+
+  constructor(private readonly env: Env) {}
+
+  async take(): Promise<boolean> {
+    const limit = globalLimits(this.env)?.callsPerMin
+    if (!limit) return true
+    for (;;) {
+      if (this.left > 0) { this.left--; return true }
+      this.fetching ??= (async () => {
+        const lease = callLease(limit)
+        try {
+          const ok = await this.env.LIMITS.get(this.env.LIMITS.idFromName(GLOBAL_KEY)).countGlobal("calls", lease, limit)
+          if (ok) this.left += lease
+          return ok
+        } catch {
+          this.left += lease
+          return true
+        } finally {
+          this.fetching = null
+        }
+      })()
+      if (!(await this.fetching)) return false
+    }
+  }
+}
+
+/** Seconds until the global count's minute ends: the Retry-After of a request it refused. */
+export const busySeconds = () => 60 - new Date().getUTCSeconds()
+
 /** Worker → session object only: the address key a new session counts against. */
 export const LIMIT_KEY_HEADER = "x-as-limit-key"
 

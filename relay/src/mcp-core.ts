@@ -9,7 +9,9 @@
 // revisions up to 2025-11-25. The era is the request's: a body whose _meta
 // names a version (and isn't initialize) is 2026-07-28. Clients offer the MCP
 // tasks capability per request on 2026-07-28 (claude.ai and Claude Code did;
-// on the older era they offered none), so tasks need this era.
+// on the older era they offered none), so tasks need this era. The Events
+// extension (events.ts) is defined for 2026-07-28 only: a server that has it
+// declares it in server/discover, and events/* is answered on that era alone.
 
 import { errorResponse } from "./errors"
 import { readBodyCapped } from "./body"
@@ -34,6 +36,7 @@ const LISTED = new Set(["server/discover", "tools/list", "resources/list", "reso
 const MAX_MESSAGES = 20
 
 export const TASKS_EXT = "io.modelcontextprotocol/tasks"
+export const EVENTS_EXT = "io.modelcontextprotocol/events"
 
 /** One MCP server: what it says about itself, and its answer to each request the core doesn't answer itself. */
 export interface McpServer {
@@ -46,6 +49,11 @@ export interface McpServer {
    * error (rpcResult / rpcError). An unknown method is -32601.
    */
   answer(m: Rpc): Promise<object>
+  /**
+   * The Events extension, if the server has it: any events/* request of protocol 2026-07-28, answered with a
+   * JSON-RPC result or error, or (events/stream) a Response of its own.
+   */
+  events?: (m: Rpc) => Promise<object | Response>
 }
 
 const metaOf = (m: Rpc | undefined) => (m?.params?._meta && typeof m.params._meta === "object" && !Array.isArray(m.params._meta) ? m.params._meta : {}) as { [k: string]: Json }
@@ -138,18 +146,35 @@ async function handleModern(req: Request, m: Rpc, server: McpServer): Promise<Re
   if (m.id === undefined || m.id === null) return new Response(null, { status: 202 })
   const cache = LISTED.has(m.method) ? { ttlMs: LIST_TTL_MS, cacheScope: "public" } : {}
   if (m.method === "server/discover") {
+    const caps = server.events
+      ? { ...server.capabilities, extensions: { ...(server.capabilities.extensions as { [k: string]: Json } | undefined), [EVENTS_EXT]: {} } }
+      : server.capabilities
     return rpcReply(rpcResult(id, {
-      resultType: "complete", supportedVersions: SUPPORTED_VERSIONS, capabilities: server.capabilities,
+      resultType: "complete", supportedVersions: SUPPORTED_VERSIONS, capabilities: caps,
       _meta: { [META_SERVER]: server.serverInfo }, instructions: server.instructions, ...cache,
     }))
   }
-  // The same answers as the older era; results say what they are.
-  const out = await answerOne(m, server) as { result?: { resultType?: string }; error?: { code?: number } }
+  let answered: object | Response
+  if (m.method.startsWith("events/") && server.events) {
+    try {
+      answered = await server.events(m)
+    } catch (e) {
+      answered = rpcError(id, -32603, `internal error: ${e instanceof Error ? e.message : String(e)}`)
+    }
+    if (answered instanceof Response) return answered
+  } else {
+    // The same answers as the older era; results say what they are.
+    answered = await answerOne(m, server)
+  }
+  const out = answered as { result?: { resultType?: string }; error?: { code?: number } }
   // 404 only for a method the server doesn't have: tasks/cancel answers -32601 ("can't cancel") in a 200, as PR #5 did.
   if (out.error?.code === -32601 && !TASK_METHODS.has(m.method)) return rpcReply(out, 404)
   if (out.result && !out.result.resultType) out.result = { resultType: "complete", ...out.result, ...cache }
   return rpcReply(out)
 }
+
+// Methods whose Mcp-Name header must match the body: params.uri for resources/read, else params.name.
+const NAMED_METHODS = new Set(["tools/call", "resources/read", "prompts/get", "events/poll", "events/stream", "events/subscribe", "events/unsubscribe"])
 
 // Why a 2026-07-28 request's headers don't match its body, or null.
 function headerMismatch(headers: Headers, m: Rpc): string | null {
@@ -158,7 +183,7 @@ function headerMismatch(headers: Headers, m: Rpc): string | null {
   if (got !== version) return `MCP-Protocol-Version header ${got ?? "(missing)"} does not match the body's ${String(version)}`
   if (m.id === undefined || m.id === null) return null  // no headers are defined for a notification
   if (headers.get("mcp-method") !== m.method) return `Mcp-Method header ${headers.get("mcp-method") ?? "(missing)"} does not match the body's ${String(m.method)}`
-  if (m.method === "tools/call" || m.method === "resources/read" || m.method === "prompts/get") {
+  if (NAMED_METHODS.has(m.method!)) {
     const want = m.method === "resources/read" ? m.params?.uri : m.params?.name
     const name = headerValue(headers.get("mcp-name"))
     if (name !== want) return `Mcp-Name header ${name ?? "(missing)"} does not match the body's ${String(want)}`

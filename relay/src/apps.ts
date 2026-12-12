@@ -11,6 +11,8 @@
 //        <name>_listen {session}              an MCP task that completes on a wake event, else a wait
 //        resources/list, resources/read       ui://<name>/app: the loader, with _meta.ui.csp and .domain
 //        tasks/get, tasks/update, tasks/cancel
+//        events/* (2026-07-28)                app.event {session}: the listen tool's wake events by the
+//                                             Events extension (poll, webhook; events.ts)
 //   POST /apps/<host>/s/<session>/event      the page posts {kind, text?, data?} (text/plain JSON)
 //   GET  /apps/<host>/s/<session>/state      the page asks {listening}
 //   GET  /apps/runtime.js                     the SDK's MCP App transport, a static asset (relay/public)
@@ -24,8 +26,9 @@ import type { Env } from "./types"
 import { errorResponse } from "./errors"
 import { readBodyCapped } from "./body"
 import { type Manifest, AppHost, appOrigin, envNum } from "./app-manifest"
-import { type AppEvent, MAX_WAKE_EVENTS, PAGE_KINDS } from "./app-session"
+import { type AppEvent, type AppSession, MAX_WAKE_EVENTS, PAGE_KINDS } from "./app-session"
 import { addressKey } from "./limits"
+import { APP_EVENT, type EventTarget, type EventType, type EventsFailure, answerEvents, failure } from "./events"
 import {
   type Content, type Json, type McpServer, type Rpc, TASKS_EXT,
   offersTasks, openTaskId, pullImages, rpcError, rpcResult, sealTaskId, serveMcp, taskKey, taskShape,
@@ -126,6 +129,7 @@ async function appMcp(req: Request, env: Env, host: string, serverUrl: string): 
       instructions: `${man.title} is an app that opens inside this chat. When the person asks for it, call ${man.open.name}, ask them to click Open on its card, call ${app.listen} with the session, and end your turn: the listen call wakes you when the app is open. Then use the app through the page's own tools (list_widget_tools, call_widget_tool).`,
       capabilities: { tools: {}, resources: {}, extensions: { [UI_EXT]: { mimeTypes: [UI_MIME] }, [TASKS_EXT]: {} } },
       answer: (msg) => answer(msg, app, serverUrl),
+      events: (msg) => answerEvents(msg, env, [appEventType(app)], (_name, args) => appEventTarget(app, args)),
     }
     return server
   })
@@ -273,6 +277,48 @@ function eventsResult(app: App, session: string, events: AppEvent[]): object {
   return {
     content: [text(`From ${app.man.title} (session ${session}):\n${lines.join("\n")}${events.length >= MAX_WAKE_EVENTS ? `\n(only the first ${MAX_WAKE_EVENTS} events are shown)` : ""}\n\nCall ${app.listen} again to keep listening.`), ...images.slice(0, 4)],
     structuredContent: { events: events.map((e) => ({ seq: e.seq, kind: e.kind, at: new Date(e.at).toISOString(), ...(JSON.parse(e.data) as object) })) },
+  }
+}
+
+// ── Events: app.event ────────────────────────────────────────────────────
+// The same wake events the listen tool hears, for clients with the Events
+// extension; the listen tool stays for the others. The session id is the
+// argument and the credential (it's sealed, so a made-up one never reaches a
+// session's object).
+
+function appEventType(app: App): EventType {
+  const { man } = app
+  return {
+    name: APP_EVENT,
+    title: `${man.title} events`,
+    description: `What happens in ${man.title} while it is open in the chat: the person opening it (opened), their actions and messages (action, message), and the results of long tool calls (result). ` +
+      `The Events way to hear what ${app.listen} hears; subscribe with the session id ${man.open.name} returned.`,
+    inputSchema: { type: "object", properties: { session: { type: "string", description: `The session id ${man.open.name} returned.` } }, required: ["session"], additionalProperties: false },
+    payloadSchema: {
+      type: "object",
+      properties: {
+        kind: { type: "string", enum: ["opened", "action", "message", "result"] },
+        text: { type: "string", description: "What the page said about it, for the agent." },
+        data: { description: "The page's data for it, any JSON." },
+      },
+      required: ["kind"],
+    },
+  }
+}
+
+async function appEventTarget(app: App, args: { [k: string]: Json }): Promise<EventTarget | EventsFailure> {
+  const extra = Object.keys(args).find((k) => k !== "session")
+  if (extra !== undefined) return failure("InvalidParams", `unknown argument ${JSON.stringify(extra.slice(0, 40))}: app.event takes {session}`)
+  const session = args.session
+  if (typeof session !== "string") return failure("InvalidParams", `session must be the session id ${app.man.open.name} returned`)
+  const made = await sessionOk(session, app.host, app.key)
+  if (made === null) return failure("Forbidden", `not a session of ${app.man.title}: use the id ${app.man.open.name} returned`)
+  // Typed by hand: the RPC stub's type of a Json-carrying result is too deep for tsc.
+  const stub = appSession(app.env, session) as unknown as Pick<AppSession, "pollEvents" | "subscribeEvents" | "unsubscribeEvents">
+  return {
+    poll: (p) => stub.pollEvents(app.host, made, p),
+    subscribe: (p, hook) => stub.subscribeEvents(app.host, made, session, p, hook),
+    unsubscribe: (url) => stub.unsubscribeEvents(app.host, made, session, url),
   }
 }
 

@@ -7,6 +7,7 @@ The Cloudflare Worker and Durable Object behind agentsocket.dev. Apps hold a Web
 - `src/worker.ts` routes requests. A new `/v1/_ws` connection gets a fresh 8-character session id, and every request for that session goes to the Durable Object named by it (`idFromName`).
 - `src/relay-do.ts` is the Durable Object, built on [PartyServer](https://github.com/cloudflare/partykit/tree/main/packages/partyserver), one per session (`RelayServer`, and `SessionServer`, the same code under the class name the hosted relay now uses; see [Session classes](#session-classes)). It holds the app's socket and in-flight calls in memory, and the registration (tools, `agents.md`), the session's tokens and the hold deadline in its storage through the key-value API, its stored results (tasks and results answered as links) in a SQL table, reloaded in `onStart`, so a session survives hibernation, eviction and restarts. One alarm drives the hold's expiry and the liveness check. It hibernates (`hibernate: true`): the runtime answers the SDK's heartbeat frame itself (`setWebSocketAutoResponse`), so an idle session costs no duration. The storage layout is in the file's header and in [docs/protocol.md](../docs/protocol.md#storage).
 - `src/mcp.ts` and `src/apps.ts` are the two MCP servers: `/mcp` (the link door's tools) and `/apps/<host>/mcp` (an app inside an AI chat). Both use `src/mcp-core.ts`: the two protocol eras and MCP tasks with sealed ids. App mode adds `src/app-manifest.ts` (the app's manifest, and `AppHost`, one Durable Object per app host that caches it in memory), `src/app-session.ts` (`AppSession`, one SQLite-backed Durable Object per session, holding its event stream); new app sessions per client address are counted in `src/limits.ts` (`LimitsServer`).
+- `src/events.ts` is the MCP Events extension on both servers (protocol 2026-07-28): `app.event` from an `AppSession`'s events, `task.completed` from a link session's `task_done` table. `src/event-hooks.ts` keeps webhook subscriptions in the session's own object and POSTs from it. See [protocol.md](../docs/protocol.md#events-mcp).
 - `src/tokens.ts` generates and parses session ids, tokens and resume secrets, and derives what is stored in their place: verifier hashes, sealed tokens, the resume check value.
 - `public/` holds the landing and privacy pages, served as static assets before the Worker runs. `public/privacy.html` is generated from `PRIVACY.md` by `npm run privacy:html` at the repo root.
 
@@ -24,6 +25,7 @@ The Cloudflare Worker and Durable Object behind agentsocket.dev. Apps hold a Web
 | `GET /v1/t/<token>/_as_tasks/<id>` | Poll an async call (`?as=link`: its result as a link). |
 | `GET /v1/t/<token>/_as_results/<id>` | A stored result's bytes. |
 | `POST /v1/feedback`, `POST /v1/t/<token>/_as_feedback` | Agent feedback (`src/feedback.ts`), kept in the `FEEDBACK` D1 database. |
+| `POST /v1/t/<token>/_as_events/<poll\|subscribe\|unsubscribe>` | `/mcp`'s Events for the link (`task.completed`), through the link's checks. |
 | `POST /mcp` | The link door's tools over MCP. |
 | `POST /apps/<host>/mcp` | An app inside an AI chat: its open and listen tools and its loader page, from `https://<host>/.well-known/agent-socket-app.json`. |
 | `POST /apps/<host>/s/<session>/event`, `GET /apps/<host>/s/<session>/state` | The app's page posts events and asks whether the agent listens. Only from the page's own origin. |
@@ -54,6 +56,8 @@ The Cloudflare Worker and Durable Object behind agentsocket.dev. Apps hold a Web
 | `APP_UNOPENED_TTL_MS` | 3600000 | …or this long after it was made, if its page never opened (1 hour). |
 | `FEEDBACK_PER_ADDRESS_HOUR` | 100 | Feedback per client address in a rolling hour. `0`: no limit. |
 | `FEEDBACK_KEEP_DAYS` | 90 | How long feedback is kept; older rows are deleted as new ones arrive. |
+| `EVENTS_SUBS_PER_SESSION` | 50 | Events webhook subscriptions per session. `0`: no limit. |
+| `EVENTS_DELIVERIES_PER_MIN` | 600 | Webhook delivery attempts per subscription in a minute; more wait. `0`: no limit. Each attempt also counts against `GLOBAL_CALLS_PER_MIN`. |
 | `MCP_TASK_SECRET` | unset (a secret) | Seals MCP task ids and app session ids. Without it `/mcp` offers no tasks and app mode answers an error. |
 | `DEBUG` | unset | `1` enables `/_debug/*`, `?force_session=` on `/v1/_ws` and extra logging. Local only: set it in `.dev.vars`, never in `wrangler.jsonc`. |
 | `APP_DEV_LOCALHOST` | unset | With `DEBUG=1`, `1` lets app hosts be `127.0.0.1:<port>` or `localhost:<port>` over http (the harness). Never in production. |
@@ -71,7 +75,7 @@ Sessions made before `v4` stay on the old class, bound as `RELAY_OLD` (productio
 
 An old session's requests cost one more Durable Object request each, during the drain only. Without `RELAY_OLD` (the top level) the worker does neither.
 
-Stored results (calls that become tasks after 5 s, `Prefer: respond-async`, results as links; [protocol.md](../docs/protocol.md#async-calls)) need SQLite, so they work on SQLite-backed objects only. A session on the old class keeps the earlier path until it ends: `MAX_SYNC_TOOL_MS` and `504`, task results in key-value storage up to 64 KiB, `Prefer` ignored.
+Stored results (calls that become tasks after 5 s, `Prefer: respond-async`, results as links; [protocol.md](../docs/protocol.md#async-calls)) and Events' `task.completed` need SQLite, so they work on SQLite-backed objects only (an old session's links answer `task.completed` with `Unsupported`). A session on the old class keeps the earlier path until it ends: `MAX_SYNC_TOOL_MS` and `504`, task results in key-value storage up to 64 KiB, `Prefer` ignored.
 
 A connected session can live for days, so the drain has no 24 h cut-off. 30 days after `v4` is deployed, a later migration `v5` deletes `RelayServer` in production (`deleted_classes`, after a backup), and `RELAY_OLD` and the fallback go with it. An app still on the old class then gets `resume_failed` and opens a new session; the SDK, the extension, the shell and Blender already handle that and show the new link.
 
