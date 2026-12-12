@@ -16,8 +16,9 @@
 // manifest is fetched with a 5 s timeout, no redirects and a 64 KiB cap.
 //
 // AppHost: one Durable Object per app host, memory only (it stores nothing).
-// It caches the manifest (APP_MANIFEST_TTL_MS, an hour; a failure for a
-// minute at most), so every location and isolate shares one copy and the
+// It counts the app's MCP requests relay-wide (GLOBAL_CALLS_PER_MIN, a lease
+// at a time) and caches the manifest (APP_MANIFEST_TTL_MS, an hour; a failure
+// for a minute at most), so every location and isolate shares one copy and the
 // app's host sees at most one fetch an hour, or one a minute while it fails.
 // The Cache API would keep a copy per location; storing nothing means a
 // request for a made-up host leaves nothing behind once the object is
@@ -26,6 +27,7 @@
 import { DurableObject } from "cloudflare:workers"
 import type { Env } from "./types"
 import { readBodyCapped } from "./body"
+import { CallCounter, busySeconds } from "./limits"
 
 export const MANIFEST_PATH = "/.well-known/agent-socket-app.json"
 const MAX_MANIFEST_BYTES = 64 * 1024
@@ -196,6 +198,14 @@ export type ManifestResult = { manifest: Manifest } | { error: string }
 export class AppHost extends DurableObject<Env> {
   private cached: { result: ManifestResult; until: number } | null = null
   private loading: Promise<ManifestResult> | null = null
+  // App mode's MCP requests count against the relay-wide request count here, where each of them already comes.
+  private readonly counter = new CallCounter(this.env)
+
+  /** An MCP request for this app: counted (GLOBAL_CALLS_PER_MIN), then the manifest; {busy: seconds} while the count refuses. */
+  async serve(host: string): Promise<ManifestResult | { busy: number }> {
+    if (!(await this.counter.take())) return { busy: busySeconds() }
+    return this.manifest(host)
+  }
 
   /** The app's manifest, from memory while fresh. */
   async manifest(host: string): Promise<ManifestResult> {

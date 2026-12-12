@@ -69,8 +69,11 @@ export interface McpServer {
 
 const metaOf = (m: Rpc | undefined) => (m?.params?._meta && typeof m.params._meta === "object" && !Array.isArray(m.params._meta) ? m.params._meta : {}) as { [k: string]: Json }
 
-/** A server, or why there is none right now (e.g. an app's manifest that doesn't load): every request gets that as an error. */
-export type ServerLoader = () => Promise<McpServer | { unavailable: string }>
+/**
+ * A server, or why there is none right now (e.g. an app's manifest that doesn't load): every request gets that as an
+ * error. It gets the request's messages (a 2026-07-28 request is one).
+ */
+export type ServerLoader = (messages: Rpc[]) => Promise<McpServer | { unavailable: string }>
 
 /** POST <endpoint>: JSON-RPC 2.0 over Streamable HTTP, stateless, JSON replies. The server is loaded once the body has parsed. */
 const MAX_MCP_BODY = 1024 * 1024
@@ -93,7 +96,7 @@ export async function serveMcp(req: Request, load: ServerLoader): Promise<Respon
   try { parsed = JSON.parse(new TextDecoder().decode(raw)) } catch { return rpcReply(rpcError(null, -32700, "parse error: the body is not JSON")) }
   const batch = Array.isArray(parsed)
   const one = parsed as Rpc
-  const server = await load()
+  const server = await load((batch ? parsed : [parsed]) as Rpc[])
   if ("unavailable" in server) return rpcReply(rpcError(batch ? null : one?.id ?? null, -32603, server.unavailable))
   if (!batch && typeof metaOf(one)[META_VERSION] === "string" && one.method !== "initialize") {
     return handleModern(req, one, server)

@@ -3,10 +3,11 @@
 // EVENTS_DELIVERIES_PER_MIN=3, EVENTS_SESSION_DELIVERIES_PER_MIN=4,
 // GLOBAL_CALLS_PER_MIN=10 and GLOBAL_DELIVERIES_PER_MIN=5: each refused past
 // twice the number in a minute):
-//   - Events polls and subscriptions count as agent requests: once the
-//     minute's are spent a poll gets no events and nextPollMs (not an error);
-//   - webhook POSTs (challenges, deliveries) have their own relay-wide count:
-//     a delivery still goes while agent requests are refused, and once the
+//   - Events polls and subscriptions count as agent requests (so do app mode's
+//     MCP requests and page events, 79): once the minute's are spent a poll
+//     gets no events and nextPollMs (not an error), and a page event is refused;
+//   - webhook POSTs (challenges, deliveries, retries) have their own relay-wide
+//     count: a retry still goes while agent requests are refused, and once the
 //     deliveries' minute is spent one waits for the next minute;
 //   - a subscription gets 3 deliveries a minute; the 4th waits, then comes;
 //   - a session's subscriptions get 4 deliveries a minute together;
@@ -47,8 +48,11 @@ export default async function () {
     // Everything up to the refused poll falls in one minute (the relay-wide count is per minute).
     if (new Date().getUTCSeconds() > 25) await sleep((61 - new Date().getUTCSeconds()) * 1000)
 
-    // Agent requests: A's, B's and C's subscribes (1-3), then polls (4-20). Webhook POSTs: A's challenge (1),
-    // its 4 events (2-4: the 4th waits for the subscription's minute), B's and C's challenges (5, 6).
+    // Agent requests: the 3 opens (1-3), A's first page event (4), A's subscribe (5), its 4 page events (6-9), B's and
+    // C's subscribes (10, 11), b1, c1 and c2 (12-14), then polls (15-20). Webhook POSTs: A's challenge (1), its events
+    // (2-4: a4 waits for the subscription's minute), B's and C's challenges (5, 6), b1 and c1 (7, 8: both answered
+    // 500, so each is retried 5 s later), c2 (9); then the two retries, while agent requests are refused: one goes
+    // (10), and the deliveries' minute is spent, so the other waits for the next one.
     const sa = await open(), sb = await open(), sc = await open()
     a.equal(await page(sa, "first"), 200, "the page posts (pages.limits.example is the page origin here)")
     a.ok(/^sub_/.test(result(await subscribe(sa, "/a"))?.id ?? ""), "session A subscribes")
@@ -59,6 +63,11 @@ export default async function () {
     a.ok(fast.length === 3 && fast.every((r) => wellSigned(r, secret)), "3 deliveries a minute per subscription: the 4th waits", { got: fast.map((r) => r.body.data.text) })
     a.ok(/^sub_/.test(result(await subscribe(sb, "/b"))?.id ?? ""), "session B subscribes")
     a.ok(/^sub_/.test(result(await subscribe(sc, "/c"))?.id ?? ""), "session C subscribes")
+    const failOnce = new Set(["b1", "c1"])
+    hooks.plan((r) => failOnce.delete(r.body?.data?.text) ? { status: 500 } : undefined)
+    const sent = (text) => hooks.events().filter((r) => r.body.data.text === text)
+    for (const [session, text] of [[sb, "b1"], [sc, "c1"], [sc, "c2"]]) await page(session, text)
+    await hooks.waitFor(() => sent("b1").length && sent("c1").length && sent("c2").length)
     let polls = 0, refused = null
     const cursor = result(await ev(sb, "events/poll", { cursor: null }))?.cursor
     polls++
@@ -67,19 +76,21 @@ export default async function () {
       polls++
       if (r?.nextPollMs > 2000) { refused = r; break }
     }
-    a.ok(refused && polls === 18 && refused.events.length === 0 && refused.cursor === cursor && refused.truncated === false && refused.nextPollMs <= 60_000,
-      "the 18th poll (the 21st agent request) is refused relay-wide: no events, the same cursor, nextPollMs until the minute ends", { polls, refused })
-    // Webhook POSTs go on: B's and C's deliveries (7-10); then B's next waits for the deliveries' minute.
-    const deliver = async (session, path, text) => { await page(session, text); return hooks.waitFor((r) => r.path === path && r.body?.data?.text === text, 3000) }
-    a.ok(await deliver(sb, "/b", "b1"), "while agent requests are refused a delivery still goes: deliveries have their own count")
-    a.ok(await deliver(sc, "/c", "c1") && await deliver(sc, "/c", "c2") && await deliver(sb, "/b", "b2"), "…up to the deliveries' twice-5 a minute")
-    a.equal(await page(sb, "b3"), 200, "B's page posts again")
+    a.ok(refused && polls === 7 && refused.events.length === 0 && refused.cursor === cursor && refused.truncated === false && refused.nextPollMs <= 60_000,
+      "the 7th poll (the 21st agent request) is refused relay-wide: no events, the same cursor, nextPollMs until the minute ends", { polls, refused })
+    a.equal(await page(sb, "b2"), 429, "…and so is a page event")
+    // The retries of b1 and c1 come due together: whichever goes first takes the deliveries' last place this minute.
+    const retried = await hooks.waitFor(() => sent("b1").length + sent("c1").length === 3, 10_000)
+    const polled = result(await ev(sb, "events/poll", { cursor }))
+    a.ok(retried && polled?.nextPollMs > 2000, "while agent requests are refused a retry still goes: deliveries have their own count", { b1: sent("b1").length, c1: sent("c1").length, polled })
+    const waiting = sent("b1").length === 1 ? "b1" : "c1"
     await sleep(2000)
-    a.ok(!hooks.events("/b").some((r) => r.body.data.text === "b3"), "…its delivery waits: the relay's deliveries for this minute are spent")
+    a.equal(sent(waiting).length, 1, "…the other waits: the relay's deliveries for this minute are spent")
 
     // The next minute: both waiting deliveries come.
-    const b3 = await hooks.waitFor((r) => r.path === "/b" && r.body?.data?.text === "b3", 75_000)
-    a.ok(b3 && wellSigned(b3, secret) && new Date(b3.at).getUTCSeconds() < 20, "B's delivery comes when the minute ends", { at: b3 && new Date(b3.at).toISOString() })
+    const late = await hooks.waitFor((r) => r.body?.data?.text === waiting && sent(waiting).length === 2, 75_000)
+    const again = sent(waiting)[1]
+    a.ok(late && wellSigned(again, secret) && new Date(again.at).getUTCSeconds() < 20, "the waiting retry comes when the minute ends", { at: again && new Date(again.at).toISOString() })
     const a4 = await hooks.waitFor((r) => r.path === "/a" && r.body?.data?.text === "a4", 30_000)
     a.ok(a4 && a4.at - fast[0].at >= 59_000, "A's 4th comes once its first is a minute old", { after: a4 && a4.at - fast[0].at })
 

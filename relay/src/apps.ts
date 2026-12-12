@@ -26,15 +26,17 @@
 // The approved apps (app-list.ts) are also served by the generic /mcp, next to
 // the link tools (appDoor, below; mcp.ts): the same tools, card and Events,
 // listed to clients that show MCP Apps. Their page loads the app's script
-// pinned to the approved hash.
+// pinned to the approved hash. Every app-mode request counts toward the
+// relay-wide request count, and every new session toward the relay-wide new
+// sessions (limits.ts).
 
 import type { Env } from "./types"
 import { errorResponse } from "./errors"
 import { readBodyCapped } from "./body"
 import { type Manifest, AppHost, appOrigin, envNum } from "./app-manifest"
-import { type AppEvent, type AppSession, MAX_WAKE_EVENTS, PAGE_KINDS } from "./app-session"
+import { type AppEvent, type AppSession, MAX_WAKE_EVENTS, PAGE_KINDS, admitAppSession } from "./app-session"
 import { type ApprovedApp, approvedApps } from "./app-list"
-import { addressKey } from "./limits"
+import { busySeconds } from "./limits"
 import { APP_EVENT, type EventTarget, type EventType, type EventsFailure, answerEvents, failure } from "./events"
 import {
   type Content, type Json, type McpServer, type Rpc, TASKS_EXT, UI_EXT, UI_MIME,
@@ -129,8 +131,9 @@ const hms = (at: number) => new Date(at).toISOString().slice(11, 19)
 async function appMcp(req: Request, env: Env, host: string, serverUrl: string): Promise<Response> {
   // The client's address: an Events subscription or stream that starts a session's storage counts against it.
   const ip = req.headers.get("cf-connecting-ip") ?? ""
-  return serveMcp(req, async () => {
-    const app = await loadApp(env, host, serverUrl)
+  return serveMcp(req, async (messages) => {
+    // Events requests are counted by the session's object, which each of them reaches.
+    const app = await loadApp(env, host, serverUrl, !messages.every((m) => m?.method?.startsWith("events/")))
     if ("unavailable" in app) return app
     const { man } = app
     const server: McpServer = {
@@ -145,11 +148,13 @@ async function appMcp(req: Request, env: Env, host: string, serverUrl: string): 
 }
 
 /**
- * One app as an MCP server at serverUrl (its page's origin comes from it). approved: served under /mcp: it must be
- * the app the list names, and its script is pinned.
+ * One app as an MCP server at serverUrl (its page's origin comes from it). count: the request counts toward the
+ * relay-wide request count. approved: served under /mcp: it must be the app the list names, and its script is pinned.
  */
-async function loadApp(env: Env, host: string, serverUrl: string, approved?: ApprovedApp): Promise<App | { unavailable: string }> {
-  const got = await appHost(env, host).manifest(host)
+async function loadApp(env: Env, host: string, serverUrl: string, count: boolean, approved?: ApprovedApp): Promise<App | { unavailable: string; busy?: true }> {
+  const stub = appHost(env, host)
+  const got = count ? await stub.serve(host) : await stub.manifest(host)
+  if ("busy" in got) return { unavailable: `The relay is busy: retry in ${got.busy} s.`, busy: true }
   if ("error" in got) return { unavailable: `This app's manifest didn't load: ${got.error}` }
   const man = got.manifest
   if (approved && (man.name !== approved.name || man.open.name !== `open_${approved.name}`)) {
@@ -380,11 +385,16 @@ export function appDoor(req: Request, env: Env): AppDoor | null {
   const serverUrl = `${relay}/mcp`
   const ip = req.headers.get("cf-connecting-ip") ?? ""
   const byTool = new Map<string, ApprovedApp>(list.flatMap((a) => [[`open_${a.name}`, a], [`${a.name}_listen`, a]]))
-  const load = (a: ApprovedApp) => loadApp(env, a.host, serverUrl, a)
-  const all = async (): Promise<App[]> => (await Promise.all(list.map(load))).filter((app): app is App => {
-    if ("unavailable" in app) console.error(`approved app left out of /mcp: ${app.unavailable}`)
-    return !("unavailable" in app)
-  })
+  const load = (a: ApprovedApp, count: boolean) => loadApp(env, a.host, serverUrl, count, a)
+  // A list request is one request: counted on the first app's object only. null while the count refuses it.
+  const all = async (): Promise<App[] | null> => {
+    const apps = await Promise.all(list.map((a, i) => load(a, i === 0)))
+    if ("busy" in apps[0]!) return null
+    return apps.filter((app): app is App => {
+      if ("unavailable" in app) console.error(`approved app left out of /mcp: ${app.unavailable}`)
+      return !("unavailable" in app)
+    })
+  }
   const byHost = async (session: Json | undefined) => {
     const s = await sessionOf(session, await taskKey(env.MCP_TASK_SECRET))
     return s ? list.find((a) => a.host === s.host) : undefined
@@ -402,12 +412,17 @@ export function appDoor(req: Request, env: Env): AppDoor | null {
     },
     async answer(m, ui, links) {
       const id = m.id ?? null
+      const busy = () => rpcError(id, -32603, `The relay is busy: retry in ${busySeconds()} s.`)
       let a: ApprovedApp | undefined
       switch (m.method) {
-        case "tools/list":
-          return rpcResult(id, { tools: [...links, ...(ui ? await all() : []).flatMap(tools)] })
-        case "resources/list":
-          return rpcResult(id, { resources: (ui ? await all() : []).map(resourceOf) })
+        case "tools/list": {
+          const apps = ui ? await all() : []
+          return apps ? rpcResult(id, { tools: [...links, ...apps.flatMap(tools)] }) : busy()
+        }
+        case "resources/list": {
+          const apps = ui ? await all() : []
+          return apps ? rpcResult(id, { resources: apps.map(resourceOf) }) : busy()
+        }
         case "resources/templates/list":
           return rpcResult(id, { resourceTemplates: [] })
         case "resources/read":
@@ -424,14 +439,15 @@ export function appDoor(req: Request, env: Env): AppDoor | null {
         default:
           return rpcError(id, -32601, `method not found: ${m.method}`)
       }
-      const app = await load(a!)
+      const app = await load(a!, true)
       return "unavailable" in app ? rpcError(id, -32603, app.unavailable) : answer(m, app)
     },
     eventType: appEventType("an app", openName, "its listen tool (<name>_listen)"),
     async eventTarget(args) {
       const a = await byHost(args.session)
       if (!a) return failure("Forbidden", `not a session of an app this server serves: use the id ${openName} returned`)
-      const app = await load(a)
+      // Counted by the session's object, as at /apps/<host>/mcp.
+      const app = await load(a, false)
       return "unavailable" in app ? failure("Forbidden", app.unavailable) : appEventTarget(app, args, ip)
     },
   }
@@ -444,7 +460,8 @@ export function appDoor(req: Request, env: Env): AppDoor | null {
 // keeps the loader itself. The app's host must allow CORS (an integrity check
 // on another origin's script needs it).
 async function pinnedScript(env: Env, a: ApprovedApp): Promise<Response> {
-  const got = await appHost(env, a.host).manifest(a.host)
+  const got = await appHost(env, a.host).serve(a.host)
+  if ("busy" in got) return errorResponse("rate_limited", `the relay is busy: retry in ${got.busy} s`, 429, { "retry-after": String(got.busy) })
   if ("error" in got) return errorResponse("not_found", `${a.host}'s manifest didn't load: ${got.error}`, 502)
   const man = got.manifest
   const failed = `${man.title} could not run its script from ${new URL(man.script).host}: it didn't load, or it isn't the version this relay approved.`
@@ -511,6 +528,7 @@ async function pageEndpoint(req: Request, env: Env, host: string, session: strin
     if (req.method !== "GET") return errorResponse("not_found", "GET only", 405, { ...cors, allow: "GET" })
     const listening = await stub.listening(host)
     if (listening === null) return errorResponse("not_found", "no such session (it ended, or the id is wrong)", 404, cors)
+    if (listening === "busy") return errorResponse("rate_limited", `the relay is busy: retry in ${busySeconds()} s`, 429, { ...cors, "retry-after": String(busySeconds()) })
     return Response.json({ listening }, { headers: { ...cors, "cache-control": "no-store" } })
   }
   if (req.method !== "POST") return errorResponse("not_found", "POST only", 405, { ...cors, allow: "POST" })
@@ -526,17 +544,12 @@ async function pageEndpoint(req: Request, env: Env, host: string, session: strin
   const body = JSON.stringify({ ...(t !== undefined ? { text: t } : {}), ...(data !== undefined ? { data } : {}) })
   let r = await stub.post(host, kind, body, false)
   if (!r.ok && "new" in r) {
-    // The page's first event starts the session's storage: counted against the caller's address.
-    const cap = envNum(env.APP_SESSIONS_PER_ADDRESS_HOUR, 60)
-    if (cap > 0) {
-      const key = await addressKey(req.headers.get("cf-connecting-ip") ?? "")
-      if (!(await env.LIMITS.get(env.LIMITS.idFromName(key)).startAppSession(cap, session))) {
-        return errorResponse("rate_limited", `too many new app sessions from this address: at most ${cap} an hour`, 429, cors)
-      }
-    }
+    // The page's first event starts the session's storage: a new session, for the caller's address and relay-wide.
+    const refused = await admitAppSession(env, req.headers.get("cf-connecting-ip") ?? "", session)
+    if (refused) return errorResponse("rate_limited", refused.message, 429, { ...cors, ...(refused.limit === "sessions" ? { "retry-after": String(busySeconds()) } : {}) })
     r = await stub.post(host, kind, body, true)
   }
-  if (!r.ok) return "new" in r ? errorResponse("not_found", "no such session", 404, cors) : errorResponse(r.code, r.message, r.status, cors)
+  if (!r.ok) return "new" in r ? errorResponse("not_found", "no such session", 404, cors) : errorResponse(r.code, r.message, r.status, { ...cors, ...(r.retryAfter ? { "retry-after": String(r.retryAfter) } : {}) })
   return Response.json({ seq: r.seq, listening: r.listening }, { headers: cors })
 }
 

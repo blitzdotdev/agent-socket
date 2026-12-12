@@ -22,8 +22,10 @@ const LIVE_MS = 25 * 3_600_000
 const HOUR_MS = 3_600_000
 
 // Global caps, counted in one LimitsServer named GLOBAL_KEY (unset or 0 = off):
-//   GLOBAL_SESSIONS_PER_MIN  new sessions on the whole relay in a minute
-//   GLOBAL_CALLS_PER_MIN     agent requests on the whole relay in a minute
+//   GLOBAL_SESSIONS_PER_MIN  new sessions on the whole relay in a minute: link sessions (worker.ts) and app
+//                            sessions (app-session.ts, admitAppSession)
+//   GLOBAL_CALLS_PER_MIN     agent requests on the whole relay in a minute: the link door's (relay-do.ts) and app
+//                            mode's MCP requests (AppHost) and page requests (AppSession)
 //   GLOBAL_DELIVERIES_PER_MIN  MCP Events webhook POSTs on the whole relay in a minute (their
 //                            own count, so deliveries never use up what agents' calls may use)
 // Half the number and the number send an alert (ALERT_WEBHOOK_URL, a Discord
@@ -215,17 +217,24 @@ export class LimitsServer extends DurableObject<Env> {
     this.table().exec("UPDATE sessions SET live_until = 0 WHERE id = ?", sessionId)
   }
 
-  /** App mode: counts a new app session; false when the address has had `cap` in the last hour. */
-  startAppSession(cap: number, session: string): boolean {
+  /**
+   * App mode: counts a new app session. "new" when counted now, "known" when it already was (the page's first events
+   * can arrive together), "full" when the address has had `cap` in the last hour.
+   */
+  startAppSession(cap: number, session: string): "new" | "known" | "full" {
     const sql = this.table()
     const now = Date.now()
     sql.exec("DELETE FROM app_starts WHERE at <= ?", now - HOUR_MS)
-    // Counted once per session: the page's first events can arrive together.
-    if (sql.exec("SELECT 1 FROM app_starts WHERE session = ?", session).toArray().length) return true
-    if (sql.exec<{ n: number }>("SELECT count(*) AS n FROM app_starts").one().n >= cap) return false
+    if (sql.exec("SELECT 1 FROM app_starts WHERE session = ?", session).toArray().length) return "known"
+    if (sql.exec<{ n: number }>("SELECT count(*) AS n FROM app_starts").one().n >= cap) return "full"
     sql.exec("INSERT INTO app_starts (session, at) VALUES (?, ?)", session, now)
     void this.ctx.storage.setAlarm(now + HOUR_MS + 60_000)
-    return true
+    return "new"
+  }
+
+  /** The app session never started (the relay-wide cap refused it): it doesn't count at all. */
+  forgetAppSession(session: string): void {
+    this.table().exec("DELETE FROM app_starts WHERE session = ?", session)
   }
 
   /** Counts one feedback if the address sent fewer than `cap` in the last hour. */

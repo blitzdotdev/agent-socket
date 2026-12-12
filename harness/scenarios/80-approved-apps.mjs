@@ -1,5 +1,6 @@
 // 80-approved-apps — the approved apps (relay/src/app-list.ts) on the generic
-// /mcp, on relays this scenario boots with an APPS_JSON list:
+// /mcp, and app mode under the relay-wide caps, on relays this scenario boots
+// with an APPS_JSON list:
 //   A  the example app (examples/mcp-app) approved with its script's hash, a
 //      second app approved with a hash its script doesn't have, and a third
 //      whose manifest no longer matches its approval:
@@ -13,10 +14,16 @@
 //      - /apps/<host>/mcp is as before (the script not pinned);
 //      - in Chromium (a fake chat, as 71): Open, then "opened" completes the
 //        listen task through /mcp; the second app's script is refused by its hash.
+//   B  small relay-wide caps: app requests on /apps/<host>/mcp and /mcp, page
+//      events and state requests count toward GLOBAL_CALLS_PER_MIN (leases of 1,
+//      so exactly), link-only /mcp requests don't; new app sessions toward
+//      GLOBAL_SESSIONS_PER_MIN, the address keeping its place when refused;
+//      alerts, and refused past twice each cap.
 //   D  a list whose tool names clash: /mcp and /apps/* answer 500 with the reason.
 //   The main relay (relay/apps.json, empty): /mcp is as before.
 
 import fs from "node:fs"
+import http from "node:http"
 import path from "node:path"
 import { createHash } from "node:crypto"
 import { fileURLToPath } from "node:url"
@@ -24,7 +31,7 @@ import puppeteer from "puppeteer-core"
 import { Assert } from "../lib/assert.mjs"
 import { RELAY_HTTP, RELAY_IS_LOCAL, openRawWs, until } from "../lib/relay.mjs"
 import { bootRelay, freePort } from "../lib/boot.mjs"
-import { serveApp, goodManifest, appClient, mcpClient, postEvent, sessionState, sandboxOrigin, uiMeta, textOf } from "../lib/apps.mjs"
+import { serveApp, goodManifest, appClient, mcpClient, postEvent, sessionState, sandboxOrigin, uiMeta, textOf, sleep } from "../lib/apps.mjs"
 import { openFakeHost, webContext, CHROME_ARGS } from "../lib/fake-claude-host.mjs"
 
 const CHROMIUM_PATH = process.env.CHROMIUM_PATH ?? "/usr/bin/chromium"
@@ -44,10 +51,18 @@ export default async function () {
   const integrity = sri(fs.readFileSync(path.join(EXAMPLE, "app.js")))
   const approve = (name, host, hash = integrity) => ({ name, host, integrity: hash })
   const list = [approve("counter", counter.host), approve("second", second.host, sri("not the script")), approve("third", renamed.host)]
+  const alerts = []
+  const hookPort = await freePort()
+  const hook = http.createServer((req, res) => {
+    let body = ""
+    req.on("data", (d) => { body += d })
+    req.on("end", () => { try { alerts.push(JSON.parse(body).content) } catch {} res.end("ok") })
+  }).listen(hookPort, "127.0.0.1")
   // Booted together, each with its own ports (wrangler's default inspector port would clash).
   const boot = async (vars) => bootRelay({ vars: { ...VARS, ...vars }, port: await freePort(), inspectorPort: await freePort() })
-  const [A, D] = await Promise.all([
+  const [A, B, D] = await Promise.all([
     boot({ APPS_JSON: JSON.stringify(list) }),
+    boot({ APPS_JSON: JSON.stringify([list[0]]), GLOBAL_CALLS_PER_MIN: "20", GLOBAL_SESSIONS_PER_MIN: "2", APP_SESSIONS_PER_ADDRESS_HOUR: "5", ALERT_WEBHOOK_URL: `http://127.0.0.1:${hookPort}/hook` }),
     boot({ APPS_JSON: JSON.stringify([approve("x_listen", "a.example.com"), approve("open_x", "b.example.com")]) }),
   ])
 
@@ -181,12 +196,50 @@ export default async function () {
       }
     }
 
+    // ── B: the relay-wide caps (everything below in one minute) ──
+    if (new Date().getUTCSeconds() > 20) await sleep((61 - new Date().getUTCSeconds()) * 1000)
+    const bm = mcpClient(`${B.url}/mcp`)
+    const bOrigin = sandboxOrigin(`${B.url}/mcp`)
+    const sessions = []
+    for (let i = 0; i < 7; i++) sessions.push((await bm.call("open_counter", {}, { meta: uiMeta() })).structuredContent.session)  // 7 calls
+    const first = []
+    for (const s of sessions) first.push(await postEvent(counter.host, s, { kind: "host" }, { base: B.url, origin: bOrigin }))
+    a.equal(first.slice(0, 4).map((r) => r.status), [200, 200, 200, 200], "four new app sessions pass (twice the cap of 2)")  // 4 calls
+    a.ok(first.slice(4).every((r) => r.status === 429 && /relay is busy: too many new sessions/.test(r.json?.error?.message) && Number(r.headers.get("retry-after")) > 0),
+      "the 5th, 6th and 7th: 429, the relay is busy, with Retry-After; not the address limit of 5, so the refused ones gave their place back", { first: first.slice(4).map((r) => r.json) })
+    for (let i = 0; i < 20; i++) await bm.modern("tools/list")  // link only: not counted
+    const bApp = appClient(counter.host, B.url)
+    for (let i = 0; i < 5; i++) await bApp.modern("tools/list")  // 5 calls (16)
+    for (let i = 0; i < 5; i++) await bm.modern("tools/list", {}, { meta: uiMeta() })  // 5 calls (21)
+    for (let i = 0; i < 5; i++) await postEvent(counter.host, sessions[0], { kind: "action" }, { base: B.url, origin: bOrigin })  // 5 calls (26)
+    for (let i = 0; i < 5; i++) await sessionState(counter.host, sessions[0], { base: B.url, origin: bOrigin })  // 5 calls (31)
+    let refusedAt = 0
+    for (let i = 1; i <= 20 && !refusedAt; i++) if ((await bApp.modern("tools/list")).json?.error) refusedAt = i
+    a.equal(refusedAt, 10, "the 41st counted request is refused (the pause at twice the cap of 20): app MCP requests on both doors, page events and state requests counted once each, link-only requests not at all")
+    const busyMcp = await bm.modern("tools/call", { name: "open_counter", arguments: {} }, { meta: uiMeta() })
+    a.ok(busyMcp.json?.error?.code === -32603 && /relay is busy/.test(busyMcp.json.error.message), "paused: an app request on /mcp → the relay is busy", { r: busyMcp.json })
+    const busyEv = await postEvent(counter.host, sessions[0], { kind: "action" }, { base: B.url, origin: bOrigin })
+    a.ok(busyEv.status === 429 && /relay is busy/.test(busyEv.json?.error?.message) && Number(busyEv.headers.get("retry-after")) > 0, "paused: a page event → 429 with Retry-After", { r: busyEv.json })
+    a.equal((await sessionState(counter.host, sessions[0], { base: B.url, origin: bOrigin })).status, 429, "paused: a state request → 429")
+    a.equal(names(await bm.modern("tools/list")), LINK_TOOLS, "paused: the link tools are still listed (nothing app-side was asked)")
+    await sleep(500)
+    const want = [
+      [/new sessions reached 1 a minute \(half the cap of 2/, "sessions at half"],
+      [/new sessions reached 2 a minute \(the cap of 2/, "sessions at the cap"],
+      [/new sessions passed 4 a minute.*refusing more/, "sessions paused"],
+      [/agent requests reached 10 a minute \(half the cap of 20/, "requests at half"],
+      [/agent requests reached 20 a minute \(the cap of 20/, "requests at the cap"],
+      [/agent requests passed 40 a minute.*refusing more/, "requests paused"],
+    ]
+    for (const [re, what] of want) a.ok(alerts.some((t) => re.test(t)), `alert: ${what}`, { alerts })
+
     // ── D: a list whose tool names clash ──
     const clash = await mcpClient(`${D.url}/mcp`).modern("tools/list")
     a.ok(clash.status === 500 && /app 2 \(open_x\): its tool open_x_listen is also x_listen's/.test(clash.json?.error?.message), "a clash in the list: /mcp answers 500 with the reason", { r: clash.json })
     a.equal((await appClient("a.example.com", D.url).modern("tools/list")).status, 500, "…and so does /apps/*")
   } finally {
-    await Promise.all([A, D].map((r) => r.stop()))
+    await Promise.all([A, B, D].map((r) => r.stop()))
     await Promise.all([counter, second, renamed].map((s) => s.close()))
+    hook.close()
   }
 }
