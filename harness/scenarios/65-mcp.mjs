@@ -1,7 +1,7 @@
 // 65-mcp — POST /mcp, the MCP way into the same sessions (relay/src/mcp.ts).
 // An SDK app offers a POST tool, a GET tool, a tool that reads a header, an
 // async tool and one that returns a screenshot-like data URL; an MCP client
-// (plain JSON-RPC over fetch) initializes, lists the four tools, reads
+// (plain JSON-RPC over fetch) initializes, lists the five tools, reads
 // agents.md and tools.json through the link, calls each tool, polls the async
 // one with task_result, and gets images back as image content. Also: bad and
 // foreign links, a revoked link, browser pages refused, GET 405, batches,
@@ -57,7 +57,7 @@ export default async function () {
     const note = await post({ jsonrpc: "2.0", method: "notifications/initialized" })
     a.equal(note.status, 202, "a notification → 202, no body")
     const list = await rpc("tools/list", {})
-    a.equal(list.result?.tools?.map((t) => t.name), ["agents_md", "tools_json", "call", "task_result"], "tools/list: the four tools")
+    a.equal(list.result?.tools?.map((t) => t.name), ["agents_md", "tools_json", "call", "task_result", "feedback"], "tools/list: the five tools")
 
     // Reading the link, as the full URL and as a bare token.
     const md = await tool("agents_md", { link: link.url })
@@ -161,7 +161,7 @@ export default async function () {
       "io.modelcontextprotocol/tasks" in (d.capabilities?.extensions ?? {}) && d._meta?.["io.modelcontextprotocol/serverInfo"]?.name === "agent-socket" && /agents_md/.test(d.instructions ?? "") && d.ttlMs > 0,
       "2026-07-28 server/discover: both eras, tools, the tasks extension, server info, instructions, a cache hint", { r: disc })
     const mlist = (await mjson(await modern("tools/list"))).body?.result
-    a.ok(mlist?.resultType === "complete" && mlist.tools?.length === 4, "2026-07-28 tools/list: resultType complete, the four tools", { r: mlist })
+    a.ok(mlist?.resultType === "complete" && mlist.tools?.length === 5, "2026-07-28 tools/list: resultType complete, the five tools", { r: mlist })
     a.equal((await mjson(await modern("ping"))).body?.result?.resultType, "complete", "2026-07-28 ping: resultType complete")
     const mquick = (await mjson(await modern("tools/call", { name: "call", arguments: { link: link.url, path: "/add", body: { a: 2, b: 3 } } }, { meta: taskMeta }))).body?.result
     a.ok(mquick?.resultType === "complete" && /"sum":5/.test(mquick.content?.[0]?.text ?? ""), "2026-07-28, tasks offered, a quick call: a complete result", { r: mquick })
@@ -241,7 +241,7 @@ export default async function () {
     a.equal((await rpc("tools/call", { name: "nope", arguments: {} })).error?.code, -32602, "unknown tool → -32602")
     a.equal((await rpc("resources/list", {})).error?.code, -32601, "unknown method → -32601")
     const batch = await (await post([{ jsonrpc: "2.0", id: "x", method: "ping" }, { jsonrpc: "2.0", method: "notifications/initialized" }, { jsonrpc: "2.0", id: "y", method: "tools/list" }])).json()
-    a.ok(Array.isArray(batch) && batch.length === 2 && batch[0].id === "x" && batch[1].result?.tools?.length === 4, "a batch answers its requests, not its notifications")
+    a.ok(Array.isArray(batch) && batch.length === 2 && batch[0].id === "x" && batch[1].result?.tools?.length === 5, "a batch answers its requests, not its notifications")
     const junk = await (await fetch(`${RELAY_HTTP}/mcp`, { method: "POST", body: "{nope" })).json()
     a.equal(junk.error?.code, -32700, "a body that isn't JSON → -32700")
     a.equal((await fetch(`${RELAY_HTTP}/mcp`)).status, 405, "GET /mcp → 405")
