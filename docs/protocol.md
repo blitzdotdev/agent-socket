@@ -261,9 +261,12 @@ The relay does not know its public hostname, so `url` starts with the literal `_
 
 ```json
 { "type": "tool_call", "id": "<uuid>", "method": "POST", "path": "/increment",
-  "body": "{\"by\":2}", "headers": { "content-type": "application/json" } }
+  "body": "{\"by\":2}", "headers": { "content-type": "application/json" },
+  "link": { "label": "chrome-extension", "mintedAt": 1765537200000 } }
 { "type": "tool_reply", "id": "<uuid>", "status": 200, "body": { "count": 2 } }
 ```
+
+`link` names the link the agent called through: the label it was minted with and when, as `list_agent_tokens` reports them, so an app can tell its links apart (for example one per agent session) and revoke one.
 
 Optional `tool_reply` fields: `headers` (only `content-type` is used) and `taskId` (with `status: 202`, see Async calls). The async result:
 

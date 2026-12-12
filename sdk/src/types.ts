@@ -23,6 +23,12 @@ export interface ToolCallContext {
   path: string
   body: string
   headers: Record<string, string>
+  /**
+   * The link the agent called through: the label it was minted with and when
+   * (as listAgentTokens() reports them), so an app can tell its links apart.
+   * Absent with relays older than this field, and for calls not made through a link.
+   */
+  link?: { label: string; mintedAt: number }
 }
 
 export type ToolResult =

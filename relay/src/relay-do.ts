@@ -1302,7 +1302,8 @@ export class RelayServer extends Server<Env> {
       return errorResponse("token_invalid", "token format or session mismatch", 401)
     }
     const linkId = verifierId(parsed.verifier)
-    if (!this.tokens.has(linkId)) {
+    const link = this.tokens.get(linkId)
+    if (!link) {
       return errorResponse("token_invalid", "agent-token unknown or revoked", 401)
     }
     const waitS = this.linkWait(linkId)
@@ -1472,6 +1473,7 @@ export class RelayServer extends Server<Env> {
       path: userPath,
       body,
       headers,
+      link: { label: link.label, mintedAt: link.mintedAt },
     })
     if (!sent) {
       const p = this.pending.get(id)

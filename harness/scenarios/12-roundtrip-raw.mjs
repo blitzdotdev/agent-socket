@@ -28,8 +28,10 @@ export default async function () {
 
   // Set up tool_call handler in the WS client BEFORE issuing curl.
   // We use a handler-style: as soon as we see a tool_call, we send back the reply.
+  let seenLink = null
   const echoPromise = (async () => {
     const call = await c.waitFor((m) => m.type === "tool_call", 10_000)
+    seenLink = call.link
     const parsed = JSON.parse(call.body || "{}")
     c.send({
       type: "tool_reply",
@@ -47,6 +49,7 @@ export default async function () {
   a.ok(r.json && r.json.echoed === true, "response body has echoed: true", { body: r.json })
   a.equal(r.json.hello, "world", "request body round-tripped")
   a.equal(r.json.path, "/echo", "path forwarded correctly")
+  a.ok(seenLink?.label === "echo-test" && typeof seenLink.mintedAt === "number", "the tool_call names the link it came through (label, mintedAt)", { seenLink })
 
   c.close()
 }

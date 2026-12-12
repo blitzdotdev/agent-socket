@@ -198,6 +198,8 @@ export interface ToolCallFrame {
   // Apps typically `JSON.parse(body)` if their tool expects JSON.
   body: string
   headers: Record<string, string>
+  // The link the agent called through: its label and mint time, as list_agent_tokens reports them.
+  link: { label: string; mintedAt: number }
 }
 
 export interface ToolReplyFrame {

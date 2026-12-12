@@ -534,6 +534,7 @@ class SessionImpl {
             path: msg.path,
             body: msg.body ?? "",
             headers: msg.headers ?? {},
+            ...(msg.link && typeof msg.link === "object" ? { link: msg.link } : {}),
         };
         try {
             const result = await handler(ctx);

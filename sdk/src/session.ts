@@ -519,6 +519,7 @@ class SessionImpl implements Session {
       path: msg.path as string,
       body: (msg.body as string) ?? "",
       headers: (msg.headers as Record<string, string>) ?? {},
+      ...(msg.link && typeof msg.link === "object" ? { link: msg.link as { label: string; mintedAt: number } } : {}),
     }
     try {
       const result = await handler(ctx)
