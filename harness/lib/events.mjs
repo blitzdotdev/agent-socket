@@ -24,10 +24,12 @@ export function signedBy(secret, id, ts, body, header) {
 /**
  * A webhook endpoint. Each request is recorded as {path, headers, raw, body, at}. By default it echoes a
  * verification challenge and answers 200; `plan(fn)` sets how the next requests are answered: fn(req) →
- * {status, body?} or undefined for the default. Returns {url(path), requests, events(), waitFor(pred, ms), plan, close}.
+ * {status?, body?, delayMs?} or undefined for the default. maxOpen(path): the most requests to `path` it held
+ * open at once. Returns {url(path), requests, events(), waitFor(pred, ms), plan, maxOpen, close}.
  */
 export async function catcher() {
   const requests = []
+  const open = new Map(), most = new Map()
   let plan = () => undefined
   const server = http.createServer((req, res) => {
     let raw = ""
@@ -37,10 +39,17 @@ export async function catcher() {
       try { body = JSON.parse(raw) } catch {}
       const r = { path: req.url, headers: req.headers, raw, body, at: Date.now() }
       requests.push(r)
+      open.set(r.path, (open.get(r.path) ?? 0) + 1)
+      most.set(r.path, Math.max(most.get(r.path) ?? 0, open.get(r.path)))
       const out = plan(r)
-      if (out) { res.writeHead(out.status, { "content-type": "application/json" }); res.end(out.body ?? ""); return }
-      res.writeHead(200, { "content-type": "application/json" })
-      res.end(body?.type === "verification" ? JSON.stringify({ challenge: body.challenge }) : "{}")
+      const answer = () => {
+        open.set(r.path, open.get(r.path) - 1)
+        if (out?.status) { res.writeHead(out.status, { "content-type": "application/json", ...(out.location ? { location: out.location } : {}) }); res.end(out.body ?? ""); return }
+        res.writeHead(200, { "content-type": "application/json" })
+        res.end(body?.type === "verification" ? JSON.stringify({ challenge: body.challenge }) : "{}")
+      }
+      if (out?.delayMs) setTimeout(answer, out.delayMs)
+      else answer()
     })
   })
   await new Promise((r) => server.listen(0, "127.0.0.1", r))
@@ -51,6 +60,7 @@ export async function catcher() {
     /** Event deliveries (bodies without a type) to `path`. */
     events: (path) => requests.filter((r) => r.body && !r.body.type && (!path || r.path === path)),
     plan: (fn) => { plan = fn },
+    maxOpen: (path) => most.get(path) ?? 0,
     async waitFor(pred, ms = 5000) {
       for (const end = Date.now() + ms; Date.now() < end;) {
         const hit = requests.find(pred)

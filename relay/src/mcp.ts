@@ -16,15 +16,13 @@
 // checks apply.
 
 import type { Env } from "./types"
-import { type Content, type Json, type McpServer, pullImages, type Rpc, TASKS_EXT, offersTasks, openTaskId, rpcError, rpcResult, sealTaskId, serveMcp, taskKey, taskShape } from "./mcp-core"
+import { type Content, type Json, type McpServer, pullImages, RELAY_HOSTS, type Rpc, TASKS_EXT, offersTasks, openTaskId, rpcError, rpcResult, sealTaskId, serveMcp, taskKey, taskShape } from "./mcp-core"
 import { TASK_EVENT, type EventTarget, type EventType, type EventsFailure, answerEvents, busyPoll, failure, linkEventsReply } from "./events"
 
 /** Sends a request through the Worker's normal routing (worker.ts). */
 export type Forward = (req: Request) => Promise<Response>
 
 const SERVER_INFO = { name: "agent-socket", title: "Agent Socket", version: "v1" }
-// Hosts whose links this relay serves, besides the one the request came to.
-const RELAY_HOSTS = new Set(["agentsocket.dev", "www.agentsocket.dev", "aisocket.dev", "www.aisocket.dev"])
 const TOKEN_RE = /^as_[0-9A-HJKMNP-TV-Z]{8}_[A-Za-z0-9_-]{22}$/
 
 const INSTRUCTIONS = `Agent Socket: the user gives you a link like https://agentsocket.dev/v1/t/as_…/agents.md to a browser tab, an app or a terminal. Call agents_md with the link first and follow it, then tools_json to see the tools, then call for each action. Where agents.md says "<method> $BASE<path>", use call with that path. A 202 reply means the call is still running: poll task_result with its task id. A big result comes back as a link to download. The link is a secret: don't put it in files, settings or commits.`
@@ -110,7 +108,7 @@ export async function handleMcp(req: Request, forward: Forward, env: Env): Promi
     instructions: INSTRUCTIONS,
     capabilities: { tools: {}, ...(key ? { extensions: { [TASKS_EXT]: {} } } : {}) },
     answer: (m) => answer(m, origin, forward, key, links, client),
-    events: (m) => answerEvents(m, env, [TASK_EVENT_TYPE], (_name, args) => taskEventTarget(m, args, origin, forward, key)),
+    events: (m) => answerEvents(m, env, [TASK_EVENT_TYPE], (_name, args) => taskEventTarget(m, args, origin, forward, key), { host: origin.host, ip: client["cf-connecting-ip"] ?? "" }),
   }
   return serveMcp(req, async () => server)
 }

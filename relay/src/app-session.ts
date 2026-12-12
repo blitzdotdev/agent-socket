@@ -36,7 +36,7 @@ import { DurableObject } from "cloudflare:workers"
 import type { Env } from "./types"
 import type { Json } from "./mcp-core"
 import { envNum } from "./app-manifest"
-import { CallCounter, busySeconds } from "./limits"
+import { CallCounter, addressKey, busySeconds } from "./limits"
 import { EventSubs, type WebhookRequest } from "./event-hooks"
 import type { StreamStart } from "./event-streams"
 import { APP_EVENT, type EventLog, type EventParams, type EventsFailure, type LoggedEvent, type PollResult, busyPoll, failure, pollLog, replayLog } from "./events"
@@ -72,7 +72,7 @@ export class AppSession extends DurableObject<Env> {
   private readonly counter = new CallCounter(this.env)
   // Webhook subscriptions and the stream marker. One principal: the session (its id is the credential).
   private readonly subs = new EventSubs({
-    sql: this.ctx.storage.sql, env: this.env, ctx: this.ctx, counter: this.counter, name: APP_EVENT,
+    sql: this.ctx.storage.sql, env: this.env, ctx: this.ctx, deliveries: new CallCounter(this.env, "deliveries"), name: APP_EVENT,
     log: () => this.eventLog(),
     streamKey: () => `app:${this.ctx.id.toString()}`,
     arm: () => this.arm(),
@@ -341,11 +341,25 @@ export class AppSession extends DurableObject<Env> {
     return pollLog(this.eventLog(), APP_EVENT, p)
   }
 
+  /**
+   * A subscription or stream that would start the session's storage counts as a new session against the
+   * caller's address (APP_SESSIONS_PER_ADDRESS_HOUR), as the page's first event does; once per session.
+   */
+  private async admit(session: string, ip: string): Promise<EventsFailure | null> {
+    if (this.owner() !== null) return null
+    const cap = envNum(this.env.APP_SESSIONS_PER_ADDRESS_HOUR, 60)
+    if (cap <= 0) return null
+    const ok = await this.env.LIMITS.get(this.env.LIMITS.idFromName(await addressKey(ip))).startAppSession(cap, session)
+    return ok ? null : failure("ResourceExhausted", `too many new app sessions from this address: at most ${cap} an hour`, { limit: "app_sessions_per_address", max: cap })
+  }
+
   /** events/subscribe: stored here, so it starts the session's storage (deleted with the session). */
-  async subscribeEvents(host: string, made: number, session: string, p: EventParams, hook: WebhookRequest): Promise<object | EventsFailure> {
+  async subscribeEvents(host: string, made: number, session: string, p: EventParams, hook: WebhookRequest, ip: string): Promise<object | EventsFailure> {
     const gone = this.gone(host, made)
     if (gone) return gone
     if (!(await this.counter.take())) return busy()
+    const refused = await this.admit(session, ip)
+    if (refused) return refused
     return this.subs.subscribe("", null, { session }, p, hook, () => this.begin(host))
   }
 
@@ -357,10 +371,12 @@ export class AppSession extends DurableObject<Env> {
   }
 
   /** The shared stream object starts a stream (event-streams.ts): from here on, events go there too. */
-  async streamStart(host: string, made: number, at: { cursor: number | null; maxAgeMs: number | null }): Promise<StreamStart | EventsFailure> {
+  async streamStart(host: string, made: number, at: { cursor: number | null; maxAgeMs: number | null }, session: string, ip: string): Promise<StreamStart | EventsFailure> {
     const gone = this.gone(host, made)
     if (gone) return gone
     if (!(await this.counter.take())) return busy()
+    const refused = await this.admit(session, ip)
+    if (refused) return refused
     const start = replayLog(this.eventLog(), at.cursor, at.maxAgeMs)
     if ("error" in start) return start
     this.begin(host)

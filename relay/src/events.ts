@@ -171,12 +171,15 @@ export interface EventTarget {
   stream: StreamSource
 }
 
+/** Who sent the request: the host it came to (the relay's own: no webhook may point there) and the client's address. */
+export type Caller = { host: string; ip: string }
+
 /**
  * Every events/* request of one server: events/list from `types`, the rest
  * through `target`, which checks the arguments (and who may use them). A JSON-RPC
  * result or error, or for events/stream the SSE response.
  */
-export async function answerEvents(m: Rpc, env: Env, types: EventType[], target: (name: string, args: { [k: string]: Json }) => Promise<EventTarget | EventsFailure>): Promise<object | Response> {
+export async function answerEvents(m: Rpc, env: Env, types: EventType[], target: (name: string, args: { [k: string]: Json }) => Promise<EventTarget | EventsFailure>, caller: Caller): Promise<object | Response> {
   const id = m.id ?? null
   const reply = (r: object | EventsFailure) => isFailure(r) ? rpcError(id, r.error.code, r.error.message, r.error.data) : rpcResult(id, r)
   if (m.method === "events/list") return rpcResult(id, { events: types.map((t) => ({ ...t, delivery: deliveryModes(env) })) })
@@ -192,15 +195,15 @@ export async function answerEvents(m: Rpc, env: Env, types: EventType[], target:
     case "events/poll":
       return reply(await t.poll(p))
     case "events/subscribe": {
-      const hook = webhookRequest(m.params?.delivery, m.params?.ttlMs, env)
+      const hook = webhookRequest(m.params?.delivery, m.params?.ttlMs, env, caller.host)
       return reply(isFailure(hook) ? hook : await t.subscribe(p, hook))
     }
     case "events/unsubscribe": {
-      const url = webhookUrl(m.params?.delivery, env)
+      const url = webhookUrl(m.params?.delivery, env, caller.host)
       return reply(isFailure(url) ? url : await t.unsubscribe(url))
     }
     default:
-      return openStream(env, { rpcId: id, name: p.name, source: t.stream, cursor: p.cursor, maxAgeMs: p.maxAgeMs, heartbeatMs: p.heartbeatMs })
+      return openStream(env, { rpcId: id, name: p.name, source: t.stream, cursor: p.cursor, maxAgeMs: p.maxAgeMs, heartbeatMs: p.heartbeatMs, ip: caller.ip })
   }
 }
 

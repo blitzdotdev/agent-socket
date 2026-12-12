@@ -36,6 +36,8 @@ const LISTED = new Set(["server/discover", "tools/list", "resources/list", "reso
 const MAX_MESSAGES = 20
 
 export const TASKS_EXT = "io.modelcontextprotocol/tasks"
+// The hosted relay's names: its links are served on any of them, and an Events webhook may not point at them.
+export const RELAY_HOSTS = new Set(["agentsocket.dev", "www.agentsocket.dev", "aisocket.dev", "www.aisocket.dev"])
 export const EVENTS_EXT = "io.modelcontextprotocol/events"
 
 /** One MCP server: what it says about itself, and its answer to each request the core doesn't answer itself. */

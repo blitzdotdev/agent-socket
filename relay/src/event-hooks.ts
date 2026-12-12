@@ -13,25 +13,29 @@
 // A delivery is a POST from the session's object when the event is written,
 // signed per Standard Webhooks (HMAC-SHA256 over "<webhook-id>.<timestamp>.<body>"),
 // with X-MCP-Subscription-Id. A failure is retried with backoff, 5 times over
-// about 13 minutes, by the object's alarm; 410 and 413 are not retried. Each
-// attempt counts against the relay-wide request count (GLOBAL_CALLS_PER_MIN) and
-// the subscription's EVENTS_DELIVERIES_PER_MIN; past either it waits, uncounted
-// as an attempt. A body's cursor is a watermark: never past an event still being
+// about 13 minutes, by the object's alarm; 410, 413 and redirects are not
+// retried. Each attempt counts against the subscription's
+// EVENTS_DELIVERIES_PER_MIN, the object's EVENTS_SESSION_DELIVERIES_PER_MIN and
+// the relay-wide GLOBAL_DELIVERIES_PER_MIN (a count of its own, so deliveries
+// never take what agents' calls may use); past any it waits, uncounted as an
+// attempt. At most 6 POSTs are open at once per object (Workers' connection
+// limit; a POST waiting for a connection would spend its timeout waiting). A body's cursor is a watermark: never past an event still being
 // retried. The principal is what the relay knows the caller by: the link (its id)
 // on /mcp, the session (sealed, in the arguments) in app mode; whoever holds it
 // may subscribe, as whoever holds a link may call its tools.
 //
 // A new (principal, url) is verified first: the endpoint must echo a challenge.
-// Target URLs pass the manifest-fetch address checks (app-manifest.ts); delivery
-// never follows a redirect.
+// Target URLs pass the manifest-fetch address checks (app-manifest.ts) and may
+// not be the relay itself (a delivery to a link could loop); delivery never
+// follows a redirect.
 
 import type { Env } from "./types"
-import type { Json } from "./mcp-core"
+import { type Json, RELAY_HOSTS } from "./mcp-core"
 import { envNum, publicUrlProblem } from "./app-manifest"
 import { readBodyCapped } from "./body"
 import { type CallCounter, busySeconds } from "./limits"
 import { type EventLog, type EventParams, type EventsFailure, type LoggedEvent, failure, occurrence, replayLog } from "./events"
-import { type Published, endStreams, publish } from "./event-streams"
+import { type Published, endStreams, streamObject } from "./event-streams"
 
 const DEFAULT_TTL_MS = 3_600_000
 const MIN_TTL_MS = 60_000
@@ -45,25 +49,33 @@ const ROTATION_GRACE_MS = 15 * 60_000
 // Deliveries waiting for a retry per object; past it an event is given up (the client recovers by cursor).
 const MAX_QUEUED = 500
 const MAX_CHALLENGE_REPLY = 4096
-const DEFAULT_SUBS = 50
+const DEFAULT_SUBS_PER_PRINCIPAL = 50
+// All principals of one object together (a link session's links): bounds its storage.
+const DEFAULT_SUBS_PER_SESSION = 200
 const DEFAULT_PER_MIN = 600
+const DEFAULT_SESSION_PER_MIN = 600
+// Workers let one invocation hold 6 connections open; more wait, with their timeout running.
+const MAX_OPEN_POSTS = 6
 
 export type Category = "connection_refused" | "timeout" | "tls_error" | "http_4xx" | "http_5xx" | "challenge_failed"
 export type WebhookRequest = { url: string; secret: string; ttlMs: number | null | undefined }
 
-/** delivery.url of an events/unsubscribe. */
-export function webhookUrl(delivery: unknown, env: Env): string | EventsFailure {
+/** delivery.url of an events/unsubscribe. `relayHost`: the host the request came to (the relay's own). */
+export function webhookUrl(delivery: unknown, env: Env, relayHost: string): string | EventsFailure {
   const d = delivery as { url?: unknown } | undefined
   const bad = publicUrlProblem(d?.url, env)
-  return bad ? failure("InvalidParams", `delivery.url ${bad}`) : d!.url as string
+  if (bad) return failure("InvalidParams", `delivery.url ${bad}`)
+  const u = new URL(d!.url as string)
+  if (RELAY_HOSTS.has(u.hostname) || u.host === relayHost) return failure("InvalidParams", "delivery.url can't be this relay")
+  return d!.url as string
 }
 
 /** delivery and ttlMs of an events/subscribe, checked. */
-export function webhookRequest(delivery: unknown, ttlMs: unknown, env: Env): WebhookRequest | EventsFailure {
+export function webhookRequest(delivery: unknown, ttlMs: unknown, env: Env, relayHost: string): WebhookRequest | EventsFailure {
   if (!delivery || typeof delivery !== "object") return failure("InvalidParams", "delivery must be {mode: \"webhook\", url, secret}")
   const d = delivery as { mode?: unknown; url?: unknown; secret?: unknown }
   if (d.mode !== "webhook") return failure("InvalidParams", "delivery.mode must be \"webhook\"")
-  const url = webhookUrl(d, env)
+  const url = webhookUrl(d, env, relayHost)
   if (typeof url !== "string") return url
   if (!secretBytes(d.secret)) return failure("InvalidParams", "delivery.secret must be whsec_ followed by the base64 of 24 to 64 random bytes")
   if (ttlMs !== undefined && ttlMs !== null && !(typeof ttlMs === "number" && Number.isSafeInteger(ttlMs) && ttlMs >= 0)) return failure("InvalidParams", "ttlMs must be null or a non-negative integer")
@@ -121,8 +133,9 @@ async function post(url: string, secrets: string[], subId: string, msg: string, 
     return { ok: true, text: raw ? new TextDecoder().decode(raw) : "" }
   }
   await res.body?.cancel()
-  // A redirect isn't followed, so it fails like a client error: the URL is wrong.
-  return { ok: false, retry: res.status !== 410 && res.status !== 413, error: res.status >= 500 ? "http_5xx" : "http_4xx" }
+  // A redirect isn't followed, so it fails like a client error, and isn't retried: the URL is wrong.
+  const final = res.status === 410 || res.status === 413 || (res.status >= 300 && res.status < 400)
+  return { ok: false, retry: !final, error: res.status >= 500 ? "http_5xx" : "http_4xx" }
 }
 
 // Before the first delivery to a (principal, url): the endpoint proves it wants them by echoing a nonce.
@@ -146,7 +159,8 @@ export interface HookHost {
   readonly sql: SqlStorage
   readonly env: Env
   readonly ctx: DurableObjectState
-  readonly counter: CallCounter
+  /** The relay-wide count of webhook POSTs (GLOBAL_DELIVERIES_PER_MIN). */
+  readonly deliveries: CallCounter
   /** The one event type this object's subscriptions are for. */
   readonly name: string
   /** The log a subscription sees. */
@@ -162,8 +176,17 @@ export class EventSubs {
   private ready: boolean | null = null
   // Attempts per subscription in the last minute; memory only, so an evicted object lets a few more through.
   private recent = new Map<string, number[]>()
+  // Attempts by all of this object's subscriptions in the last minute (memory only, as above).
+  private recentAll: number[] = []
   // Positions being POSTed now, per subscription: part of the watermark.
   private inflight = new Map<string, Set<number>>()
+  // POSTs open now, and those waiting for one of the MAX_OPEN_POSTS places.
+  private open = 0
+  private waiting: (() => void)[] = []
+  // Publishes to the stream object go one at a time, in order, through one stub: a later event
+  // must never reach a stream before an earlier one (the stream would skip the earlier one).
+  private streams: ReturnType<typeof streamObject> | null = null
+  private publishing: Promise<void> = Promise.resolve()
 
   constructor(private readonly host: HookHost) {}
 
@@ -192,6 +215,7 @@ export class EventSubs {
   reset(): void {
     this.ready = null
     this.recent.clear()
+    this.recentAll = []
     this.inflight.clear()
   }
 
@@ -222,17 +246,24 @@ export class EventSubs {
     this.purge()
     const live = this.row(id)
     if (!live) {
-      const cap = envNum(env.EVENTS_SUBS_PER_SESSION, DEFAULT_SUBS)
-      const full = () => cap > 0 && this.exists() && this.ensure().exec<{ n: number }>("SELECT count(*) AS n FROM event_subs WHERE kind = 'webhook'").one().n >= cap
-      if (full()) return failure("ResourceExhausted", `at most ${cap} webhook subscriptions per session`, { limit: "subscriptions", max: cap })
+      const perPrincipal = envNum(env.EVENTS_SUBS_PER_PRINCIPAL, DEFAULT_SUBS_PER_PRINCIPAL)
+      const perSession = envNum(env.EVENTS_SUBS_PER_SESSION, DEFAULT_SUBS_PER_SESSION)
+      const count = (only: boolean) => !this.exists() ? 0 : this.ensure().exec<{ n: number }>(`SELECT count(*) AS n FROM event_subs WHERE kind = 'webhook'${only ? " AND principal = ?" : ""}`, ...(only ? [principal] : [])).one().n
+      const full = (): EventsFailure | null =>
+        perPrincipal > 0 && count(true) >= perPrincipal ? failure("ResourceExhausted", `at most ${perPrincipal} webhook subscriptions per ${principal ? "link" : "session"}`, { limit: "subscriptions", max: perPrincipal })
+        : perSession > 0 && count(false) >= perSession ? failure("ResourceExhausted", `at most ${perSession} webhook subscriptions per session, all its links together`, { limit: "session_subscriptions", max: perSession })
+        : null
+      const over = full()
+      if (over) return over
       // Verified once per (principal, url), as long as one of its subscriptions lives.
       const known = this.exists() && this.ensure().exec("SELECT 1 FROM event_subs WHERE kind = 'webhook' AND principal = ? AND url = ? LIMIT 1", principal, hook.url).toArray().length > 0
       if (!known) {
-        if (!(await this.host.counter.take())) return failure("ResourceExhausted", `the relay is busy: retry in ${busySeconds()} s`, { limit: "requests", retryAfterMs: busySeconds() * 1000 })
-        const bad = await verify(hook.url, hook.secret, id)
+        if (!(await this.host.deliveries.take())) return failure("ResourceExhausted", `the relay is busy: retry in ${busySeconds()} s`, { limit: "deliveries", retryAfterMs: busySeconds() * 1000 })
+        const bad = await this.slot(() => verify(hook.url, hook.secret, id))
         if (bad) return failure("CallbackEndpointError", bad === "challenge_failed" ? "the endpoint didn't echo the verification challenge" : `the endpoint couldn't be reached (${bad})`, { reason: bad })
         // Other requests ran during the challenge.
-        if (!this.row(id) && full()) return failure("ResourceExhausted", `at most ${cap} webhook subscriptions per session`, { limit: "subscriptions", max: cap })
+        const late = this.row(id) ? null : full()
+        if (late) return late
       }
     }
     const now = Date.now()
@@ -279,12 +310,21 @@ export class EventSubs {
     }
   }
 
-  private async toStreams(principal: string, starts: number, events: Published[]): Promise<void> {
-    // No stream for it any more (closed, or the stream object restarted): stop sending. Unless a stream
-    // started meanwhile (its start counted after this was sent): then the marker is that stream's.
-    if (!(await publish(this.host.env, this.host.streamKey(principal), events)) && this.exists()) {
-      this.ensure().exec("DELETE FROM event_subs WHERE id = ? AND starts = ?", `stream:${principal}`, starts)
-    }
+  private toStreams(principal: string, starts: number, events: Published[]): Promise<void> {
+    this.streams ??= streamObject(this.host.env)
+    const stub = this.streams
+    this.publishing = this.publishing.then(async () => {
+      // No stream for it any more (closed, or the stream object restarted): stop sending. Unless a stream
+      // started meanwhile (its start counted after this was sent): then the marker is that stream's.
+      if (!(await stub.publish(this.host.streamKey(principal), events)) && this.exists()) {
+        this.ensure().exec("DELETE FROM event_subs WHERE id = ? AND starts = ?", `stream:${principal}`, starts)
+      }
+    }).catch((err) => {
+      // A failed call breaks the stub for good: the next publish gets a new one.
+      this.streams = null
+      console.error("[events] publish failed:", err)
+    })
+    return this.publishing
   }
 
   /** A stream starts for `principal`: its events go to the shared stream object from now on. */
@@ -306,7 +346,7 @@ export class EventSubs {
     for (const row of rows) {
       if (row.kind === "stream") { keys.push(this.host.streamKey(row.principal)); continue }
       if (row.expires <= Date.now()) continue
-      this.later((async () => { if (await this.host.counter.take()) await post(row.url, this.secrets(row), row.id, messageId("terminated"), body) })())
+      this.later((async () => { if (await this.host.deliveries.take()) await this.slot(() => post(row.url, this.secrets(row), row.id, messageId("terminated"), body)) })())
     }
     if (keys.length) this.later(endStreams(this.host.env, keys, error))
     for (const row of rows) {
@@ -333,9 +373,9 @@ export class EventSubs {
       if (!e) {
         // The log dropped it while it waited: tell the endpoint about the gap instead.
         this.ensure().exec("DELETE FROM event_deliveries WHERE sub = ? AND seq = ?", d.sub, d.seq)
-        if (await this.host.counter.take()) {
+        if (await this.host.deliveries.take()) {
           const head = this.host.log(row.principal, row.match).head()
-          await post(row.url, this.secrets(row), row.id, messageId("gap"), JSON.stringify({ type: "gap", cursor: String(Math.min(head, this.watermark(row.id, head + 1))) }))
+          await this.slot(() => post(row.url, this.secrets(row), row.id, messageId("gap"), JSON.stringify({ type: "gap", cursor: String(Math.min(head, this.watermark(row.id, head + 1))) })))
         }
         return
       }
@@ -370,19 +410,23 @@ export class EventSubs {
   private async send(row: SubRow, e: LoggedEvent, attempt: number, msg: string): Promise<void> {
     const now = Date.now()
     const perMin = envNum(this.host.env.EVENTS_DELIVERIES_PER_MIN, DEFAULT_PER_MIN)
+    const sessionPerMin = envNum(this.host.env.EVENTS_SESSION_DELIVERIES_PER_MIN, DEFAULT_SESSION_PER_MIN)
     const recent = (this.recent.get(row.id) ?? []).filter((t) => t > now - 60_000)
     this.recent.set(row.id, recent)
+    this.recentAll = this.recentAll.filter((t) => t > now - 60_000)
     if (perMin > 0 && recent.length >= perMin) return this.queue(row.id, e.seq, msg, attempt, recent[0]! + 60_000)
+    if (sessionPerMin > 0 && this.recentAll.length >= sessionPerMin) return this.queue(row.id, e.seq, msg, attempt, this.recentAll[0]! + 60_000)
     recent.push(now)
+    this.recentAll.push(now)
     const flying = this.inflight.get(row.id) ?? new Set<number>()
     this.inflight.set(row.id, flying.add(e.seq))
     try {
-      if (!(await this.host.counter.take())) return this.queue(row.id, e.seq, msg, attempt, Date.now() + busySeconds() * 1000)
+      if (!(await this.host.deliveries.take())) return this.queue(row.id, e.seq, msg, attempt, Date.now() + busySeconds() * 1000)
       // Unsubscribed or renewed meanwhile: use what's there now.
       const cur = this.row(row.id)
       if (!cur) return
       const body = JSON.stringify(occurrence(this.host.name, e, this.watermark(row.id, e.seq)))
-      const r = await post(cur.url, this.secrets(cur), cur.id, msg, body)
+      const r = await this.slot(() => post(cur.url, this.secrets(cur), cur.id, msg, body))
       if (!this.row(row.id)) return
       if (r.ok) {
         this.ensure().exec("DELETE FROM event_deliveries WHERE sub = ? AND seq = ?", row.id, e.seq)
@@ -394,6 +438,20 @@ export class EventSubs {
       else this.ensure().exec("DELETE FROM event_deliveries WHERE sub = ? AND seq = ?", row.id, e.seq)
     } finally {
       flying.delete(e.seq)
+    }
+  }
+
+  // One of the MAX_OPEN_POSTS places, for the POST (its timeout starts once it has one).
+  private async slot<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.open >= MAX_OPEN_POSTS) await new Promise<void>((r) => this.waiting.push(r))
+    else this.open++
+    try {
+      return await fn()
+    } finally {
+      // A waiter takes this place over; otherwise it's free.
+      const next = this.waiting.shift()
+      if (next) next()
+      else this.open--
     }
   }
 

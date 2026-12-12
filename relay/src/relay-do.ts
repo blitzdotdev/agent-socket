@@ -305,7 +305,7 @@ export class RelayServer extends Server<Env> {
     this.db = db
     this.calls = new CallCounter(env)
     this.subs = db ? new EventSubs({
-      sql: db, env, ctx, counter: this.calls, name: TASK_EVENT,
+      sql: db, env, ctx, deliveries: new CallCounter(env, "deliveries"), name: TASK_EVENT,
       log: (link, task) => this.taskLog(link, task),
       streamKey: (link) => `link:${this.sessionId}:${link}`,
       arm: () => this.rearm(),
@@ -689,7 +689,11 @@ export class RelayServer extends Server<Env> {
 
   // ── Events: task.completed (events.ts) ──────────────────────────────
 
-  /** A link's finished tasks (or one task's) as Events' log. A cursor is a task_done seq. */
+  /**
+   * A link's finished tasks (or one task's) as Events' log. A cursor is a task_done seq, numbered across the
+   * whole session, so the gaps between a link's cursors tell how many tasks its session's other links finished
+   * meanwhile (a count, nothing about them).
+   */
   private taskLog(link: string, task: string | null): EventLog {
     const sql = () => this.results()
     const only = task === null ? "" : " AND task = ?"
@@ -715,7 +719,7 @@ export class RelayServer extends Server<Env> {
   // /v1/t/<token>/_as_events/<poll|subscribe|unsubscribe|stream>, POST {params, task}: what /mcp's events/*
   // (and the stream object) ask of a link. params are the MCP request's, checked again here (the path is
   // reachable with the link alone). Answers {result} or {error} (an Events error).
-  private async handleEvents(op: string, body: string, linkId: string): Promise<Response> {
+  private async handleEvents(op: string, body: string, linkId: string, relayHost: string): Promise<Response> {
     const reply = (r: object | EventsFailure) => Response.json(isFailure(r) ? r : { result: r }, { headers: { "x-content-type-options": "nosniff" } })
     if (!this.db || !this.subs) return reply(failure("Unsupported", "this link's session is older than task.completed: it ends with the app; a new session has it", { feature: "event", value: TASK_EVENT }))
     let q: { params?: { [k: string]: unknown }; task?: unknown }
@@ -736,11 +740,11 @@ export class RelayServer extends Server<Env> {
       case "poll":
         return reply(pollLog(log, TASK_EVENT, p))
       case "subscribe": {
-        const hook = webhookRequest(q.params?.delivery, q.params?.ttlMs, this.env)
+        const hook = webhookRequest(q.params?.delivery, q.params?.ttlMs, this.env, relayHost)
         return reply(isFailure(hook) ? hook : await this.subs.subscribe(linkId, task, args, p, hook))
       }
       case "unsubscribe": {
-        const url = webhookUrl(q.params?.delivery, this.env)
+        const url = webhookUrl(q.params?.delivery, this.env, relayHost)
         if (isFailure(url)) return reply(url)
         return reply(await this.subs.unsubscribe(linkId, url, args) ? {} : failure("NotFound", "no such subscription (it expired, or was never made)", { kind: "subscription" }))
       }
@@ -1513,7 +1517,7 @@ export class RelayServer extends Server<Env> {
 
     // Events (/mcp's task.completed): served while the app is away too, like the task results they're about.
     if (userPath.startsWith("/_as_events/")) {
-      return req.method === "POST" ? this.handleEvents(userPath.slice("/_as_events/".length), body, linkId) : errorResponse("not_found", "POST only", 405, { allow: "POST" })
+      return req.method === "POST" ? this.handleEvents(userPath.slice("/_as_events/".length), body, linkId, url.host) : errorResponse("not_found", "POST only", 405, { allow: "POST" })
     }
 
     // The app dropped and may resume while the session is held.

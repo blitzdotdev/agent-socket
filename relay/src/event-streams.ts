@@ -1,7 +1,13 @@
 // Events push delivery (events/stream): every open stream of the relay is held
 // by ONE object, EventStreams (idFromName("all"); memory only), so streams cost
 // one awake object, not one per stream or per session. Off unless
-// EVENTS_STREAM=1; at most EVENTS_MAX_STREAMS (10,000) open at once.
+// EVENTS_STREAM=1. At most EVENTS_MAX_STREAMS (10,000) open at once,
+// EVENTS_STREAMS_PER_PRINCIPAL (10) per link or app session and
+// EVENTS_STREAMS_PER_ADDRESS (100) per client address. What is written and not
+// yet read is held in memory, so it is capped: EVENTS_STREAM_MAX_BYTES (1 MiB)
+// per stream and EVENTS_STREAMS_MAX_BYTES (64 MiB) in all, under the object's
+// 128 MB; a stream past either ends (terminated, ResourceExhausted) and its
+// client reconnects from its cursor.
 //
 // Opening: the worker passes the request here; this object registers the
 // stream first, then asks the session's object to start it (startSource). The
@@ -18,6 +24,7 @@ import type { Env } from "./types"
 import { type Json, rpcError, rpcReply } from "./mcp-core"
 import { envNum } from "./app-manifest"
 import { parseAgentToken, verifierId } from "./tokens"
+import { addressKey } from "./limits"
 import type { AppSession } from "./app-session"
 import { type EventsFailure, type LoggedEvent, SUBSCRIPTION_META, failure, linkEventsReply, occurrence } from "./events"
 
@@ -25,8 +32,12 @@ const DEFAULT_MAX_STREAMS = 10_000
 const DEFAULT_HEARTBEAT_MS = 30_000   // the spec's recommendation
 const MIN_HEARTBEAT_MS = 5_000
 const MAX_HEARTBEAT_MS = 60_000       // under the idle timeouts of common proxies (60-100 s)
-// A client this far behind in reading is dropped rather than buffered for.
-const MAX_UNREAD = 1000
+const DEFAULT_PER_PRINCIPAL = 10
+const DEFAULT_PER_ADDRESS = 100
+const DEFAULT_STREAM_BYTES = 1024 * 1024
+const DEFAULT_ALL_BYTES = 64 * 1024 * 1024
+// A stream ended for its unread bytes gets this long to read its last frames; then it is cut.
+const DRAIN_MS = 10_000
 
 /** How the stream object reaches a stream's session. */
 export type StreamSource =
@@ -39,9 +50,11 @@ export type StreamStart = { cursor: number; truncated: boolean; events: LoggedEv
 /** One event as a session's object sends it here. match: the task it is about (task.completed). */
 export type Published = { seq: number; match: string | null; event: LoggedEvent }
 
-type OpenRequest = { rpcId: Json; name: string; source: StreamSource; cursor: number | null; maxAgeMs: number | null; heartbeatMs: number | null }
+/** ip: the client's address (cf-connecting-ip), for the per-address cap. */
+type OpenRequest = { rpcId: Json; name: string; source: StreamSource; cursor: number | null; maxAgeMs: number | null; heartbeatMs: number | null; ip: string }
 
-const streamObject = (env: Env) => env.EVENT_STREAMS.get(env.EVENT_STREAMS.idFromName("all"))
+/** The one stream object. */
+export const streamObject = (env: Env) => env.EVENT_STREAMS.get(env.EVENT_STREAMS.idFromName("all"))
 
 /** The key a session's object publishes a principal's events under (event-hooks.ts streamKey). */
 export function streamKey(env: Env, source: StreamSource): string | null {
@@ -53,11 +66,6 @@ export function streamKey(env: Env, source: StreamSource): string | null {
 /** events/stream: the SSE response, or a JSON-RPC error when no stream opens. */
 export function openStream(env: Env, o: OpenRequest): Promise<Response> {
   return streamObject(env).fetch("https://event-streams/open", { method: "POST", body: JSON.stringify(o) })
-}
-
-/** A session's object → its streams. False when the key has none (the object stops sending). */
-export function publish(env: Env, key: string, events: Published[]): Promise<boolean> {
-  return streamObject(env).publish(key, events)
 }
 
 /** Ends the streams of these keys (a session ended, a link was revoked). */
@@ -72,7 +80,7 @@ async function startSource(env: Env, o: OpenRequest): Promise<StreamStart | Even
   if (s.kind === "app") {
     // Typed by hand: the RPC stub's type of a Json-carrying result is too deep for tsc.
     const stub = env.APP_SESSION.get(env.APP_SESSION.idFromName(s.session)) as unknown as Pick<AppSession, "streamStart">
-    return stub.streamStart(s.host, s.made, at)
+    return stub.streamStart(s.host, s.made, at, s.session, o.ip)
   }
   // The link's own path, so its checks apply (a revoked link, the link's rate). SQLite-backed sessions only,
   // so not RELAY_OLD's: those keep no task log.
@@ -96,11 +104,18 @@ interface Stream {
   writer: WritableStreamDefaultWriter<Uint8Array> | null
   /** While the session starts the stream: what it publishes meanwhile. */
   buffer: Published[] | null
+  /** The client's address key (per-address cap). */
+  address: string
+  /** Bytes written and not yet read by the client. */
+  unread: number
 }
 
 export class EventStreams extends DurableObject<Env> {
   private byKey = new Map<string, Set<Stream>>()
+  private byAddress = new Map<string, number>()
   private count = 0
+  // Bytes written to all streams and not yet read.
+  private unread = 0
   private ticker: ReturnType<typeof setInterval> | null = null
 
   override async fetch(req: Request): Promise<Response> {
@@ -110,8 +125,14 @@ export class EventStreams extends DurableObject<Env> {
     if (max > 0 && this.count >= max) return refuse(failure("ResourceExhausted", `this relay holds its limit of ${max} open streams; poll (events/poll) or use a webhook (events/subscribe)`, { limit: "streams", max }))
     const key = streamKey(this.env, o.source)
     if (!key) return refuse(failure("InvalidParams", "not a link"))
+    const who = o.source.kind === "link" ? "link" : "session"
+    const perPrincipal = envNum(this.env.EVENTS_STREAMS_PER_PRINCIPAL, DEFAULT_PER_PRINCIPAL)
+    if (perPrincipal > 0 && (this.byKey.get(key)?.size ?? 0) >= perPrincipal) return refuse(failure("ResourceExhausted", `at most ${perPrincipal} open streams per ${who}`, { limit: `streams_per_${who}`, max: perPrincipal }))
+    const address = await addressKey(o.ip)
+    const perAddress = envNum(this.env.EVENTS_STREAMS_PER_ADDRESS, DEFAULT_PER_ADDRESS)
+    if (perAddress > 0 && (this.byAddress.get(address) ?? 0) >= perAddress) return refuse(failure("ResourceExhausted", `at most ${perAddress} open streams per client address`, { limit: "streams_per_address", max: perAddress }))
     const hb = Math.min(MAX_HEARTBEAT_MS, Math.max(MIN_HEARTBEAT_MS, o.heartbeatMs ?? DEFAULT_HEARTBEAT_MS))
-    const s: Stream = { rpcId: o.rpcId, name: o.name, key, match: o.source.kind === "link" ? o.source.task : null, heartbeatMs: hb, cursor: 0, last: Date.now(), writer: null, buffer: [] }
+    const s: Stream = { rpcId: o.rpcId, name: o.name, key, match: o.source.kind === "link" ? o.source.task : null, heartbeatMs: hb, cursor: 0, last: Date.now(), writer: null, buffer: [], address, unread: 0 }
     this.add(s)
     let start: StreamStart | EventsFailure
     try {
@@ -149,16 +170,20 @@ export class EventStreams extends DurableObject<Env> {
 
   /** The streams of these keys end: terminated, then the final result. */
   end(keys: string[], error: { code: number; message: string }): void {
-    for (const key of keys) {
-      for (const s of [...this.byKey.get(key) ?? []]) {
-        if (s.writer) {
-          this.send(s, "notifications/events/terminated", { error })
-          this.write(s, { jsonrpc: "2.0", id: s.rpcId, result: { resultType: "complete", _meta: { [SUBSCRIPTION_META]: s.rpcId } } })
-          s.writer.close().catch(() => {})
-        }
-        this.remove(s)
-      }
+    for (const key of keys) for (const s of [...this.byKey.get(key) ?? []]) this.finish(s, error)
+  }
+
+  // A stream ends: terminated and the StreamEventsResult (written whatever its unread bytes), then closed.
+  private finish(s: Stream, error: { code: number; message: string; data?: Json }): void {
+    const w = s.writer
+    if (w) {
+      this.send(s, "notifications/events/terminated", { error }, true)
+      this.write(s, { jsonrpc: "2.0", id: s.rpcId, result: { resultType: "complete", _meta: { [SUBSCRIPTION_META]: s.rpcId } } }, true)
+      w.close().catch(() => {})
+      // A client that doesn't read them within DRAIN_MS is cut, so its bytes are freed.
+      if (s.unread > 0) setTimeout(() => { if (s.unread > 0) w.abort().catch(() => {}) }, DRAIN_MS)
     }
+    this.remove(s)
   }
 
   // Each event once, in order; one the stream doesn't match only moves its cursor.
@@ -168,17 +193,32 @@ export class EventStreams extends DurableObject<Env> {
     s.cursor = p.seq
   }
 
-  private send(s: Stream, method: string, params: { [k: string]: Json }): void {
-    this.write(s, { jsonrpc: "2.0", method, params: { ...params, _meta: { [SUBSCRIPTION_META]: s.rpcId } } })
+  private send(s: Stream, method: string, params: { [k: string]: Json }, last = false): void {
+    this.write(s, { jsonrpc: "2.0", method, params: { ...params, _meta: { [SUBSCRIPTION_META]: s.rpcId } } }, last)
   }
 
-  private write(s: Stream, msg: object): void {
+  // A write is held until the client reads it (the stream's write resolves then), so its bytes count as
+  // unread until then. Past a cap the stream ends instead; `last`: the ending's own frames, written anyway.
+  private write(s: Stream, msg: object, last = false): void {
     const w = s.writer
     if (!w) return
-    // The client stopped reading (or left): a write to a closed stream fails too, and frees it.
-    if ((w.desiredSize ?? 0) < -MAX_UNREAD) { w.abort().catch(() => {}); this.remove(s); return }
+    const bytes = new TextEncoder().encode(`data: ${JSON.stringify(msg)}\n\n`)
+    const n = bytes.byteLength
+    if (!last) {
+      const perStream = envNum(this.env.EVENTS_STREAM_MAX_BYTES, DEFAULT_STREAM_BYTES)
+      const all = envNum(this.env.EVENTS_STREAMS_MAX_BYTES, DEFAULT_ALL_BYTES)
+      const over = perStream > 0 && s.unread + n > perStream ? { limit: "stream_unread_bytes", max: perStream }
+        : all > 0 && this.unread + n > all ? { limit: "streams_unread_bytes", max: all } : null
+      if (over) {
+        this.finish(s, failure("ResourceExhausted", "this stream's client is too far behind in reading it: reconnect with your cursor", over).error)
+        return
+      }
+    }
     s.last = Date.now()
-    w.write(new TextEncoder().encode(`data: ${JSON.stringify(msg)}\n\n`)).catch(() => this.remove(s))
+    s.unread += n
+    this.unread += n
+    // Read, or failed (the client left: that frees the stream too).
+    w.write(bytes).catch(() => this.remove(s)).finally(() => { s.unread -= n; this.unread -= n })
   }
 
   private add(s: Stream): void {
@@ -186,6 +226,7 @@ export class EventStreams extends DurableObject<Env> {
     if (!set) this.byKey.set(s.key, set = new Set())
     set.add(s)
     this.count++
+    this.byAddress.set(s.address, (this.byAddress.get(s.address) ?? 0) + 1)
   }
 
   private remove(s: Stream): void {
@@ -193,6 +234,9 @@ export class EventStreams extends DurableObject<Env> {
     if (!set?.delete(s)) return
     if (!set.size) this.byKey.delete(s.key)
     this.count--
+    const left = (this.byAddress.get(s.address) ?? 1) - 1
+    if (left > 0) this.byAddress.set(s.address, left)
+    else this.byAddress.delete(s.address)
     s.writer = null
   }
 

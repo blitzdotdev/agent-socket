@@ -116,6 +116,8 @@ const hms = (at: number) => new Date(at).toISOString().slice(11, 19)
 // ── MCP ──────────────────────────────────────────────────────────────────
 
 async function appMcp(req: Request, env: Env, host: string, serverUrl: string): Promise<Response> {
+  // The client's address: an Events subscription or stream that starts a session's storage counts against it.
+  const ip = req.headers.get("cf-connecting-ip") ?? ""
   return serveMcp(req, async () => {
     const got = await appHost(env, host).manifest(host)
     if ("error" in got) return { unavailable: `This app's manifest didn't load: ${got.error}` }
@@ -129,7 +131,7 @@ async function appMcp(req: Request, env: Env, host: string, serverUrl: string): 
       instructions: `${man.title} is an app that opens inside this chat. When the person asks for it, call ${man.open.name}, ask them to click Open on its card, call ${app.listen} with the session, and end your turn: the listen call wakes you when the app is open. Then use the app through the page's own tools (list_widget_tools, call_widget_tool).`,
       capabilities: { tools: {}, resources: {}, extensions: { [UI_EXT]: { mimeTypes: [UI_MIME] }, [TASKS_EXT]: {} } },
       answer: (msg) => answer(msg, app, serverUrl),
-      events: (msg) => answerEvents(msg, env, [appEventType(app)], (_name, args) => appEventTarget(app, args)),
+      events: (msg) => answerEvents(msg, env, [appEventType(app)], (_name, args) => appEventTarget(app, args, ip), { host: new URL(req.url).host, ip }),
     }
     return server
   })
@@ -306,7 +308,7 @@ function appEventType(app: App): EventType {
   }
 }
 
-async function appEventTarget(app: App, args: { [k: string]: Json }): Promise<EventTarget | EventsFailure> {
+async function appEventTarget(app: App, args: { [k: string]: Json }, ip: string): Promise<EventTarget | EventsFailure> {
   const extra = Object.keys(args).find((k) => k !== "session")
   if (extra !== undefined) return failure("InvalidParams", `unknown argument ${JSON.stringify(extra.slice(0, 40))}: app.event takes {session}`)
   const session = args.session
@@ -317,7 +319,7 @@ async function appEventTarget(app: App, args: { [k: string]: Json }): Promise<Ev
   const stub = appSession(app.env, session) as unknown as Pick<AppSession, "pollEvents" | "subscribeEvents" | "unsubscribeEvents">
   return {
     poll: (p) => stub.pollEvents(app.host, made, p),
-    subscribe: (p, hook) => stub.subscribeEvents(app.host, made, session, p, hook),
+    subscribe: (p, hook) => stub.subscribeEvents(app.host, made, session, p, hook, ip),
     unsubscribe: (url) => stub.unsubscribeEvents(app.host, made, session, url),
     stream: { kind: "app", session, host: app.host, made },
   }

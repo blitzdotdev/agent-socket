@@ -54,8 +54,15 @@ export interface Env {
   EVENT_STREAMS: DurableObjectNamespace<import("./event-streams").EventStreams>
   EVENTS_STREAM?: string              // "1": offer push delivery (events/stream); off otherwise
   EVENTS_MAX_STREAMS?: string         // open streams on the relay at once (10000)
-  EVENTS_SUBS_PER_SESSION?: string    // webhook subscriptions per session (50)
+  EVENTS_SUBS_PER_SESSION?: string    // webhook subscriptions per session object, all principals together (200)
   EVENTS_DELIVERIES_PER_MIN?: string  // webhook delivery attempts per subscription per minute (600)
+  EVENTS_SESSION_DELIVERIES_PER_MIN?: string // … and per session object, all its subscriptions together (600)
+  EVENTS_SUBS_PER_PRINCIPAL?: string  // webhook subscriptions per link (app mode: per session) (50)
+  EVENTS_STREAM_MAX_BYTES?: string    // bytes written to one stream and not yet read (1 MiB)
+  EVENTS_STREAMS_MAX_BYTES?: string   // … and to all streams together (64 MiB)
+  EVENTS_STREAMS_PER_PRINCIPAL?: string // open streams per link or app session (10)
+  EVENTS_STREAMS_PER_ADDRESS?: string // open streams per client address (100)
+  GLOBAL_DELIVERIES_PER_MIN?: string  // Events webhook POSTs on the whole relay a minute (off unless set)
 }
 
 // Tool definition (as sent in the register frame).
