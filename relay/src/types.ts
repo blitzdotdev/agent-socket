@@ -6,6 +6,8 @@ export interface Env {
   RELAY_OLD?: DurableObjectNamespace<import("./relay-do").RelayServer>
   LIMITS: DurableObjectNamespace<import("./limits").LimitsServer>
   WS_RATE_LIMIT: RateLimit
+  // Per-IP cap on /apps/* requests (300 per 10 s, per Cloudflare location).
+  APPS_RATE_LIMIT: RateLimit
   // Key-value-backed objects only (production's old class): the wait before 504 tool_timeout (30000).
   MAX_SYNC_TOOL_MS?: string
   HEARTBEAT_TIMEOUT_MS: string

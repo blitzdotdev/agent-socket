@@ -50,7 +50,7 @@ export const MAX_WAKE_EVENTS = 20
 
 /** data: the event's JSON text (kept as text across the RPC boundary). */
 export type AppEvent = { seq: number; kind: string; data: string; at: number }
-export type PostResult = { ok: true; seq: number; listening: boolean } | { ok: false; new: true } | { ok: false; status: number; code: "not_found" | "rate_limited"; message: string; retryAfter?: number }
+export type PostResult = { ok: true; seq: number; listening: boolean } | { ok: false; status: number; code: "not_found" | "rate_limited"; message: string; retryAfter?: number }
 export type ListenResult = { ok: true; seq: number } | { ok: false; message: string }
 
 type Row = { seq: number; kind: string; data: string; at: number }
@@ -66,7 +66,8 @@ const busy = () => failure("ResourceExhausted", `the relay is busy: retry in ${b
  * in that order as for a link session (worker.ts), so what the address limit refuses doesn't use up the relay-wide
  * count. Null when admitted, else why not.
  */
-export async function admitAppSession(env: Env, ip: string, session: string): Promise<{ limit: "app_sessions_per_address" | "sessions"; max: number; message: string } | null> {
+type Refusal = { limit: "app_sessions_per_address" | "sessions"; max: number; message: string }
+async function admitAppSession(env: Env, ip: string, session: string): Promise<Refusal | null> {
   const cap = envNum(env.APP_SESSIONS_PER_ADDRESS_HOUR, 60)
   const address = cap > 0 ? env.LIMITS.get(env.LIMITS.idFromName(await addressKey(ip))) : null
   const got = address ? await address.startAppSession(cap, session) : "new"
@@ -97,6 +98,9 @@ export class AppSession extends DurableObject<Env> {
   // waits on a hibernating socket, which doesn't, so its deadline is also in
   // that socket's attachment (earlyListen()). A listen task waits from seq 0.
   private early: { until: number; task: boolean } | null = null
+  // The session's count as a new session (admitAppSession), shared by requests that arrive together, so they all
+  // get one answer; cleared when refused, so a later request may try again.
+  private admitting: Promise<Refusal | null> | null = null
   // The page's events and state requests, and Events polls, subscriptions and streams, count against the relay-wide
   // request count (webhook deliveries against their own).
   private readonly counter = new CallCounter(this.env)
@@ -222,17 +226,18 @@ export class AppSession extends DurableObject<Env> {
 
   /**
    * An event from the page. `listening`: whether the agent was listening when it came (so it hears this one).
-   * A session that holds nothing yet answers {new: true} unless `start` (the worker counts it first).
+   * The first one counts as a new session for the page's address `ip` and relay-wide (admitAppSession).
    */
-  async post(host: string, kind: (typeof PAGE_KINDS)[number], data: string, start: boolean): Promise<PostResult> {
+  async post(host: string, kind: (typeof PAGE_KINDS)[number], data: string, session: string, ip: string): Promise<PostResult> {
     const owner = this.owner()
     if (owner !== null && owner !== host) return { ok: false, status: 404, code: "not_found", message: "no such session (it ended, or the id is wrong)" }
-    // The page's first event is admitted once the worker has counted it against the address, even when a
-    // listen already made the table (open → listen → the page's first event is the usual order).
-    const first = owner === null || !this.meta().paged
-    if (first && !start) return { ok: false, new: true }
+    // Counted as a request before anything else, so a request the relay-wide count refuses spends no session count.
     if (!(await this.counter.take())) return { ok: false, status: 429, code: "rate_limited", message: `the relay is busy: retry in ${busySeconds()} s`, retryAfter: busySeconds() }
-    if (first) {
+    // The page's first event starts the session's storage: a new session, even when a listen already made the
+    // table (open → listen → the page's first event is the usual order).
+    if (this.owner() === null || !this.meta().paged) {
+      const refused = await this.admit(session, ip)
+      if (refused) return { ok: false, status: 429, code: "rate_limited", message: refused.message, ...(refused.limit === "sessions" ? { retryAfter: busySeconds() } : {}) }
       this.begin(host)
       this.setMeta({ paged: true })
     }
@@ -390,9 +395,13 @@ export class AppSession extends DurableObject<Env> {
    * A subscription or stream that would start the session's storage counts as a new session (admitAppSession), as
    * the page's first event does; once per session.
    */
-  private async admit(session: string, ip: string): Promise<EventsFailure | null> {
+  private async admit(session: string, ip: string): Promise<Refusal | null> {
+    this.admitting ??= admitAppSession(this.env, ip, session).then((r) => { if (r) this.admitting = null; return r })
+    return this.admitting
+  }
+  private async admitEvents(session: string, ip: string): Promise<EventsFailure | null> {
     if (this.owner() !== null) return null
-    const refused = await admitAppSession(this.env, ip, session)
+    const refused = await this.admit(session, ip)
     return refused && failure("ResourceExhausted", refused.message, { limit: refused.limit, max: refused.max })
   }
 
@@ -401,7 +410,7 @@ export class AppSession extends DurableObject<Env> {
     const gone = this.gone(host, made)
     if (gone) return gone
     if (!(await this.counter.take())) return busy()
-    const refused = await this.admit(session, ip)
+    const refused = await this.admitEvents(session, ip)
     if (refused) return refused
     return this.subs.subscribe("", null, { session }, p, hook, () => this.begin(host))
   }
@@ -418,7 +427,7 @@ export class AppSession extends DurableObject<Env> {
     const gone = this.gone(host, made)
     if (gone) return gone
     if (!(await this.counter.take())) return busy()
-    const refused = await this.admit(session, ip)
+    const refused = await this.admitEvents(session, ip)
     if (refused) return refused
     const start = replayLog(this.eventLog(), at.cursor, at.maxAgeMs)
     if ("error" in start) return start

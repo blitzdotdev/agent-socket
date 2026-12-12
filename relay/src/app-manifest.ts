@@ -201,9 +201,12 @@ export class AppHost extends DurableObject<Env> {
   // App mode's MCP requests count against the relay-wide request count here, where each of them already comes.
   private readonly counter = new CallCounter(this.env)
 
-  /** An MCP request for this app: counted (GLOBAL_CALLS_PER_MIN), then the manifest; {busy: seconds} while the count refuses. */
-  async serve(host: string): Promise<ManifestResult | { busy: number }> {
-    if (!(await this.counter.take())) return { busy: busySeconds() }
+  /**
+   * An MCP request for this app, of `messages` messages (a batch counts each): counted (GLOBAL_CALLS_PER_MIN), then
+   * the manifest; {busy: seconds} while the count refuses.
+   */
+  async serve(host: string, messages = 1): Promise<ManifestResult | { busy: number }> {
+    for (let i = 0; i < messages; i++) if (!(await this.counter.take())) return { busy: busySeconds() }
     return this.manifest(host)
   }
 

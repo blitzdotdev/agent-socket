@@ -61,11 +61,17 @@ export interface McpServer {
    */
   events?: (m: Rpc) => Promise<object | Response>
   /**
-   * The server lists some tools only to clients that show MCP Apps (declaresUi). On 2026-07-28 each request says so;
-   * before it only initialize does, so its reply hands such a client a session id that says it (below).
+   * What a client that shows MCP Apps (declaresUi) is told instead, when the server also lists things only to those.
+   * On 2026-07-28 each request says whether it is one; before it only initialize does, so its reply hands such a
+   * client a session id that says it (below).
    */
-  uiSessions?: boolean
+  ui?: { instructions: string; capabilities: { [k: string]: Json } }
+  /** The 2026-07-28 cache hint on listings (LISTED), when it isn't an hour for anyone. */
+  listCache?: { ttlMs: number; cacheScope: "public" | "private" }
 }
+
+// The server as this client sees it: its UI variant for a client that shows MCP Apps (caps: the client's capabilities).
+const asSeenBy = (server: McpServer, caps: Json | undefined): McpServer => server.ui && hasUi(caps) ? { ...server, ...server.ui } : server
 
 const metaOf = (m: Rpc | undefined) => (m?.params?._meta && typeof m.params._meta === "object" && !Array.isArray(m.params._meta) ? m.params._meta : {}) as { [k: string]: Json }
 
@@ -115,7 +121,7 @@ export async function serveMcp(req: Request, load: ServerLoader): Promise<Respon
       continue
     }
     if (m.id === undefined) continue  // a notification (e.g. notifications/initialized): no reply
-    if (m.method === "initialize" && server.uiSessions && hasUi(m.params?.capabilities)) ui = true
+    if (m.method === "initialize" && server.ui && hasUi(m.params?.capabilities)) ui = true
     replies.push(await answerOne(m, server))
   }
   if (!replies.length) return new Response(null, { status: 202 })
@@ -149,6 +155,7 @@ async function answerOne(m: Rpc, server: McpServer): Promise<object> {
   switch (m.method) {
     case "initialize": {
       const asked = typeof m.params?.protocolVersion === "string" ? m.params.protocolVersion : ""
+      server = asSeenBy(server, m.params?.capabilities)
       return rpcResult(id, {
         protocolVersion: PROTOCOL_VERSIONS.includes(asked) ? asked : PROTOCOL_VERSIONS[0],
         capabilities: server.capabilities, serverInfo: server.serverInfo, instructions: server.instructions,
@@ -181,8 +188,9 @@ async function handleModern(req: Request, m: Rpc, server: McpServer): Promise<Re
   if (mismatch) return rpcReply(rpcError(id, -32020, `Header mismatch: ${mismatch}`), 400)
   if (m.jsonrpc !== "2.0" || typeof m.method !== "string") return rpcReply(rpcError(id, -32600, "not a JSON-RPC 2.0 request"), 400)
   if (m.id === undefined || m.id === null) return new Response(null, { status: 202 })
-  const cache = LISTED.has(m.method) ? { ttlMs: LIST_TTL_MS, cacheScope: "public" } : {}
+  const cache = LISTED.has(m.method) ? server.listCache ?? { ttlMs: LIST_TTL_MS, cacheScope: "public" } : {}
   if (m.method === "server/discover") {
+    server = asSeenBy(server, metaOf(m)[META_CLIENT_CAPS])
     const caps = server.events
       ? { ...server.capabilities, extensions: { ...(server.capabilities.extensions as { [k: string]: Json } | undefined), [EVENTS_EXT]: {} } }
       : server.capabilities

@@ -115,7 +115,7 @@ export async function openFakeHost(browser, { resource, toolResult, context }) {
 }
 
 // The relay and the app host run on http://127.0.0.1 here, and the chat is https: Chromium's Local Network Access
-// denied such requests now and then (LocalNetworkAccessPermissionDenied in 79, after other scenarios had run; the
+// denied such requests now and then (LocalNetworkAccessPermissionDenied in 80, after other scenarios had run; the
 // disable-features flags, a granted permission and an allow attribute didn't stop it). So the chat's frames reach
 // them through Node, as a public page reaches a public host. CSP is checked before a request is made, and CORS and
 // integrity on the answer, so the page sees what it would.

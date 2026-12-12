@@ -15,7 +15,8 @@
 //   POST /mcp                                 → the same agent surface as MCP tools (mcp.ts), forwarded to /v1/t/…;
 //                                                its Events (task.completed) go to /v1/t/<token>/_as_events/…;
 //                                                and the approved apps (app-list.ts) to clients that show MCP Apps
-//   *    /apps/<host>/…                       → app mode: an app inside an AI chat (apps.ts); /apps/runtime.js is a static asset
+//   *    /apps/<host>/…                       → app mode: an app inside an AI chat (apps.ts; 300 requests per 10 s per IP);
+//                                                /apps/runtime.js is a static asset
 //
 // APPS=only (self-hosting) serves the app door alone: everything under /v1/
 // answers 404, and /mcp serves only the approved apps.
@@ -63,8 +64,14 @@ const worker = {
     // sent back through this same routing as /v1/t/<token>/….
     if (pathname === "/mcp") return handleMcp(req, (inner) => worker.fetch(inner, env), env)
 
-    // Apps inside an AI chat: their MCP endpoint and the page's event stream.
-    if (pathname.startsWith("/apps/")) return handleApps(req, env)
+    // Apps inside an AI chat: their MCP endpoint and the page's event stream. Each request reaches an app's or a
+    // session's object, so an address gets a share (best effort: counted in each Cloudflare location).
+    if (pathname.startsWith("/apps/")) {
+      if (!(await env.APPS_RATE_LIMIT.limit({ key: req.headers.get("cf-connecting-ip") ?? "" })).success) {
+        return errorResponse("rate_limited", "too many app requests from this address: at most 300 in 10 s", 429, { "retry-after": "10" })
+      }
+      return handleApps(req, env)
+    }
 
     if (pathname === "/v1/feedback") {
       const raw = req.body ? await readBodyCapped(req.body, MAX_REQUEST_BODY_BYTES) : new ArrayBuffer(0)

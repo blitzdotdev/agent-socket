@@ -31,7 +31,10 @@ const HOUR_MS = 3_600_000
 // Half the number and the number send an alert (ALERT_WEBHOOK_URL, a Discord
 // webhook); twice the number pauses: refused until the minute ends. Calls are
 // counted in leases (callLease), so the global object sees one request per
-// lease; the count runs ahead by at most a lease per busy session.
+// lease. A lease starts at 1 in each object and doubles with each refill in
+// the same minute, so a fresh object (a made-up app host, a session nobody
+// uses) takes only what it uses, and the count runs ahead by at most a lease
+// per busy object.
 export const GLOBAL_KEY = "global"
 
 export interface GlobalLimits {
@@ -46,7 +49,7 @@ export function globalLimits(env: Env): GlobalLimits | null {
   return sessionsPerMin || callsPerMin || deliveriesPerMin ? { sessionsPerMin, callsPerMin, deliveriesPerMin } : null
 }
 
-/** Calls a session object takes from the global count at a time: 20 at 3,000 a minute, 1 for small caps. */
+/** The most calls an object takes from the global count at a time: 20 at 3,000 a minute, 1 for small caps. */
 export function callLease(callsPerMin: number): number {
   return Math.min(20, Math.max(1, Math.floor(callsPerMin / 150)))
 }
@@ -59,6 +62,8 @@ export type GlobalKind = "sessions" | "calls" | "deliveries"
  */
 export class CallCounter {
   private left = 0
+  // The lease grows with use: 1, 2, 4, … up to callLease(limit), and starts again at 1 each minute.
+  private lease = { minute: -1, size: 0 }
   // One lease at a time per object: requests arriving together wait for it and share it.
   private fetching: Promise<boolean> | null = null
 
@@ -71,7 +76,9 @@ export class CallCounter {
     for (;;) {
       if (this.left > 0) { this.left--; return true }
       this.fetching ??= (async () => {
-        const lease = callLease(limit)
+        const minute = Math.floor(Date.now() / 60_000)
+        this.lease = this.lease.minute === minute ? { minute, size: Math.min(this.lease.size * 2, callLease(limit)) } : { minute, size: 1 }
+        const lease = this.lease.size
         try {
           const ok = await this.env.LIMITS.get(this.env.LIMITS.idFromName(GLOBAL_KEY)).countGlobal(this.kind, lease, limit)
           if (ok) this.left += lease

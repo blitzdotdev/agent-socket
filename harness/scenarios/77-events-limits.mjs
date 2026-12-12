@@ -4,7 +4,7 @@
 // GLOBAL_CALLS_PER_MIN=10 and GLOBAL_DELIVERIES_PER_MIN=5: each refused past
 // twice the number in a minute):
 //   - Events polls and subscriptions count as agent requests (so do app mode's
-//     MCP requests and page events, 79): once the minute's are spent a poll
+//     MCP requests and page events, 80): once the minute's are spent a poll
 //     gets no events and nextPollMs (not an error), and a page event is refused;
 //   - webhook POSTs (challenges, deliveries, retries) have their own relay-wide
 //     count: a retry still goes while agent requests are refused, and once the
