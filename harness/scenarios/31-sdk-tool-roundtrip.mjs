@@ -8,6 +8,7 @@ import { connect } from "@agent-socket/sdk"
 export default async function () {
   const a = new Assert("31-sdk-tool-roundtrip")
   let handlerCallCount = 0
+  let seenLink = null
 
   const session = await connect({
     appId: "as_app_anon",
@@ -17,8 +18,9 @@ export default async function () {
       {
         path: "/double",
         description: "Returns input n doubled.",
-        handler: async ({ body }) => {
+        handler: async ({ body, link }) => {
           handlerCallCount++
+          seenLink = link
           const { n } = JSON.parse(body || "{}")
           return { n, doubled: n * 2 }
         },
@@ -48,6 +50,8 @@ export default async function () {
   a.equal(r.status, 200, "double → 200")
   a.equal(r.json, { n: 7, doubled: 14 }, "doubled body returned")
   a.equal(handlerCallCount, 1, "handler ran exactly once")
+  const listed = (await session.listAgentTokens()).find((t) => t.token === token)
+  a.ok(seenLink?.label === "test" && seenLink.mintedAt === listed?.mintedAt, "the handler's ctx.link is the link it was called through (as listAgentTokens reports it)", { seenLink, listed })
 
   const e = await httpPost(`/v1/t/${token}/error`, {})
   a.equal(e.status, 500, "error tool → 500")

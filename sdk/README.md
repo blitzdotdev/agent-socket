@@ -53,7 +53,7 @@ Opens the WebSocket, registers, and resolves once the relay accepts. If this fir
 
 ### Handlers
 
-A handler gets `{ method, path, body, headers }`. `body` is the raw request body as a string (usually JSON). `headers` has the `content-type` and the agent's `x-*` headers.
+A handler gets `{ method, path, body, headers, link }`. `body` is the raw request body as a string (usually JSON). `headers` has the `content-type` and the agent's `x-*` headers. `link` is the link the agent called through, `{ label, mintedAt }` as `listAgentTokens()` reports it, so an app that mints one link per agent session knows which one is calling.
 
 Return either:
 
