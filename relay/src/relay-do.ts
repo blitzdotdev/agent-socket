@@ -112,8 +112,13 @@ const LINK_OVER_BYTES = 256 * 1024
 // Per session in the last hour (RESULTS_PER_HOUR, RESULT_BYTES_PER_HOUR).
 const DEFAULT_RESULTS_PER_HOUR = 1000
 const DEFAULT_RESULT_BYTES_PER_HOUR = 1024 * 1024 * 1024
+// All stored results a session holds at once (RESULT_BYTES_HELD): Cloudflare
+// stops every write on an object past 10 GB, which would break the session.
+const DEFAULT_RESULT_BYTES_HELD = 4 * 1024 * 1024 * 1024
 // A stored result is deleted this long after it was stored at most
-// (RESULT_KEEP_MS), or READ_KEEP_MS after its first read if that's sooner.
+// (RESULT_KEEP_MS), or READ_KEEP_MS after its first read if that's sooner. A
+// task still waiting for its app this long ends with 504 (a hung call, or an
+// approval nobody gave), so it doesn't hold a place in the cap for good.
 const DEFAULT_RESULT_KEEP_MS = 24 * 3_600_000
 const HOUR_MS = 3_600_000
 const DEFAULT_RESUME_GRACE_MS = 24 * 60 * 60 * 1000
@@ -549,6 +554,8 @@ export class RelayServer extends Server<Env> {
   private purgeResults(): void {
     if (this.db) {
       const now = Date.now()
+      const overdue = errorResult("tool_timeout", `The app didn't answer within ${Math.round(this.resultKeepMs() / 3_600_000)} h.`, 504)
+      for (const { id } of this.results().exec<{ id: string }>("SELECT id FROM results WHERE status IS NULL AND expires <= ?", now).toArray()) this.complete(id, overdue)
       this.results().exec("DELETE FROM result_parts WHERE id IN (SELECT id FROM results WHERE expires <= ?)", now)
       this.results().exec("DELETE FROM results WHERE expires <= ?", now)
       return
@@ -601,6 +608,9 @@ export class RelayServer extends Server<Env> {
         expires INTEGER
       )`)
       sql.exec("CREATE TABLE IF NOT EXISTS result_parts (id TEXT NOT NULL, n INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (id, n))")
+      sql.exec("CREATE INDEX IF NOT EXISTS results_expires ON results (expires)")
+      sql.exec("CREATE INDEX IF NOT EXISTS results_at ON results (at)")
+      sql.exec("CREATE INDEX IF NOT EXISTS results_call ON results (call)")
       this.resultsReady = true
     }
     return sql
@@ -641,6 +651,9 @@ export class RelayServer extends Server<Env> {
   // `r`, or the error kept in its place: over MAX_RESULT_BYTES, or over the
   // session's results in the last hour.
   private storable(r: StoredResult): StoredResult {
+    if (r.contentType.length > MAX_TASK_CONTENT_TYPE_CHARS) {
+      return errorResult("protocol_error", `The app's content-type is over ${MAX_TASK_CONTENT_TYPE_CHARS} characters.`, 502)
+    }
     if (r.body.byteLength > MAX_RESULT_BYTES) {
       return errorResult("result_too_large", `The app's result was ${r.body.byteLength} bytes; the relay keeps at most ${MAX_RESULT_BYTES / 1024 / 1024} MiB. Ask for less, or fetch it in parts.`, 413)
     }
@@ -651,6 +664,11 @@ export class RelayServer extends Server<Env> {
     ).one()
     if (last.n >= perHour || last.bytes + r.body.byteLength > bytesPerHour) {
       return errorResult("too_many_results", `This session has stored its limit of ${perHour} results or ${bytesPerHour / 1024 / 1024} MiB in the last hour; each stops counting an hour after it was stored. Try again later, or ask for less.`, 429)
+    }
+    const heldMax = parseInt(this.env.RESULT_BYTES_HELD || String(DEFAULT_RESULT_BYTES_HELD), 10)
+    const held = this.results().exec<{ bytes: number }>("SELECT coalesce(sum(bytes), 0) AS bytes FROM results").one().bytes
+    if (held + r.body.byteLength > heldMax) {
+      return errorResult("too_many_results", `This session holds its limit of ${heldMax / 1024 / 1024} MiB of stored results. Read them (each is deleted an hour after its first read) or wait for older ones to expire.`, 429)
     }
     return r
   }
@@ -663,7 +681,7 @@ export class RelayServer extends Server<Env> {
       return errorResponse("too_many_tasks", `max ${MAX_TASKS_PER_SESSION} pending tasks per session`, 503)
     }
     const taskId = generateVerifier()
-    this.results().exec("INSERT INTO results (id, task, call, link) VALUES (?, 1, ?, ?)", taskId, callId, link ? 1 : 0)
+    this.results().exec("INSERT INTO results (id, task, call, link, expires) VALUES (?, 1, ?, ?, ?)", taskId, callId, link ? 1 : 0, Date.now() + this.resultKeepMs())
     return taskPending(taskId, { "x-as-task": taskId, ...(preferred ? { "preference-applied": "respond-async" } : {}) })
   }
 
@@ -689,8 +707,10 @@ export class RelayServer extends Server<Env> {
 
   // A finished result to the agent: as is, or kept and answered as a link
   // when the agent asked for one or it is over LINK_OVER_BYTES.
-  private answer(r: StoredResult, base: string, wantLink: boolean): Response {
-    if (!this.db || !(wantLink || r.body.byteLength > LINK_OVER_BYTES)) return resultResponse(r)
+  // `inline` (Prefer: return=representation, which /mcp sends) turns the
+  // automatic link off: a chat that can't download gets the body.
+  private answer(r: StoredResult, base: string, wantLink: boolean, inline: boolean): Response {
+    if (!this.db || !(wantLink || (!inline && r.body.byteLength > LINK_OVER_BYTES))) return resultResponse(r)
     const kept = this.storable(r)
     if (kept !== r) return resultResponse(kept)
     const id = generateVerifier()
@@ -702,7 +722,7 @@ export class RelayServer extends Server<Env> {
   }
 
   // GET /_as_tasks/<id> (task: true) or /_as_results/<id> on a SQLite-backed object.
-  private serveStored(id: string, task: boolean, base: string, wantLink: boolean): Response {
+  private serveStored(id: string, task: boolean, base: string, wantLink: boolean, inline = false): Response {
     this.purgeResults()
     const row = this.results().exec<ResultRow>("SELECT task, status, content_type, bytes, link, read_at, expires FROM results WHERE id = ?", id).toArray()[0]
     if (!task) {
@@ -712,9 +732,11 @@ export class RelayServer extends Server<Env> {
     }
     if (!row?.task) return errorResponse("not_found", "task unknown", 404, { "x-as-task-state": "unknown" })
     if (row.status === null) return taskPending(id)
-    // Fetching the link reads it; handing it out doesn't.
-    if (wantLink || row.link || row.bytes! > LINK_OVER_BYTES) {
-      return linkResponse(base, id, row.status, row.content_type!, row.bytes!, row.expires!, { "x-as-task-state": "done" })
+    // Handing out the link is the read: the download window is READ_KEEP_MS from now.
+    if (wantLink || row.link || (!inline && row.bytes! > LINK_OVER_BYTES)) {
+      this.markRead(id, row)
+      const expires = this.results().exec<{ expires: number }>("SELECT expires FROM results WHERE id = ?", id).one().expires
+      return linkResponse(base, id, row.status, row.content_type!, row.bytes!, expires, { "x-as-task-state": "done" })
     }
     this.markRead(id, row)
     return resultResponse(this.storedOf(id, row), { "x-as-task-state": "done" })
@@ -1164,7 +1186,11 @@ export class RelayServer extends Server<Env> {
         return
       }
       if (this.db) {
-        this.results().exec("INSERT OR REPLACE INTO results (id, task) VALUES (?, 1)", msg.taskId)
+        if (this.results().exec("SELECT 1 FROM results WHERE id = ?", msg.taskId).toArray().length) {
+          p.resolve(errorResponse("protocol_error", "taskId already in use in this session", 502))
+          return
+        }
+        this.results().exec("INSERT INTO results (id, task, expires) VALUES (?, 1, ?)", msg.taskId, Date.now() + this.resultKeepMs())
       } else {
         this.tasks.set(msg.taskId, { status: 0, body: undefined, completed: false })
         this.write(this.ctx.storage.put(`k:${msg.taskId}`, { status: 0, completed: false } satisfies StoredTask))
@@ -1336,9 +1362,10 @@ export class RelayServer extends Server<Env> {
       })
     }
     const wantLink = prefer.has("return=link")
+    const inline = prefer.has("return=representation")
     if (userPath.startsWith("/_as_tasks/")) {
       const taskId = userPath.slice("/_as_tasks/".length)
-      if (this.db) return this.serveStored(taskId, true, base, wantLink || url.searchParams.get("as") === "link")
+      if (this.db) return this.serveStored(taskId, true, base, wantLink || url.searchParams.get("as") === "link", inline)
       this.purgeResults()
       const task = this.tasks.get(taskId)
       // x-as-task-state tells the relay's own answers apart from the app's
@@ -1423,6 +1450,10 @@ export class RelayServer extends Server<Env> {
     // or at once with Prefer: respond-async. Key-value-backed: 504 after
     // MAX_SYNC_TOOL_MS, and a later reply is dropped.
     const respondAsync = prefer.has("respond-async")
+    if (this.db && respondAsync) {
+      this.purgeResults()
+      if (this.unreadTasks() >= MAX_TASKS_PER_SESSION) return errorResponse("too_many_tasks", `max ${MAX_TASKS_PER_SESSION} pending tasks per session`, 503)
+    }
     const waitMs = this.db ? (respondAsync ? 0 : ASYNC_AFTER_MS) : parseInt(this.env.MAX_SYNC_TOOL_MS || String(DEFAULT_SYNC_TOOL_MS), 10)
     const promise = new Promise<Response | StoredResult>((resolve) => {
       const timer = setTimeout(() => {
@@ -1452,7 +1483,7 @@ export class RelayServer extends Server<Env> {
     }
 
     const out = await promise
-    return out instanceof Response ? out : this.answer(out, base, wantLink)
+    return out instanceof Response ? out : this.answer(out, base, wantLink, inline)
   }
 
   // ── Debug (DEBUG=1 only; worker.ts forwards /_debug/<op>/<sessionId>) ──

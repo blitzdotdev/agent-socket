@@ -76,16 +76,19 @@ class ToolError extends Error {}
 export async function handleMcp(req: Request, forward: Forward, opts: { taskSecret?: string } = {}): Promise<Response> {
   const key = await taskKey(opts.taskSecret)
   const origin = new URL(req.url)
+  // resource_link exists from protocol 2025-06-18 on; older clients (which send
+  // no MCP-Protocol-Version header) get the URL as text only.
+  const links = (req.headers.get("mcp-protocol-version") ?? "") >= "2025-06-18"
   const server: McpServer = {
     serverInfo: SERVER_INFO,
     instructions: INSTRUCTIONS,
     capabilities: { tools: {}, ...(key ? { extensions: { [TASKS_EXT]: {} } } : {}) },
-    answer: (m) => answer(m, origin, forward, key),
+    answer: (m) => answer(m, origin, forward, key, links),
   }
   return serveMcp(req, async () => server)
 }
 
-async function answer(m: Rpc, origin: URL, forward: Forward, key: CryptoKey | null): Promise<object> {
+async function answer(m: Rpc, origin: URL, forward: Forward, key: CryptoKey | null, links: boolean): Promise<object> {
   const id = m.id ?? null
   switch (m.method) {
     case "tools/list":
@@ -96,7 +99,7 @@ async function answer(m: Rpc, origin: URL, forward: Forward, key: CryptoKey | nu
       if (!TOOLS.some((t) => t.name === name)) return rpcError(id, -32602, `unknown tool: ${String(name)}`)
       if (!args || typeof args !== "object" || Array.isArray(args)) return rpcError(id, -32602, "arguments must be an object")
       try {
-        return rpcResult(id, await callTool(String(name), args, origin, forward, { taskKey: key && offersTasks(m) ? key : null }))
+        return rpcResult(id, await callTool(String(name), args, origin, forward, { taskKey: key && offersTasks(m) ? key : null, links }))
       } catch (e) {
         if (e instanceof ToolError) return rpcResult(id, { content: [{ type: "text", text: e.message }], isError: true })
         throw e
@@ -113,7 +116,7 @@ async function answer(m: Rpc, origin: URL, forward: Forward, key: CryptoKey | nu
       // think it's cancelled while the app may still run it.
       if (m.method === "tasks/cancel") return rpcError(id, -32601, "Agent Socket can't cancel a call in progress: the app decides (the user can refuse or stop it there). The task keeps its status.")
       try {
-        return rpcResult(id, { resultType: "complete", ...await getTask(String(m.params!.taskId), task, origin, forward) })
+        return rpcResult(id, { resultType: "complete", ...await getTask(String(m.params!.taskId), task, origin, forward, links) })
       } catch (e) {
         if (e instanceof TaskGone) return rpcError(id, -32602, e.message)
         throw e
@@ -149,8 +152,9 @@ async function openLinkTask(id: Json | undefined, key: CryptoKey): Promise<TaskR
 const linkTaskShape = (taskId: string, ref: TaskRef, status: "working" | "completed", extra: object = {}) =>
   taskShape(taskId, ref.created, status, status === "working" ? null : Math.max(0, Date.now() - ref.created) + TASK_READ_KEEP_MS, extra)
 
-async function getTask(taskId: string, ref: TaskRef, origin: URL, forward: Forward): Promise<object> {
-  const res = await forward(new Request(`${origin.origin}/v1/t/${ref.token}/_as_tasks/${ref.task}`))
+async function getTask(taskId: string, ref: TaskRef, origin: URL, forward: Forward, links: boolean): Promise<object> {
+  // The body, not an automatic link: an MCP client may have no way to download (a task asked as a link stays one).
+  const res = await forward(new Request(`${origin.origin}/v1/t/${ref.token}/_as_tasks/${ref.task}`, { headers: { prefer: "return=representation" } }))
   // The relay tags its own task answers (x-as-task-state); an app's result can
   // be any status, 202 and 404 included.
   const state = res.headers.get("x-as-task-state")
@@ -160,10 +164,10 @@ async function getTask(taskId: string, ref: TaskRef, origin: URL, forward: Forwa
   if (state === null && res.status === 429) return linkTaskShape(taskId, ref, "working", { statusMessage: "Polling too fast for this link; the call may still be running." })
   // Anything else is the outcome: the app's result, or why there is none (a
   // revoked link, an ended session) as an error result.
-  return linkTaskShape(taskId, ref, "completed", { result: await toResult(res), statusMessage: "The app finished this call." })
+  return linkTaskShape(taskId, ref, "completed", { result: await toResult(res, undefined, links), statusMessage: "The app finished this call." })
 }
 
-async function callTool(name: string, args: { [k: string]: Json }, origin: URL, forward: Forward, ctx: { taskKey?: CryptoKey | null } = {}): Promise<object> {
+async function callTool(name: string, args: { [k: string]: Json }, origin: URL, forward: Forward, ctx: { taskKey?: CryptoKey | null; links?: boolean } = {}): Promise<object> {
   const base = linkBase(args.link, origin)
   const send = (path: string, init: RequestInit = {}) => {
     // The URL parser resolves "..", "." (also as %2e) and turns "\" into "/".
@@ -182,7 +186,7 @@ async function callTool(name: string, args: { [k: string]: Json }, origin: URL, 
   if (name === "task_result") {
     const taskId = args.task_id
     if (typeof taskId !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(taskId)) throw new ToolError("task_id must be the id from the 202 reply")
-    return toResult(await send(`/_as_tasks/${taskId}`), taskId)
+    return toResult(await send(`/_as_tasks/${taskId}`, { headers: { prefer: "return=representation" } }), taskId, ctx.links)
   }
 
   // call
@@ -206,7 +210,8 @@ async function callTool(name: string, args: { [k: string]: Json }, origin: URL, 
     }
   }
   // RFC 7240 preferences, read by the relay (relay-do.ts).
-  const prefer = [args.async === true && "respond-async", args.result === "link" && "return=link"].filter(Boolean).join(", ")
+  // Without result: "link" the body comes inline (return=representation): no automatic link for a client that can't download.
+  const prefer = [args.async === true && "respond-async", args.result === "link" ? "return=link" : "return=representation"].filter(Boolean).join(", ")
   if (prefer) headers.set("prefer", prefer)
   let body: string | undefined
   if (args.body !== undefined && args.body !== null && method !== "GET") {
@@ -226,7 +231,7 @@ async function callTool(name: string, args: { [k: string]: Json }, origin: URL, 
     const taskId = await sealTaskId(TASK_PREFIX, [ref.token, ref.task, ref.created], ctx.taskKey)
     return { resultType: "task", ...linkTaskShape(taskId, ref, "working", { statusMessage: "The app is still working on this call (for example, waiting for the user to approve it)." }) }
   }
-  return toResult(res)
+  return toResult(res, undefined, ctx.links)
 }
 
 // "https://agentsocket.dev/v1/t/<token>[/…]" or a bare token → the link's
@@ -252,7 +257,7 @@ function linkBase(link: Json | undefined, origin: URL): string {
 // The relay's HTTP reply → MCP tool result. Data-URL images anywhere in a
 // JSON reply (the extension's /screenshot) come back as image content, with a
 // placeholder in the text so the base64 isn't repeated.
-async function toResult(res: Response, taskId?: string): Promise<object> {
+async function toResult(res: Response, taskId?: string, links = false): Promise<object> {
   const type = res.headers.get("content-type") ?? ""
   let text = await res.text()
   if (res.headers.get("x-as-result") === "link") {
@@ -261,7 +266,7 @@ async function toResult(res: Response, taskId?: string): Promise<object> {
     return {
       content: [
         { type: "text", text: `HTTP ${link.status} — the result (${link.content_type}, ${link.bytes} bytes) is at ${link.result_url} until ${link.expires_at}. Download it from there (e.g. curl -o <file> <url>); it isn't in this reply.` },
-        { type: "resource_link", uri: link.result_url, name: "result", mimeType: link.content_type, size: link.bytes },
+        ...(links ? [{ type: "resource_link" as const, uri: link.result_url, name: "result", mimeType: link.content_type, size: link.bytes }] : []),
       ] satisfies Content[],
       isError: link.status >= 400,
     }

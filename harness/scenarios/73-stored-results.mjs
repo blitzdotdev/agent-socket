@@ -6,7 +6,9 @@
 //   - Prefer: respond-async → 202 at once, with Preference-Applied;
 //   - a task's result as a link: asked for with the call, ?as=link, or over 256 KiB;
 //   - a relay-made task whose app goes away gets 503 app_offline as its result;
-//   - /mcp: call {async: true} → an MCP task at once; {result: "link"} → a resource_link;
+//   - /mcp: call {async: true} → an MCP task at once; {result: "link"} → a resource_link (protocol 2025-06-18 on;
+//     the URL as text only before); a screenshot over 256 KiB still comes back as an image (no automatic link);
+//   - a stored result's content-type is capped (502); an app's task id can't be reused (502);
 //   - the session's end deletes its stored results.
 
 import { Assert } from "../lib/assert.mjs"
@@ -17,6 +19,8 @@ const RELAY = process.env.RELAY_URL
 // character outside the BMP: the stored bytes are this text's UTF-8.
 const BIN = Array.from({ length: 256 }, (_, i) => String.fromCharCode(i)).join("") + "🦊"
 const BIG = { data: "x".repeat(300 * 1024) }
+// A PNG-typed data URL of about 300 KiB: past LINK_OVER_BYTES.
+const SHOT = "data:image/png;base64," + "iVBORw0KGgo".padEnd(300 * 1024, "A")
 
 export default async function () {
   const skip = await needsDebug()
@@ -24,7 +28,7 @@ export default async function () {
   const a = new Assert("73-stored-results")
   const c = openRawWs()
   await c.waitOpen()
-  const tools = ["/bin", "/html", "/big", "/hold", "/hang", "/later"].map((path) => ({ path, description: path }))
+  const tools = ["/bin", "/html", "/big", "/hold", "/hang", "/later", "/shot", "/longct"].map((path) => ({ path, description: path }))
   c.send({ type: "register", appId: "as_app_anon", agentsMd: "# stored results", tools })
   const { sessionId } = await c.waitFor((m) => m.type === "register_reply" && m.ok)
   c.send({ type: "mint_agent_token", id: "m1", label: "results" })
@@ -39,6 +43,8 @@ export default async function () {
     if (m.path === "/big") reply({ status: 200, body: BIG })
     if (m.path === "/hold") held.push(m)
     if (m.path === "/later") reply({ status: 202, taskId: "later-1" })
+    if (m.path === "/shot") reply({ status: 200, body: { data_url: SHOT } })
+    if (m.path === "/longct") reply({ status: 200, body: "x", headers: { "content-type": `text/plain; x=${"y".repeat(400)}` } })
   })
   const call = (path, prefer) => fetch(`${RELAY}/v1/t/${token}${path}`, { method: "POST", body: "{}", headers: prefer ? { prefer } : {} })
   const bytes = async (url) => {
@@ -100,9 +106,13 @@ export default async function () {
   await new Promise((r) => setTimeout(r, 300))
   const p6 = await fetch(`${RELAY}/v1/t/${token}/_as_tasks/later-1`)
   a.ok(p6.headers.get("x-as-result") === "link" && (await p6.json()).bytes === JSON.stringify(BIG).length, "an app task's 300 KiB result is polled as a link")
+  const again = await call("/later")
+  a.ok(again.status === 502 && (await again.json()).error?.code === "protocol_error", "an app's task id already used in the session → 502, not replaced", { status: again.status })
+  const lct = await call("/longct", "return=link")
+  a.ok(lct.status === 502 && (await lct.json()).error?.code === "protocol_error", "a result with a content-type over 256 characters isn't stored → 502", { status: lct.status })
 
   // /mcp.
-  const mcp = async (method, params) => (await fetch(`${RELAY}/mcp`, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) })).json()
+  const mcp = async (method, params, version = "2025-06-18") => (await fetch(`${RELAY}/mcp`, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...(version ? { "mcp-protocol-version": version } : {}) }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) })).json()
   const taskMeta = { "io.modelcontextprotocol/clientCapabilities": { extensions: { "io.modelcontextprotocol/tasks": {} } } }
   const t1 = Date.now()
   const m1 = (await mcp("tools/call", { name: "call", arguments: { link: token, path: "/hold", async: true }, _meta: taskMeta })).result
@@ -116,6 +126,10 @@ export default async function () {
   const rl = m3?.content?.find((x) => x.type === "resource_link")
   a.ok(rl && rl.mimeType === "application/octet-stream" && rl.size === binBytes.length && m3.content[0].text.includes(rl.uri) && !m3.isError, "/mcp call {result: \"link\"} → a resource_link and the URL as text", { m3 })
   a.ok((await bytes(`${RELAY}${new URL(rl.uri).pathname}`)).buf.equals(binBytes), "…whose URL serves the exact bytes")
+  const m3old = (await mcp("tools/call", { name: "call", arguments: { link: token, path: "/bin", result: "link" } }, null)).result
+  a.ok(m3old && !m3old.content.some((x) => x.type === "resource_link") && /_as_results\//.test(m3old.content[0].text), "…a client without MCP-Protocol-Version (before 2025-06-18) gets the URL as text only", { m3old })
+  const m8 = (await mcp("tools/call", { name: "call", arguments: { link: token, path: "/shot" } })).result
+  a.ok(m8?.content?.some((x) => x.type === "image" && x.mimeType === "image/png") && !m8.content.some((x) => x.type === "resource_link"), "/mcp: a 300 KiB screenshot comes back as an image, not a link", { types: m8?.content?.map((x) => x.type) })
 
   // The app goes away while a relay-made task waits for its reply.
   const r7 = await (await call("/hang", "respond-async")).json()

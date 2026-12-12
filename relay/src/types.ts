@@ -14,6 +14,7 @@ export interface Env {
   RESULT_BYTES_PER_HOUR?: string
   // How long a stored result is kept at most, in ms (24 h).
   RESULT_KEEP_MS?: string
+  RESULT_BYTES_HELD?: string
   // How long a dropped app's session is held for resume. 0 disables resume.
   RESUME_GRACE_MS?: string
   // Optional limits for a hosted relay; unset or 0 = off (limits.ts, relay-do.ts).

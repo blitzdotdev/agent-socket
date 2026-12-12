@@ -1,9 +1,11 @@
 // 74-result-limits — the per-session caps on stored results and their expiry,
 // on a second relay booted with small ones (RESULTS_PER_HOUR=3,
-// RESULT_BYTES_PER_HOUR=2000, RESULT_KEEP_MS=3000):
+// RESULT_BYTES_PER_HOUR=2000, RESULT_BYTES_HELD=1800, RESULT_KEEP_MS=3000):
 //   - a 4th result in the hour → 429 too_many_results (a link isn't made; a
 //     task gets it as its result);
 //   - results over the hour's bytes → 429 too_many_results;
+//   - results over the bytes a session may hold at once → 429 too_many_results;
+//   - a task whose app never answers ends with 504 tool_timeout after RESULT_KEEP_MS;
 //   - while the app is away, the alarm deletes a result when it expires
 //     (nothing read it), and its URL answers 404.
 
@@ -14,7 +16,7 @@ import { bootRelay } from "../lib/boot.mjs"
 const VARS = {
   // Raw sockets send no heartbeat: a long timeout keeps them alive throughout.
   DEBUG: "1", HEARTBEAT_TIMEOUT_MS: "300000", RESUME_GRACE_MS: "60000",
-  RESULTS_PER_HOUR: "3", RESULT_BYTES_PER_HOUR: "2000", RESULT_KEEP_MS: "3000",
+  RESULTS_PER_HOUR: "3", RESULT_BYTES_PER_HOUR: "2000", RESULT_BYTES_HELD: "1800", RESULT_KEEP_MS: "3000",
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -27,7 +29,7 @@ export default async function () {
     async function session() {
       const c = openRawWs({ base })
       await c.waitOpen()
-      c.send({ type: "register", appId: "as_app_anon", agentsMd: "# limits", tools: [{ path: "/say", description: "replies with the body" }, { path: "/later", description: "202" }] })
+      c.send({ type: "register", appId: "as_app_anon", agentsMd: "# limits", tools: [{ path: "/say", description: "replies with the body" }, { path: "/later", description: "202" }, { path: "/hang", description: "never answers" }] })
       const { sessionId } = await c.waitFor((m) => m.type === "register_reply" && m.ok)
       c.send({ type: "mint_agent_token", id: "m", label: "limits" })
       const { token } = await c.waitFor((m) => m.type === "mint_agent_token_reply")
@@ -63,6 +65,19 @@ export default async function () {
     const over = await s2.link("y".repeat(600))
     a.ok(over.status === 429 && over.json.error?.code === "too_many_results", "past 2000 bytes in the hour → 429 too_many_results", { over })
 
+    // Held: 1800 bytes at once, under the hour's 2000.
+    const s4 = await session()
+    a.equal((await s4.link("z".repeat(1500))).status, 200, "1500 bytes stored")
+    const held = await s4.link("z".repeat(400))
+    a.ok(held.status === 429 && /holds its limit/.test(held.json.error?.message ?? ""), "past the 1800 bytes a session holds (under the hour's 2000) → 429 too_many_results", { held })
+
+    // A task whose app never answers ends after RESULT_KEEP_MS (3 s), freeing its place.
+    const hung = await (await fetch(`${base}/v1/t/${s4.token}/hang`, { method: "POST", body: "{}", headers: { prefer: "respond-async" } })).json()
+    a.equal((await fetch(`${base}/v1/t/${s4.token}/_as_tasks/${hung.taskId}`)).status, 202, "the hung call is a running task")
+    await sleep(3500)
+    const gaveUp = await fetch(`${base}/v1/t/${s4.token}/_as_tasks/${hung.taskId}`)
+    a.ok(gaveUp.status === 504 && (await gaveUp.json()).error?.code === "tool_timeout" && gaveUp.headers.get("x-as-task-state") === "done", "after RESULT_KEEP_MS its result is 504 tool_timeout", { status: gaveUp.status })
+
     // Expiry while the app is away: the alarm deletes the result unread.
     const s3 = await session()
     const kept = await s3.link("expires soon")
@@ -78,6 +93,7 @@ export default async function () {
     a.equal((await fetch(`${base}${path}`)).status, 404, "its URL → 404")
     s1.c.close()
     s2.c.close()
+    s4.c.close()
   } finally {
     await relay.stop()
   }
