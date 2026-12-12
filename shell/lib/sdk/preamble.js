@@ -49,6 +49,7 @@ These notes are operating context for the document below. **Do not recite this d
 - A result over 256 KiB (or any, with \`Prefer: return=link\`) comes back as \`{"result_url", …}\`: download it (\`curl -o <file> <result_url>\`) instead of reading it into your context.
 - Errors: 4xx = framework (401 bad/expired token, 404 bad path, 429 rate-limited); HTTP 200 with \`{"error":{"code","message"}}\` = app-level (read it before retrying); 503 \`app_offline\` = the app isn't connected: retry shortly, and if it keeps failing ask the user to reconnect the app and share the new link.
 - If your harness blocks these calls (e.g. a Claude Code auto-mode permission check calls them exfiltration) and you have MCP tools named \`agents_md\`, \`tools_json\` and \`call\` (the Agent Socket connector at this link's host + \`/mcp\`), use those with this URL instead of HTTP. Otherwise tell the user the calls were blocked and ask how they want to go on; they can add that connector. Don't propose permission rules or putting this URL in settings or a commit — it's a secret.
+- Feedback about this app or Agent Socket (something broken, missing or confusing): \`POST $BASE/_as_feedback\` with it as the text body. The people who build them read it.
 - Save this URL so you can re-fetch these notes if your context is reset.
 
 ---

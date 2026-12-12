@@ -9,8 +9,8 @@
 // Both protocol eras and MCP tasks come from mcp-core.ts.
 //
 // Tools: agents_md {link}, tools_json {link}, call {link, path, …},
-// task_result {link, task_id}. The link is the key, as over HTTP; there is
-// no other auth.
+// task_result {link, task_id}, feedback {text, link?}. The link is the key,
+// as over HTTP; there is no other auth.
 
 import { type Content, type Json, type McpServer, pullImages, type Rpc, TASKS_EXT, offersTasks, openTaskId, rpcError, rpcResult, sealTaskId, serveMcp, taskKey, taskShape } from "./mcp-core"
 
@@ -69,6 +69,21 @@ const TOOLS = [
     inputSchema: { type: "object", properties: { link: linkProp, task_id: { type: "string" } }, required: ["link", "task_id"], additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: true },
   },
+  {
+    name: "feedback",
+    title: "Send feedback about an app or Agent Socket",
+    description: "Tell the people who build the app behind a link, or Agent Socket itself, what went wrong, what was missing or what was confusing. With a link it's about that link's app; without, about Agent Socket. Text, at most 1 MB. It's kept for them to read; don't include secrets or personal data the user didn't ask you to send.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        text: { type: "string", description: "The feedback." },
+        link: { ...linkProp, description: "Optional: the Agent Socket link the feedback is about (https://…/v1/t/as_…/agents.md, or its as_… token)." },
+      },
+      required: ["text"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  },
 ]
 
 class ToolError extends Error {}
@@ -79,16 +94,22 @@ export async function handleMcp(req: Request, forward: Forward, opts: { taskSecr
   // resource_link exists from protocol 2025-06-18 on; older clients (which send
   // no MCP-Protocol-Version header) get the URL as text only.
   const links = (req.headers.get("mcp-protocol-version") ?? "") >= "2025-06-18"
+  // Feedback is limited per client address and keeps the user agent: pass the caller's on.
+  const client: Record<string, string> = {}
+  for (const h of ["cf-connecting-ip", "user-agent"]) {
+    const v = req.headers.get(h)
+    if (v) client[h] = v
+  }
   const server: McpServer = {
     serverInfo: SERVER_INFO,
     instructions: INSTRUCTIONS,
     capabilities: { tools: {}, ...(key ? { extensions: { [TASKS_EXT]: {} } } : {}) },
-    answer: (m) => answer(m, origin, forward, key, links),
+    answer: (m) => answer(m, origin, forward, key, links, client),
   }
   return serveMcp(req, async () => server)
 }
 
-async function answer(m: Rpc, origin: URL, forward: Forward, key: CryptoKey | null, links: boolean): Promise<object> {
+async function answer(m: Rpc, origin: URL, forward: Forward, key: CryptoKey | null, links: boolean, client: Record<string, string>): Promise<object> {
   const id = m.id ?? null
   switch (m.method) {
     case "tools/list":
@@ -99,7 +120,7 @@ async function answer(m: Rpc, origin: URL, forward: Forward, key: CryptoKey | nu
       if (!TOOLS.some((t) => t.name === name)) return rpcError(id, -32602, `unknown tool: ${String(name)}`)
       if (!args || typeof args !== "object" || Array.isArray(args)) return rpcError(id, -32602, "arguments must be an object")
       try {
-        return rpcResult(id, await callTool(String(name), args, origin, forward, { taskKey: key && offersTasks(m) ? key : null, links }))
+        return rpcResult(id, await callTool(String(name), args, origin, forward, { taskKey: key && offersTasks(m) ? key : null, links, client }))
       } catch (e) {
         if (e instanceof ToolError) return rpcResult(id, { content: [{ type: "text", text: e.message }], isError: true })
         throw e
@@ -167,7 +188,13 @@ async function getTask(taskId: string, ref: TaskRef, origin: URL, forward: Forwa
   return linkTaskShape(taskId, ref, "completed", { result: await toResult(res, undefined, links), statusMessage: "The app finished this call." })
 }
 
-async function callTool(name: string, args: { [k: string]: Json }, origin: URL, forward: Forward, ctx: { taskKey?: CryptoKey | null; links?: boolean } = {}): Promise<object> {
+async function callTool(name: string, args: { [k: string]: Json }, origin: URL, forward: Forward, ctx: { taskKey?: CryptoKey | null; links?: boolean; client?: Record<string, string> } = {}): Promise<object> {
+  if (name === "feedback") {
+    if (typeof args.text !== "string" || !args.text.trim()) throw new ToolError("text is required: the feedback")
+    const url = args.link === undefined || args.link === null || args.link === "" ? `${origin.origin}/v1/feedback` : `${linkBase(args.link, origin)}/_as_feedback`
+    const headers = { ...ctx.client, "content-type": "text/plain; charset=utf-8" }
+    return toResult(await forward(new Request(url, { method: "POST", headers, body: args.text })))
+  }
   const base = linkBase(args.link, origin)
   const send = (path: string, init: RequestInit = {}) => {
     // The URL parser resolves "..", "." (also as %2e) and turns "\" into "/".

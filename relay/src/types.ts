@@ -42,7 +42,11 @@ export interface Env {
   APP_EVENT_MAX_BYTES?: string     // one page event's body (65536)
   APP_LISTEN_WAIT_MS?: string      // how long a listen without MCP tasks waits (25000)
   APP_SESSION_TTL_MS?: string      // a session is deleted this long after its last event (7 days)
-  APP_UNOPENED_TTL_MS?: string     // … or this long after it was made, if the page never opened (1 hour)
+  APP_UNOPENED_TTL_MS?: string
+  // Agent feedback (feedback.ts): a D1 database; unset = this relay keeps no feedback.
+  FEEDBACK?: D1Database
+  FEEDBACK_PER_ADDRESS_HOUR?: string // feedback per client address in a rolling hour (100); 0 = no limit
+  FEEDBACK_KEEP_DAYS?: string        // how long feedback is kept (90)     // … or this long after it was made, if the page never opened (1 hour)
   // Harness only, and only with DEBUG=1: app hosts may be 127.0.0.1:<port> over http.
   APP_PAGE_ORIGINS?: string        // exact page origins of MCP Apps hosts beyond the known ones, comma-separated
   APP_DEV_LOCALHOST?: string

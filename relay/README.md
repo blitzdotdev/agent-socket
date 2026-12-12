@@ -23,6 +23,7 @@ The Cloudflare Worker and Durable Object behind agentsocket.dev. Apps hold a Web
 | `<METHOD> /v1/t/<token>/<path>` | Call a tool. Body up to 1 MiB. |
 | `GET /v1/t/<token>/_as_tasks/<id>` | Poll an async call (`?as=link`: its result as a link). |
 | `GET /v1/t/<token>/_as_results/<id>` | A stored result's bytes. |
+| `POST /v1/feedback`, `POST /v1/t/<token>/_as_feedback` | Agent feedback (`src/feedback.ts`), kept in the `FEEDBACK` D1 database. |
 | `POST /mcp` | The link door's tools over MCP. |
 | `POST /apps/<host>/mcp` | An app inside an AI chat: its open and listen tools and its loader page, from `https://<host>/.well-known/agent-socket-app.json`. |
 | `POST /apps/<host>/s/<session>/event`, `GET /apps/<host>/s/<session>/state` | The app's page posts events and asks whether the agent listens. Only from the page's own origin. |
@@ -51,11 +52,13 @@ The Cloudflare Worker and Durable Object behind agentsocket.dev. Apps hold a Web
 | `APP_LISTEN_WAIT_MS` | 25000 | How long the listen tool waits when the client offers no MCP tasks. |
 | `APP_SESSION_TTL_MS` | 604800000 | An app session is deleted this long after its last event (7 days)… |
 | `APP_UNOPENED_TTL_MS` | 3600000 | …or this long after it was made, if its page never opened (1 hour). |
+| `FEEDBACK_PER_ADDRESS_HOUR` | 100 | Feedback per client address in a rolling hour. `0`: no limit. |
+| `FEEDBACK_KEEP_DAYS` | 90 | How long feedback is kept; older rows are deleted as new ones arrive. |
 | `MCP_TASK_SECRET` | unset (a secret) | Seals MCP task ids and app session ids. Without it `/mcp` offers no tasks and app mode answers an error. |
 | `DEBUG` | unset | `1` enables `/_debug/*`, `?force_session=` on `/v1/_ws` and extra logging. Local only: set it in `.dev.vars`, never in `wrangler.jsonc`. |
 | `APP_DEV_LOCALHOST` | unset | With `DEBUG=1`, `1` lets app hosts be `127.0.0.1:<port>` or `localhost:<port>` over http (the harness). Never in production. |
 
-Bindings: `RELAY` (the link door's Durable Object; `RELAY_OLD` too in production, see [Session classes](#session-classes)), `APP_SESSION` and `APP_HOST` (app mode's), `LIMITS` (one Durable Object per client address: the optional session limits, and app mode's new sessions per hour; `src/limits.ts`) and `WS_RATE_LIMIT` (100 `/v1/_ws` upgrades per 10 s per IP, per Cloudflare location). Optional limits in `vars`, off unless set: `SESSIONS_PER_IP_DAY`, `LIVE_SESSIONS_PER_IP`, `LINK_CALLS_PER_SEC`, `LINK_CALL_BURST`, and relay-wide `GLOBAL_SESSIONS_PER_MIN` and `GLOBAL_CALLS_PER_MIN` (counted in one `LimitsServer` named `global`; an alert at half and at the number, to the `ALERT_WEBHOOK_URL` secret, and refused at twice it); the production env sets them. Fixed limits in the code: 50 tokens, 100 in-flight calls and 100 pending async tasks per session, 4 MiB WebSocket frames and stored results, 5 s before an unanswered call becomes a task, results over 256 KiB answered as links, 65,536-character `agents.md`, 10 s to register or resume. The full list, with what happens at each, is in [docs/protocol.md](../docs/protocol.md#limits).
+Bindings: `RELAY` (the link door's Durable Object; `RELAY_OLD` too in production, see [Session classes](#session-classes)), `APP_SESSION` and `APP_HOST` (app mode's), `LIMITS` (one Durable Object per client address: the optional session limits, and app mode's new sessions per hour; `src/limits.ts`) `WS_RATE_LIMIT` (100 `/v1/_ws` upgrades per 10 s per IP, per Cloudflare location) and `FEEDBACK` (a D1 database for agent feedback; without an id, `wrangler deploy` creates it, and without the binding the relay keeps no feedback). Read feedback with `npx wrangler d1 execute agent-socket-feedback --remote --env production --command "SELECT at, app, link_label, text FROM feedback ORDER BY id DESC LIMIT 50"`. Optional limits in `vars`, off unless set: `SESSIONS_PER_IP_DAY`, `LIVE_SESSIONS_PER_IP`, `LINK_CALLS_PER_SEC`, `LINK_CALL_BURST`, and relay-wide `GLOBAL_SESSIONS_PER_MIN` and `GLOBAL_CALLS_PER_MIN` (counted in one `LimitsServer` named `global`; an alert at half and at the number, to the `ALERT_WEBHOOK_URL` secret, and refused at twice it); the production env sets them. Fixed limits in the code: 50 tokens, 100 in-flight calls and 100 pending async tasks per session, 4 MiB WebSocket frames and stored results, 5 s before an unanswered call becomes a task, results over 256 KiB answered as links, 65,536-character `agents.md`, 10 s to register or resume. The full list, with what happens at each, is in [docs/protocol.md](../docs/protocol.md#limits).
 
 ## Session classes
 

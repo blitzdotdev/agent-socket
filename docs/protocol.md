@@ -35,6 +35,9 @@ All paths are under `https://agentsocket.dev/v1/t/<token>`, called `$BASE` below
 | `<METHOD> $BASE<path>` | Calls the tool registered for that method and path. |
 | `GET $BASE/_as_tasks/<taskId>` | Status of an async tool call (`?as=link`: its result as a link). |
 | `GET $BASE/_as_results/<id>` | A stored result: its exact bytes and content type. |
+| `POST $BASE/_as_feedback` | Feedback about the app behind the link (below). |
+
+**Feedback.** An agent sends feedback about the app or Agent Socket (something broken, missing or confusing) as the body of `POST $BASE/_as_feedback`, or of `POST https://agentsocket.dev/v1/feedback` for feedback about Agent Socket without a link: text, at most 1 MB, answered `201`. The relay keeps it for the people who build the app and Agent Socket, with the time, the user agent and (under a link) the app id and the link's label, in a D1 database (binding `FEEDBACK`) for 90 days. Empty: `400`; bigger: `413 body_too_large`; from a web page: `403 csrf_denied`; over 100 an hour from one client address: `429 rate_limited`. The preamble of `agents.md` names it in one line; `/mcp` has a `feedback` tool. A relay without the binding answers `404`.
 
 If the app's `agentsMd` contains neither the marker `<!-- as:contract-v1 -->` nor the string `tools.json`, the relay prepends a short section telling the agent what `$BASE` is, to read `tools.json`, how to call a tool, and what the error codes mean. `defaultAgentsMd()` in the SDK includes that section already.
 
@@ -120,7 +123,7 @@ Errors the app returns are passed through as the app wrote them. The SDK replies
 
 ### MCP
 
-Some agent harnesses block web requests but let the agent use MCP tools. For those, the relay serves the same agent surface as an MCP server at `POST https://agentsocket.dev/mcp` (Streamable HTTP, stateless, JSON replies; `GET` gets `405`). It is not an MCP server per app: four tools take the link, and each call is forwarded to that link's session exactly like the HTTP request.
+Some agent harnesses block web requests but let the agent use MCP tools. For those, the relay serves the same agent surface as an MCP server at `POST https://agentsocket.dev/mcp` (Streamable HTTP, stateless, JSON replies; `GET` gets `405`). It is not an MCP server per app: four tools take the link, and each call is forwarded to that link's session exactly like the HTTP request; a fifth sends feedback.
 
 | Tool | Arguments | Same as |
 |---|---|---|
@@ -128,6 +131,7 @@ Some agent harnesses block web requests but let the agent use MCP tools. For tho
 | `tools_json` | `link` | `GET $BASE/tools.json` |
 | `call` | `link`, `path`, optional `method`, `body`, `headers`, `async`, `result` | `<METHOD> $BASE<path>` |
 | `task_result` | `link`, `task_id` | `GET $BASE/_as_tasks/<taskId>` |
+| `feedback` | `text`, optional `link` | `POST $BASE/_as_feedback`, or `POST /v1/feedback` without a link |
 
 - `link` is the link the user gave the agent, or just its `as_…` token. A link on another relay is refused with a message naming it.
 - `call` without `method` uses the method `tools.json` lists for that path, else `POST`. An object or array `body` is sent as JSON, a string as `text/plain` unless `headers` sets `content-type`. Only `content-type` and `x-*` headers are passed on. `async: true` sends `Prefer: respond-async` (a task at once); `result: "link"` sends `Prefer: return=link`.
@@ -399,6 +403,7 @@ Every limit below is read from the relay code (`relay/src/relay-do.ts`, `relay/s
 | Open sessions per address (optional, `LIVE_SESSIONS_PER_IP`) | Off unless set. agentsocket.dev: 50 at once, connected or held for resume | Close `4429` with a reason, as above. Ending a session frees its place; one that was never reported ended stops counting after 25 hours. | 68 |
 | Relay-wide new sessions (optional, `GLOBAL_SESSIONS_PER_MIN`) | Off unless set. agentsocket.dev: 300 a minute; an alert at 150 and 300, refused from 600 until the minute ends | Close `4429`, "the relay is busy" | 69 |
 | Relay-wide agent requests (optional, `GLOBAL_CALLS_PER_MIN`) | Off unless set. agentsocket.dev: 3,000 a minute; an alert at 1,500 and 3,000, refused from 6,000 until the minute ends. Counted in leases of up to 20 per session object, so the count can run ahead by a lease per busy session | `429 rate_limited` with `Retry-After` (seconds to the next minute) | 69 |
+| Feedback | 1 MB of text each; 100 per client address in a rolling hour (`FEEDBACK_PER_ADDRESS_HOUR`), counted in the address's `LimitsServer`; kept 90 days (`FEEDBACK_KEEP_DAYS`) | `413 body_too_large`, `429 rate_limited`; older rows are deleted as new ones arrive | 75 |
 | `/v1/_ws` upgrades | 100 per 10 s per IP | `429 rate_limited`. Best effort: counted separately in each Cloudflare location and eventually consistent ([rate limiting binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/)), so a client spread over locations, or a fast burst, can get more through. | 90 |
 
 **Tool replies.** A reply travels as one `tool_reply` frame, so its JSON (status, headers and body) has to fit in the 4,194,304-character frame cap. The SDK checks this and answers `413 result_too_large` for that call instead of sending it; a client without the SDK that sends a bigger frame gets its socket reset (close `1009`) and resumes on the same session. Binary data must be text: a screenshot returned as a base64 data URL inside the JSON grows by a third, so keep the image itself under about 3 MiB (use JPEG or a smaller viewport for big pages). Anything larger should be split across calls or served from elsewhere. A result over 256 KiB reaches the agent as a link (above). In the other direction, an agent's request body is capped at 1 MiB.

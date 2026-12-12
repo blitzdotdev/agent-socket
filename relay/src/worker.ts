@@ -11,6 +11,7 @@
 //                                                optional per-address session caps, limits.ts)
 //   WSS  /v1/_ws?session=<sessionId>          → resume: route to that session's DO, which checks the secret
 //   *    /v1/t/<token>/<path>                 → route to existing session DO (no WS upgrades, body ≤ 1 MiB)
+//   POST /v1/feedback                         → agent feedback about Agent Socket (feedback.ts; under a link: $BASE/_as_feedback)
 //   POST /mcp                                 → the same agent surface as MCP tools (mcp.ts), forwarded to /v1/t/…
 //   *    /apps/<host>/…                       → app mode: an app inside an AI chat (apps.ts); /apps/runtime.js is a static asset
 //
@@ -33,6 +34,7 @@ import { SESSION_ID_RE, generateSessionId, parseAgentToken } from "./tokens"
 import { errorResponse } from "./errors"
 import { handleMcp } from "./mcp"
 import { readBodyCapped } from "./body"
+import { saveFeedback } from "./feedback"
 
 export { RelayServer, SessionServer, AppSession, AppHost, LimitsServer }
 
@@ -53,6 +55,12 @@ const worker = {
 
     // Apps inside an AI chat: their MCP endpoint and the page's event stream.
     if (pathname.startsWith("/apps/")) return handleApps(req, env)
+
+    if (pathname === "/v1/feedback") {
+      const raw = req.body ? await readBodyCapped(req.body, MAX_REQUEST_BODY_BYTES) : new ArrayBuffer(0)
+      if (!raw) return errorResponse("body_too_large", `max ${MAX_REQUEST_BODY_BYTES} bytes`, 413)
+      return saveFeedback(req, env, new TextDecoder().decode(raw), {})
+    }
 
     // ── Debug endpoints (DEBUG=1 only) ─────────────────────────────
     if (env.DEBUG === "1" && pathname.startsWith("/_debug/")) {
@@ -187,6 +195,12 @@ export default worker
 async function handleDebug(req: Request, env: Env, pathname: string): Promise<Response> {
   if (pathname === "/_debug/health") {
     return new Response("ok", { status: 200, headers: { "content-type": "text/plain" } })
+  }
+  // The newest stored feedback, for the harness.
+  if (pathname === "/_debug/feedback") {
+    if (!env.FEEDBACK) return Response.json([])
+    const rows = await env.FEEDBACK.prepare("SELECT * FROM feedback ORDER BY id DESC LIMIT 20").all().catch(() => ({ results: [] }))
+    return Response.json(rows.results)
   }
   // Per-session ops, forwarded to the session's DO at /_as_debug/<op>:
   //   POST /_debug/kill-ws/<id>[?end=1|?hold=<ms>]  close the app's WS, leaving

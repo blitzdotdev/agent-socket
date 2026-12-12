@@ -66,6 +66,7 @@ import {
   sealToken,
   verifierId,
 } from "./tokens"
+import { saveFeedback } from "./feedback"
 import { errorResponse, type ErrorCode } from "./errors"
 import { GLOBAL_KEY, LIMIT_KEY_HEADER, callLease, globalLimits } from "./limits"
 // Source of truth for the framework's "how to call tools" reference card
@@ -1391,6 +1392,7 @@ export class RelayServer extends Server<Env> {
       return resp
     }
     if (this.db && userPath.startsWith("/_as_results/")) return this.serveStored(userPath.slice("/_as_results/".length), false, base, false)
+    if (userPath === "/_as_feedback") return saveFeedback(req, this.env, body, { app: this.reg.appId, linkLabel: link.label })
     if (userPath.startsWith("/_as_")) {
       return errorResponse("not_found", "unknown internal path", 404)
     }
