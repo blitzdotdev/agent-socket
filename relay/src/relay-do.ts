@@ -822,7 +822,10 @@ export class RelayServer extends Server<Env> {
   private answer(r: StoredResult, base: string, wantLink: boolean, inline: boolean): Response {
     if (!this.db || !(wantLink || (!inline && r.body.byteLength > LINK_OVER_BYTES))) return resultResponse(r)
     const kept = this.storable(r)
-    if (kept !== r) return resultResponse(kept)
+    // Can't be kept (the session's result limits): a link the agent asked for
+    // gets the error; an automatic one gets the body, which is here anyway, so
+    // the call's result isn't lost (a retry could repeat the action).
+    if (kept !== r) return resultResponse(wantLink ? kept : r)
     const id = generateVerifier()
     const now = Date.now()
     const expires = now + this.resultKeepMs()
