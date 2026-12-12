@@ -47,6 +47,8 @@ export interface Env {
   FEEDBACK?: D1Database
   FEEDBACK_PER_ADDRESS_HOUR?: string // feedback per client address in a rolling hour (100); 0 = no limit
   FEEDBACK_KEEP_DAYS?: string        // how long feedback is kept (90)
+  FEEDBACK_PER_HOUR?: string         // feedback relay-wide in a rolling hour (1000); 0 = no limit
+  FEEDBACK_MAX_DB_BYTES?: string     // past this database size new feedback is refused (2000000000); 0 = no limit
   // Harness only, and only with DEBUG=1: app hosts may be 127.0.0.1:<port> over http.
   APP_PAGE_ORIGINS?: string        // exact page origins of MCP Apps hosts beyond the known ones, comma-separated
   APP_DEV_LOCALHOST?: string

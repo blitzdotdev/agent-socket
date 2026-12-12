@@ -20,6 +20,7 @@ export type ErrorCode =
   | "body_too_large"
   | "result_too_large"
   | "too_many_results"
+  | "storage_full"
 
 export function errorResponse(code: ErrorCode, message: string, status: number, headers?: Record<string, string>): Response {
   return new Response(

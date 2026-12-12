@@ -56,6 +56,8 @@ The Cloudflare Worker and Durable Object behind agentsocket.dev. Apps hold a Web
 | `APP_UNOPENED_TTL_MS` | 3600000 | …or this long after it was made, if its page never opened (1 hour). |
 | `FEEDBACK_PER_ADDRESS_HOUR` | 100 | Feedback per client address in a rolling hour. `0`: no limit. |
 | `FEEDBACK_KEEP_DAYS` | 90 | How long feedback is kept; older rows are deleted as new ones arrive. |
+| `FEEDBACK_PER_HOUR` | 1000 | Feedback on the whole relay in a rolling hour (the global `LimitsServer`); a refusal alerts. `0`: no limit. |
+| `FEEDBACK_MAX_DB_BYTES` | 2000000000 | Past this database size new feedback gets `507 storage_full` (and an alert). `0`: no limit. |
 | `EVENTS_STREAM` | unset | `1` offers Events push delivery (`events/stream`), held by the one `EventStreams` object; off otherwise (`events/stream` answers `Unsupported`). The production env sets it. |
 | `EVENTS_MAX_STREAMS` | 10000 | Open streams on the relay at once. `0`: no limit. |
 | `EVENTS_STREAMS_PER_PRINCIPAL` | 10 | Open streams per link (app mode: per session). `0`: no limit. |
