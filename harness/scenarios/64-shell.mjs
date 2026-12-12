@@ -23,7 +23,7 @@ import { Assert } from "../lib/assert.mjs"
 import { RELAY_HTTP, killWs } from "../lib/relay.mjs"
 
 const CLI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../shell/bin/agent-socket-shell.mjs")
-const HOLD_MS = 1500 // under the harness relay's MAX_SYNC_TOOL_MS (3000)
+const HOLD_MS = 1500 // under the relay's 5 s before it makes a task itself
 const ESC = String.fromCharCode(27)
 const ANSI = new RegExp(ESC + "\\[[0-9;?]*[A-Za-z]", "g")
 

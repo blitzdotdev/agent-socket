@@ -33,7 +33,8 @@ All paths are under `https://agentsocket.dev/v1/t/<token>`, called `$BASE` below
 | `GET $BASE/agents.md` | The app's briefing, `text/markdown`. |
 | `GET $BASE/tools.json` | The tool list (shape below). |
 | `<METHOD> $BASE<path>` | Calls the tool registered for that method and path. |
-| `GET $BASE/_as_tasks/<taskId>` | Status of an async tool call. |
+| `GET $BASE/_as_tasks/<taskId>` | Status of an async tool call (`?as=link`: its result as a link). |
+| `GET $BASE/_as_results/<id>` | A stored result: its exact bytes and content type. |
 
 If the app's `agentsMd` contains neither the marker `<!-- as:contract-v1 -->` nor the string `tools.json`, the relay prepends a short section telling the agent what `$BASE` is, to read `tools.json`, how to call a tool, and what the error codes mean. `defaultAgentsMd()` in the SDK includes that section already.
 
@@ -65,12 +66,26 @@ The app's reply becomes the HTTP response:
 
 ### Async calls
 
-A handler that needs longer than the sync timeout (30 s) replies `status: 202` with a `taskId` (`[A-Za-z0-9_-]{1,64}`). The agent gets `202 {"taskId": "..."}` with an `x-as-task: <taskId>` header (which tells this apart from an app whose own final reply is a 202) and polls `GET $BASE/_as_tasks/<taskId>`:
+A call the app hasn't answered within 5 s becomes a task: the relay answers `202 {"taskId": "...", "completed": false}` with an `x-as-task: <taskId>` header, and the app's reply, whenever it comes, is the task's result. With `Prefer: respond-async` ([RFC 7240](https://www.rfc-editor.org/rfc/rfc7240)) the relay answers that 202 at once, with `Preference-Applied: respond-async`. An app can also start a task itself: it replies `status: 202` with a `taskId` (`[A-Za-z0-9_-]{1,64}`), the agent gets `202 {"taskId": "..."}` with `x-as-task` (which tells this apart from an app whose own final reply is a 202), and the app finishes it with `task_complete`. An app whose own 202 comes after the relay made the task (the shell's and Blender's 25 s hold) finishes the relay's task with its `task_complete`. The agent polls `GET $BASE/_as_tasks/<taskId>`:
 
-- `202 {"taskId": "...", "completed": false}` while running.
-- The final status and body once the app sends `task_complete`. It stays readable for an hour after the first read (a repeated poll gets it again), then the task is deleted and polls get `404`.
+- `202 {"taskId": "...", "completed": false}` with `x-as-task-state: pending` while running.
+- The final status and body once the app answers, with `x-as-task-state: done`; a link instead (below) for a result over 256 KiB, for a call sent with `Prefer: return=link`, or with `?as=link` on the poll. A result stays readable for an hour after its first read (a repeated poll gets it again) and 24 hours after it was stored at most; then polls get `404` with `x-as-task-state: unknown`.
+- A relay-made task whose app goes away first (its socket drops, or it resumes on a new one) gets `503 app_offline` as its result. A task still waiting lives as long as the session.
 
-A session holds at most 100 tasks not yet read (`503 too_many_tasks` beyond that); read ones don't count, and at most 100 of those are kept. A `task_complete` with an unknown `taskId`, a status outside 200-599, or a `content-type` over 256 characters is dropped. A body over 64 KiB as UTF-8 JSON completes the task with `413 result_too_large` instead, so the agent learns why. Tasks are stored with the session: they survive a resume and a relay restart, and are lost when the session ends.
+A session holds at most 100 tasks not yet read (`503 too_many_tasks` beyond that, also when the relay would make one); read ones don't count. A `task_complete` with an unknown `taskId`, a status outside 200-599, or a `content-type` over 256 characters is dropped. A result over 4 MiB (in bytes: UTF-8 for text) completes the task with `413 result_too_large` instead, and one past the session's hourly limits (below) with `429 too_many_results`, so the agent learns why. Tasks are stored with the session: they survive a resume and a relay restart, and are lost when the session ends.
+
+### Results as links
+
+A result over 256 KiB, or any result of a call sent with `Prefer: return=link`, is kept by the relay and answered `200` with `x-as-result: link` (and `Preference-Applied: return=link` when asked):
+
+```json
+{ "result_url": "https://agentsocket.dev/v1/t/<token>/_as_results/<id>", "status": 200,
+  "content_type": "image/png", "bytes": 734003, "expires_at": "2026-12-13T10:00:00.000Z" }
+```
+
+`status` is the app's. `GET result_url` serves the result's exact bytes with its content type (and the same `nosniff`, sandbox CSP and script-type downgrade as any reply), so `curl -o shot.png <result_url>` saves it. The URL is under the link: it needs the link's token, counts against the link's call rate, and dies with the session. It stays an hour after its first download and until `expires_at` (24 hours) at most; then it answers `404`. A result the relay can't keep (over 4 MiB, or past the session's hourly limits) is answered with that error instead.
+
+**Sessions on the old class.** Production's sessions made before migration `v4` live on a key-value-backed class ([relay/README.md](../relay/README.md#session-classes)) and keep the earlier behaviour until they end: a call waits up to 30 s (`MAX_SYNC_TOOL_MS`) and then gets `504 tool_timeout` (a later reply is dropped), `Prefer` is ignored, a task result is capped at 64 KiB as UTF-8 JSON (`413 result_too_large`), and there is no `/_as_results`.
 
 ### CSRF
 
@@ -89,14 +104,15 @@ Relay errors have the body `{"error": {"code": "...", "message": "..."}}`.
 | 403 | `csrf_denied` | See CSRF. |
 | 404 | `not_found` | Malformed token, no tool for that method and path, unknown task, unknown `/_as_*` path, or unknown route. |
 | 413 | `body_too_large` | Request body over 1 MiB. |
-| 413 | `result_too_large` | The app's result was over the frame cap (sent by the SDK instead of the result) or an async result over 64 KiB (sent by the SDK, or set by the relay). The connection stays up. |
+| 413 | `result_too_large` | The app's result was over the frame cap (sent by the SDK instead of the result), or a result the relay keeps was over 4 MiB (64 KiB for a task on the old class; also sent by the SDK). The connection stays up. |
 | 429 | `too_many_inflight` | 100 calls already in flight on this session. |
 | 429 | `rate_limited` | Too many `/v1/_ws` upgrades from one IP. |
+| 429 | `too_many_results` | The session kept its limit of results in the last hour (1,000, or 1 GiB): a link isn't made, and a task gets this as its result. |
 | 502 | `protocol_error` | The app replied with an invalid status, task id or response. |
 | 502 | `reply_too_large` | The app sent a frame over the cap, so its socket was reset. The session is held: the same link works once the app resumes. |
-| 503 | `app_offline` | No live session, or the app's socket dropped during the call. While the session is held for the app to reconnect, tool calls also get `Retry-After: 2`. |
+| 503 | `app_offline` | No live session, or the app's socket dropped during the call (also as the result of a relay-made task). While the session is held for the app to reconnect, tool calls also get `Retry-After: 2`. |
 | 503 | `too_many_tasks` | 100 pending async tasks. |
-| 504 | `tool_timeout` | No reply within the sync timeout. |
+| 504 | `tool_timeout` | Only on the old class: no reply within 30 s. |
 
 When a session does not exist, every request with a well-formed token gets `503 app_offline`, so the relay does not reveal which tokens once existed. The message tells the agent what to do: "The app is not connected to this link. If this keeps happening, the link is probably stale: ask the user to reconnect the app (in the Agent Socket extension: open it and copy the current link) and share the new link." While the session is held for the app, the message is "The app is reconnecting (offline for 3 min). Retry in a few seconds. If it stays offline, ask the user to check that the app is open and online; this link keeps working once it reconnects."
 
@@ -110,11 +126,12 @@ Some agent harnesses block web requests but let the agent use MCP tools. For tho
 |---|---|---|
 | `agents_md` | `link` | `GET $BASE/agents.md` |
 | `tools_json` | `link` | `GET $BASE/tools.json` |
-| `call` | `link`, `path`, optional `method`, `body`, `headers` | `<METHOD> $BASE<path>` |
+| `call` | `link`, `path`, optional `method`, `body`, `headers`, `async`, `result` | `<METHOD> $BASE<path>` |
 | `task_result` | `link`, `task_id` | `GET $BASE/_as_tasks/<taskId>` |
 
 - `link` is the link the user gave the agent, or just its `as_…` token. A link on another relay is refused with a message naming it.
-- `call` without `method` uses the method `tools.json` lists for that path, else `POST`. An object or array `body` is sent as JSON, a string as `text/plain` unless `headers` sets `content-type`. Only `content-type` and `x-*` headers are passed on.
+- `call` without `method` uses the method `tools.json` lists for that path, else `POST`. An object or array `body` is sent as JSON, a string as `text/plain` unless `headers` sets `content-type`. Only `content-type` and `x-*` headers are passed on. `async: true` sends `Prefer: respond-async` (a task at once); `result: "link"` sends `Prefer: return=link`.
+- A result answered as a link comes back as a `resource_link` item (`uri`, `name`, `mimeType`, `size`) after a text item with `HTTP <status>`, the URL, the type, the size and when it expires; `isError` follows the app's status.
 - A result is one text item, `HTTP <status>` and then the body, with `isError` for a status of 400 or more. A `202` says to call `task_result` with the task id. A `data:image/…;base64,` string anywhere in a JSON reply (the extension's `/screenshot`) comes back as an MCP image item and is replaced in the text by `[image N, attached]`.
 - MCP tasks ([`io.modelcontextprotocol/tasks`](https://github.com/modelcontextprotocol/ext-tasks)): when a `tools/call` offers the extension in `params._meta["io.modelcontextprotocol/clientCapabilities"]` and the app answers `call` with `202` (still working), the reply is a task (`resultType: "task"`, `status: "working"`, `pollIntervalMs` 2000, `ttlMs` 24 h) instead of the 202 text. The client polls `tasks/get` by itself: `working` while the app works (or reconnects), then `completed` with the tool result, which stays readable for an hour after it is first read. `tasks/update` is acknowledged; `tasks/cancel` is an error, since the relay can't stop the app's work. The task id is sealed with AES-GCM (key from the `MCP_TASK_SECRET` secret) and carries the link's token, the app's task id and the start time, so the relay keeps no state and the id never shows the token; every `tasks/get` goes through the link, so a revoked link or an ended session gives an error result. Without `MCP_TASK_SECRET` the relay offers no MCP tasks. Clients that don't offer the extension get the 202 text and `task_result` as before. Clients offer the extension on protocol `2026-07-28` (below); claude.ai and Claude Code offered it only there.
 - Both protocol eras. **2026-07-28**: no `initialize`; each request carries `params._meta["io.modelcontextprotocol/protocolVersion"]` (and the client's capabilities in `…/clientCapabilities`), the `MCP-Protocol-Version`, `Mcp-Method` and (for `tools/call`) `Mcp-Name` headers must match the body (else `400` with `-32020`; an `Mcp-Name` may use the `=?base64?…?=` form), results carry `resultType`, `server/discover` describes the server (versions, capabilities, `_meta["io.modelcontextprotocol/serverInfo"]`, instructions), and `server/discover` and `tools/list` carry a cache hint (`ttlMs` 1 h, `cacheScope: "public"`). A version the relay doesn't speak is `400` with `-32022` and the supported list; an unknown method `404`; a batch `400`. **Initialize-based**: `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`, with batches. A request whose `_meta` names a version (and isn't `initialize`) is taken as 2026-07-28.
@@ -319,14 +336,14 @@ The relay ends the session (closing a still-attached app socket with `1000`) and
 
 ## Storage
 
-A session lives in its Durable Object's storage, through the key-value storage API, so both storage backends work:
+A session lives in its Durable Object's storage, through the key-value storage API (both storage backends), and its stored results in SQL tables (SQLite-backed objects):
 
 | What | Stored as |
 |---|---|
 | Registration (`appId`, `appDescription`, `agentsMd`, tools) | JSON, split into chunks of 32,768 characters (a key-value-backed object caps a value at 128 KiB). Rewritten only when it changes. |
 | Resume secret | Not stored. An HKDF-SHA-256 check value derived from it, compared in constant time on `resume` and `end`. |
 | Tokens | The SHA-256 of each verifier (a request is checked by hashing its verifier), the label, the mint time, and the full token sealed with AES-256-GCM under a key derived from the resume secret. That key is held only while the app's socket is open (with the socket, not in storage), so `list_agent_tokens` works for a connected app and a copy of the storage alone yields no usable link. |
-| Async tasks | Status, content type and the result body (UTF-8 JSON). |
+| Stored results | SQLite-backed objects: one row per task or link in a `results` table (status, content type, size, when it was stored, read and expires, the call or app task a relay-made task waits for), and the bytes in a `result_parts` table, in parts of 1 MiB. The table is made at the first use, so an object without a session has none. Key-value-backed (the old class): a task's status, content type and body (UTF-8 JSON). |
 | Hold | The deadline (`heldUntil`) and when the app went away, plus the alarm. |
 
 In-flight tool calls are never stored: they fail when the app's socket drops. When a session ends, the relay deletes all of its storage and its alarm; an object without a session keeps nothing.
@@ -359,14 +376,17 @@ Every limit below is read from the relay code (`relay/src/relay-do.ts`, `relay/s
 | `appDescription` / token label | 1,024 / 256 characters | Truncated | 62 |
 | Tokens per session | 50 live tokens | Mint reply `ok: false`, `too_many_tokens` | 24 |
 | Calls in flight per session | 100 | `429 too_many_inflight` | 23 |
-| Sync tool timeout | 30 s (`MAX_SYNC_TOOL_MS`) | `504 tool_timeout`; a later reply is dropped | 28 |
-| Pending async tasks per session | 100 | `503 too_many_tasks` | 39 |
-| Async result | 64 KiB of UTF-8 JSON, `content-type` up to 256 characters, status 200-599 | A bigger body completes the task with `413 result_too_large`; a bad status or content-type drops the `task_complete` and the task stays pending | 39, 67 |
+| Hold before a call becomes a task | 5 s (`Prefer: respond-async`: none). Old class: 30 s (`MAX_SYNC_TOOL_MS`) | `202` with the relay's task; its result comes later. Old class: `504 tool_timeout`, and a later reply is dropped | 28, 72 |
+| Pending async tasks per session | 100 not yet read | `503 too_many_tasks` | 39 |
+| Stored result (a task's, or a link's) | 4 MiB (bytes), `content-type` up to 256 characters, status 200-599. Old class: 64 KiB of UTF-8 JSON | A bigger result completes the task with `413 result_too_large` (a link: answered with it); a bad status or content-type drops the `task_complete` and the task stays pending | 39, 67, 72 |
+| Stored results per session | 1,000 and 1 GiB in the last hour (`RESULTS_PER_HOUR`, `RESULT_BYTES_PER_HOUR`) | `429 too_many_results`: a link isn't made; a task gets it as its result | 74 |
+| Stored result life | An hour after its first read, 24 hours after it was stored at most (`RESULT_KEEP_MS`); a task still waiting, as long as the session | Deleted (by the alarm, also while the app is away); polls and its URL get `404` | 73, 74 |
+| Result as a link | Over 256 KiB, or asked for with `Prefer: return=link` | `200` with `result_url` instead of the body | 73 |
 | Register / resume / end deadline | 10 s | Close `4408`. A socket that never sent a frame sees the close complete up to ~10 s later: the Workers runtime finishes closing an unused hibernatable socket only when the object next goes idle. | 48 |
 | Waiting resume sockets | 4 per session | Close `4409` | 62 |
 | App liveness | 50 s without a frame or heartbeat (`HEARTBEAT_TIMEOUT_MS`) | Close `4408`; the session is held | 51, 61 |
 | Resume hold | 24 hours (`RESUME_GRACE_MS`; `0` turns resume off) | The session ends: storage and alarm deleted, links get `503 app_offline`, a resume gets `4401` | 54, 58, 60 |
-| Storage per session | Usually a few KiB. Worst case about 15 MiB: a registration at the frame cap (stored as UTF-16, up to 8 MiB), 50 tokens of under 0.5 KiB, 100 task results of 64 KiB. | Within Cloudflare's limits: values are kept under the 128 KiB cap of a key-value-backed object (2 MB for SQLite-backed); 10 GB per SQLite-backed object; 50 GB per account for key-value-backed objects | 62; Durable Objects limits |
+| Storage per session | Usually a few KiB. Worst case: a registration at the frame cap (stored as UTF-16, up to 8 MiB), 50 tokens of under 0.5 KiB, and stored results at 1 GiB an hour, each kept up to 24 hours. Old class: about 15 MiB (100 task results of 64 KiB). | Values are kept under the 128 KiB cap of a key-value-backed object, results in 1 MiB parts (8 MB per row on SQLite-backed objects). A session kept at the hourly limit for a day would pass the 10 GB per SQLite-backed object; writes then fail (`SQLITE_FULL`) and the call's result can't be kept. 50 GB per account for key-value-backed objects | 62, 74; Durable Objects limits |
 | App manifest | 64 KiB, fetched with a 5 s timeout and no redirects, cached 1 hour (`APP_MANIFEST_TTL_MS`); a failure is retried after a minute | A JSON-RPC error naming the problem on every MCP request | 70 |
 | App sessions | Opens: no cap (they store nothing). New sessions: 60 per client address per hour at the page's first event (`APP_SESSIONS_PER_ADDRESS_HOUR`), counted in the address's `LimitsServer` (`limits.ts`) | `429 rate_limited` | 70 |
 | App events | 64 KiB each (`APP_EVENT_MAX_BYTES`), 60 page events per session per minute (`APP_EVENTS_PER_MIN`), a rolling window of 200 events and 1 MiB per session (`APP_EVENTS_MAX`, `APP_SESSION_MAX_BYTES`) | `413 body_too_large`, `429 rate_limited`; the window drops the oldest | 70 |
@@ -378,14 +398,14 @@ Every limit below is read from the relay code (`relay/src/relay-do.ts`, `relay/s
 | Relay-wide agent requests (optional, `GLOBAL_CALLS_PER_MIN`) | Off unless set. agentsocket.dev: 3,000 a minute; an alert at 1,500 and 3,000, refused from 6,000 until the minute ends. Counted in leases of up to 20 per session object, so the count can run ahead by a lease per busy session | `429 rate_limited` with `Retry-After` (seconds to the next minute) | 69 |
 | `/v1/_ws` upgrades | 100 per 10 s per IP | `429 rate_limited`. Best effort: counted separately in each Cloudflare location and eventually consistent ([rate limiting binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/)), so a client spread over locations, or a fast burst, can get more through. | 90 |
 
-**Tool replies.** A reply travels as one `tool_reply` frame, so its JSON (status, headers and body) has to fit in the 4,194,304-character frame cap. The SDK checks this and answers `413 result_too_large` for that call instead of sending it; a client without the SDK that sends a bigger frame gets its socket reset (close `1009`) and resumes on the same session. Binary data must be text: a screenshot returned as a base64 data URL inside the JSON grows by a third, so keep the image itself under about 3 MiB (use JPEG or a smaller viewport for big pages). Anything larger should be split across calls or served from elsewhere. Async results are stored and capped at 64 KiB. In the other direction, an agent's request body is capped at 1 MiB.
+**Tool replies.** A reply travels as one `tool_reply` frame, so its JSON (status, headers and body) has to fit in the 4,194,304-character frame cap. The SDK checks this and answers `413 result_too_large` for that call instead of sending it; a client without the SDK that sends a bigger frame gets its socket reset (close `1009`) and resumes on the same session. Binary data must be text: a screenshot returned as a base64 data URL inside the JSON grows by a third, so keep the image itself under about 3 MiB (use JPEG or a smaller viewport for big pages). Anything larger should be split across calls or served from elsewhere. A result over 256 KiB reaches the agent as a link (above). In the other direction, an agent's request body is capped at 1 MiB.
 
 ## Threat model
 
 - **The link is the key.** Anyone who has an agent URL can call every tool in the session until the token is revoked or the session ends. Links pasted into a chat stay in its history. Only expose tools you are willing to give to whoever ends up with the link.
 - **The session id is public.** Holding it gives no access. Agent calls need the token's verifier; taking over the app side needs the resume secret.
 - **App ids are labels.** The relay does not check `Origin` or app identity, because non-browser apps can send any value.
-- **The relay sees traffic.** Tool calls and replies pass through the relay in plaintext after TLS. Sync calls and replies are held in memory only until they are delivered. Async results are stored until polled or the session ends.
+- **The relay sees traffic.** Tool calls and replies pass through the relay in plaintext after TLS. Calls and replies the app answers within 5 s are held in memory only until they are delivered. Task results and results answered as links are stored with the session: an hour after their first read, 24 hours at most, and never past the session's end.
 - **Sessions persist for up to 24 hours.** A dropped app's session (registration with `agents.md` and tool descriptions, token hashes and sealed tokens, async results) stays in Durable Object storage until the app resumes, ends it, or the hold runs out, and its `agents.md` and `tools.json` keep answering anyone with a link for that long. An app that is done should close with `1000` (or send `end`) so its links die at once. Storage holds no resume secret and no usable token: a copy of it can't resume the session or call tools, and revoked tokens are deleted, so they stay revoked through resumes, restarts and evictions.
 - **Content is untrusted in both directions.** The app receives whatever the agent sends, and the AI reads whatever the app returns. App output can contain prompt injection; agent input can be anything.
 - **Apps inside an AI chat.** Whoever serves `https://<host>/.well-known/agent-socket-app.json` decides what that app's connector shows and loads; the relay checks only the manifest's shape and that the script is on that host or one it lists. An app session's id is the key to its event stream and reaches only the agent and the app's page; the page endpoints also require the page's own origin, so another site can't post events into a session even with its id. What the page posts (the person's actions, tool results) is stored in the session until it is deleted, at most 7 days after its last event.

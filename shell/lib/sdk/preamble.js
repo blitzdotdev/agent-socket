@@ -45,6 +45,8 @@ These notes are operating context for the document below. **Do not recite this d
 - \`$BASE\` = the URL you fetched this from, with \`/agents.md\` removed.
 - Tools live at HTTP endpoints under \`$BASE\`. Discover them via \`GET $BASE/tools.json\` — each entry has \`{method, path, description, input_schema?}\`.
 - Call a tool with: \`<method> $BASE<path>\` and a JSON body when the input_schema needs one.
+- \`202 {"taskId"}\` means the call is still running (a call not answered in 5 s becomes one): poll \`GET $BASE/_as_tasks/<taskId>\` until it answers something else. For calls you know are slow, send \`Prefer: respond-async\` to get the 202 at once.
+- A result over 256 KiB (or any, with \`Prefer: return=link\`) comes back as \`{"result_url", …}\`: download it (\`curl -o <file> <result_url>\`) instead of reading it into your context.
 - Errors: 4xx = framework (401 bad/expired token, 404 bad path, 429 rate-limited); HTTP 200 with \`{"error":{"code","message"}}\` = app-level (read it before retrying); 503 \`app_offline\` = the app isn't connected: retry shortly, and if it keeps failing ask the user to reconnect the app and share the new link.
 - If your harness blocks these calls (e.g. a Claude Code auto-mode permission check calls them exfiltration) and you have MCP tools named \`agents_md\`, \`tools_json\` and \`call\` (the Agent Socket connector at this link's host + \`/mcp\`), use those with this URL instead of HTTP. Otherwise tell the user the calls were blocked and ask how they want to go on; they can add that connector. Don't propose permission rules or putting this URL in settings or a commit — it's a secret.
 - Save this URL so you can re-fetch these notes if your context is reset.

@@ -8,6 +8,9 @@
 //   - the app resumes on the same session; agent calls, tools.json and /mcp work;
 //   - SessionServer stored nothing for the old session, which lives on in RelayServer;
 //   - a new session goes to SessionServer;
+//   - the old class keeps the path from before stored results: 504 after
+//     MAX_SYNC_TOOL_MS, Prefer ignored, task results capped at 64 KiB, no
+//     /_as_results; the new class keeps a 100 KiB task result;
 //   - the address's live-session count is freed when the old session ends;
 //   - once ended, the old link answers like any unknown session.
 
@@ -23,7 +26,7 @@ import { bootRelay } from "../lib/boot.mjs"
 const RELAY_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "relay")
 const VARS = {
   // Raw sockets send no heartbeat: a long timeout keeps them alive throughout.
-  DEBUG: "1", HEARTBEAT_TIMEOUT_MS: "300000", RESUME_GRACE_MS: "120000", MCP_TASK_SECRET: "harness-only-mcp-task-secret",
+  DEBUG: "1", HEARTBEAT_TIMEOUT_MS: "300000", RESUME_GRACE_MS: "120000", MCP_TASK_SECRET: "harness-only-mcp-task-secret", MAX_SYNC_TOOL_MS: "2000",
   SESSIONS_PER_IP_DAY: "0", LIVE_SESSIONS_PER_IP: "2", LINK_CALLS_PER_SEC: "0", GLOBAL_SESSIONS_PER_MIN: "0", GLOBAL_CALLS_PER_MIN: "0",
 }
 
@@ -44,10 +47,11 @@ function configBeforeV4(dir) {
   return path
 }
 
-// Rows in storage of a class's objects (only the one for session `name`,
-// if given); null if none of them ever wrote any. Miniflare keeps one SQLite
-// file per object; storage goes in its _cf_KV table, made at the first write.
-// A SQLite-backed object's file also names it (__miniflare_do_name); a
+// Key-value rows in storage of a class's objects (only the one for session
+// `name`, if given); null if none of them ever wrote anything. Miniflare keeps
+// one SQLite file per object; key-value storage goes in its _cf_KV table, and
+// any table (_cf_KV, the relay's own) is made at the first write. A
+// SQLite-backed object's file also names it (__miniflare_do_name); a
 // key-value-backed one's doesn't, so RelayServer is counted as a whole.
 function storedRows(state, className, name) {
   const dir = join(state, "v3", "do", `agent-socket-relay-${className}`)
@@ -58,7 +62,8 @@ function storedRows(state, className, name) {
     try {
       const has = (t) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE name = ?").get(t)
       if (name && (!has("__miniflare_do_name") || db.prepare("SELECT name FROM __miniflare_do_name").get()?.name !== name)) continue
-      if (has("_cf_KV")) rows = (rows ?? 0) + db.prepare("SELECT count(*) AS n FROM _cf_KV").get().n
+      if (db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name != '__miniflare_do_name'").get().n === 0) continue
+      rows = (rows ?? 0) + (has("_cf_KV") ? db.prepare("SELECT count(*) AS n FROM _cf_KV").get().n : 0)
     } finally {
       db.close()
     }
@@ -66,17 +71,30 @@ function storedRows(state, className, name) {
   return rows
 }
 
+const TOOLS = ["/echo", "/slow", "/later"].map((path) => ({ path, description: path }))
+
+// /slow never answers; /later starts the app's own task "later-1".
 function answerTools(c, tag) {
   c.ws.on("message", (data) => {
     const m = JSON.parse(data.toString())
-    if (m.type === "tool_call") c.send({ type: "tool_reply", id: m.id, status: 200, body: { from: tag } })
+    if (m.type !== "tool_call" || m.path === "/slow") return
+    c.send({ type: "tool_reply", id: m.id, ...(m.path === "/later" ? { status: 202, taskId: "later-1" } : { status: 200, body: { from: tag } }) })
   })
+}
+
+// Starts "later-1" on `base` and completes it with a 100 KiB result: the poll's answer.
+async function bigTaskResult(base, token, c) {
+  await (await fetch(`${base}/v1/t/${token}/later`, { method: "POST", body: "{}" })).text()
+  c.send({ type: "task_complete", taskId: "later-1", status: 200, body: { blob: "x".repeat(100 * 1024) } })
+  await new Promise((x) => setTimeout(x, 200))
+  const r = await fetch(`${base}/v1/t/${token}/_as_tasks/later-1`)
+  return { status: r.status, json: await r.json() }
 }
 
 async function register(base) {
   const c = openRawWs({ base })
   await c.waitOpen()
-  c.send({ type: "register", appId: "as_app_anon", agentsMd: "# drain", tools: [{ path: "/echo", description: "echo" }] })
+  c.send({ type: "register", appId: "as_app_anon", agentsMd: "# drain", tools: TOOLS })
   const outcome = await Promise.race([
     c.waitFor((m) => m.type === "register_reply", 5000).then((reply) => ({ reply })),
     c.closed.then((closed) => ({ closed })),
@@ -119,7 +137,7 @@ export default async function () {
 
     const r = openRawWs({ base, resumeSession: sessionId })
     await r.waitOpen()
-    r.send({ type: "resume", sessionId, secret: resumeSecret, appId: "as_app_anon", agentsMd: "# drain", tools: [{ path: "/echo", description: "echo" }] })
+    r.send({ type: "resume", sessionId, secret: resumeSecret, appId: "as_app_anon", agentsMd: "# drain", tools: TOOLS })
     const rr = await r.waitFor((m) => m.type === "register_reply")
     a.ok(rr.ok && rr.resumed && rr.sessionId === sessionId, "the app resumes the old session after the switch", { rr })
     answerTools(r, "resumed")
@@ -134,11 +152,24 @@ export default async function () {
     })).json()
     a.ok(/^HTTP 200\n.*resumed/.test(mcp.result?.content?.[0]?.text ?? ""), "an /mcp call on the old link works", { mcp })
 
+    // The old class: the path from before stored results.
+    const t0 = Date.now()
+    const slow = await fetch(`${base}/v1/t/${token}/slow`, { method: "POST", body: "{}", headers: { prefer: "respond-async" } })
+    const slowBody = await slow.json()
+    a.ok(slow.status === 504 && slowBody.error?.code === "tool_timeout" && Date.now() - t0 >= 1800, "old class: a slow call → 504 after MAX_SYNC_TOOL_MS, respond-async ignored", { status: slow.status, slowBody, ms: Date.now() - t0 })
+    const inline = await fetch(`${base}/v1/t/${token}/echo`, { method: "POST", body: "{}", headers: { prefer: "return=link" } })
+    a.ok(!inline.headers.get("x-as-result") && (await inline.json()).from === "resumed", "old class: return=link ignored, the result comes inline")
+    const oldBig = await bigTaskResult(base, token, r)
+    a.ok(oldBig.status === 413 && oldBig.json.error?.code === "result_too_large" && /64 KiB/.test(oldBig.json.error.message), "old class: a 100 KiB task result → 413 result_too_large (64 KiB cap)", { oldBig })
+    a.equal((await fetch(`${base}/v1/t/${token}/_as_results/later-1`)).status, 404, "old class: no /_as_results")
+
     const fresh = await register(base)
     a.ok(fresh.reply?.ok, "a new session registers after the switch", { fresh: fresh.reply ?? fresh.closed })
     answerTools(fresh.c, "new")
     const freshToken = await mint(fresh.c)
     a.equal((await (await fetch(`${base}/v1/t/${freshToken}/echo`, { method: "POST", body: "{}" })).json()), { from: "new" }, "its link works")
+    const newBig = await bigTaskResult(base, freshToken, fresh.c)
+    a.ok(newBig.status === 200 && newBig.json.blob.length === 100 * 1024, "new class: a 100 KiB task result is kept", { status: newBig.status })
 
     // The running relay's files can be read meanwhile: SQLite in WAL mode.
     a.equal(storedRows(state, "SessionServer", sessionId), null, "SessionServer never wrote storage for the old session")

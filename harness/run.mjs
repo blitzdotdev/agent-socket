@@ -25,8 +25,7 @@ import { sliceSince } from "./lib/logs.mjs"
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const SCENARIOS_DIR = join(__dirname, "scenarios")
-// Short timeouts so 28-tool-timeout, 51-app-liveness and the resume-expiry
-// scenarios run fast. HEARTBEAT_TIMEOUT_MS stays above workerd's ~10 s idle
+// Short timeouts so 51-app-liveness and the resume-expiry scenarios run fast. HEARTBEAT_TIMEOUT_MS stays above workerd's ~10 s idle
 // time before it hibernates an object, so 61 can see a liveness alarm wake a
 // hibernated session.
 // The hosted-relay limits are off here, also under HARNESS_ENV=production
@@ -36,7 +35,7 @@ const SCENARIOS_DIR = join(__dirname, "scenarios")
 // a 1.5 s listen wait, sessions that expire in seconds, and limits low enough
 // to reach.
 const BOOT_VARS = {
-  DEBUG: "1", MAX_SYNC_TOOL_MS: "3000", HEARTBEAT_TIMEOUT_MS: "15000", RESUME_GRACE_MS: "3000",
+  DEBUG: "1", HEARTBEAT_TIMEOUT_MS: "15000", RESUME_GRACE_MS: "3000",
   MCP_TASK_SECRET: "harness-only-mcp-task-secret",
   SESSIONS_PER_IP_DAY: "0", LIVE_SESSIONS_PER_IP: "0", LINK_CALLS_PER_SEC: "0", GLOBAL_SESSIONS_PER_MIN: "0", GLOBAL_CALLS_PER_MIN: "0",
   APP_DEV_LOCALHOST: "1", APP_MANIFEST_TTL_MS: "3000", APP_LISTEN_WAIT_MS: "1500", APP_UNOPENED_TTL_MS: "8000", APP_SESSION_TTL_MS: "15000",

@@ -13,7 +13,7 @@ node harness/run.mjs 28      # one specific scenario
 node harness/run.mjs 40-49   # a range
 ```
 
-Without `RELAY_URL`, `run.mjs` boots its own `wrangler dev` (`DEBUG=1`, `MAX_SYNC_TOOL_MS=3000`, `HEARTBEAT_TIMEOUT_MS=15000`, `RESUME_GRACE_MS=3000`) with Durable Object storage in a fresh temp dir, and stops it at the end. It listens on `HARNESS_PORT` (default: a free port); `HARNESS_INSPECTOR_PORT` pins wrangler's inspector port, and `HARNESS_ENV=production` runs the production config (its sessions are on `SessionServer`; 72 covers the key-value-backed `RelayServer` they moved from). Set `RELAY_URL` (and `WRANGLER_LOG` for log slices and the log checks in 58, 60 and 61) to run against a relay you started yourself; also export the same `HEARTBEAT_TIMEOUT_MS` / `RESUME_GRACE_MS` it runs with, or 51, 54, 60 and 61 SKIP. `LONG_GAP_MS` (default 62000) is how long 58 keeps a session waiting. SDK scenarios import `sdk/dist`, so run `npm run build -w sdk` first when calling `run.mjs` directly.
+Without `RELAY_URL`, `run.mjs` boots its own `wrangler dev` (`DEBUG=1`, `HEARTBEAT_TIMEOUT_MS=15000`, `RESUME_GRACE_MS=3000`) with Durable Object storage in a fresh temp dir, and stops it at the end. It listens on `HARNESS_PORT` (default: a free port); `HARNESS_INSPECTOR_PORT` pins wrangler's inspector port, and `HARNESS_ENV=production` runs the production config (its sessions are on `SessionServer`; 72 covers the key-value-backed `RelayServer` they moved from). Set `RELAY_URL` (and `WRANGLER_LOG` for log slices and the log checks in 58, 60 and 61) to run against a relay you started yourself; also export the same `HEARTBEAT_TIMEOUT_MS` / `RESUME_GRACE_MS` it runs with, or 51, 54, 60 and 61 SKIP. `LONG_GAP_MS` (default 62000) is how long 58 keeps a session waiting. SDK scenarios import `sdk/dist`, so run `npm run build -w sdk` first when calling `run.mjs` directly.
 
 ## Layout
 
@@ -27,7 +27,7 @@ Without `RELAY_URL`, `run.mjs` boots its own `wrangler dev` (`DEBUG=1`, `MAX_SYN
 - `scenarios/NN-name.mjs` — each scenario exports a default async function. Numbered groups:
   - **01–03** Relay boots, bad URLs, token format
   - **10–19** Raw WS handshake + register + mint + tools.json + agents.md
-  - **20–29** SDK happy path, concurrency limits, post-close behavior, tool timeout
+  - **20–29** SDK happy path, concurrency limits, post-close behavior, a slow call becoming a task
   - **31–40** CSRF defense, tool round-trip, ping-pong, async tasks (raw + SDK), content-type
   - **41–49** SDK reconnect (resume first, re-mint when the session is gone), WS takeover, bad replies/registers, body cap, header passthrough, response sandbox, register timeout, frame cap
   - **50** Puppeteer pixel-art-canvas visual test (SKIP without chromium)
@@ -39,7 +39,9 @@ Without `RELAY_URL`, `run.mjs` boots its own `wrangler dev` (`DEBUG=1`, `MAX_SYN
   - **65** The MCP endpoint (`/mcp`): initialize, the four tools, agents.md and tools.json through the link, calls (JSON and text bodies, x-headers, GET from tools.json), 202 and task_result, screenshots as image content, bad/foreign/revoked links, browser pages refused, batches and notifications
   - **66** The Blender add-on in a real Blender (background mode; SKIP without `BLENDER_PATH` or a 4.2+ `blender` on PATH): built and installed with Blender's own `--command extension build` / `install-file`, then `lib/blender-driver.py` inside Blender presses Connect / Stop and answers scripts through the same functions the buttons call (no event loop in background mode, so it calls the add-on's `core.tick()` itself). Allow Online Access, /info, /scene, /object, bad input, /python run / 202 / refuse with a note / edited / error / output cap / allow for session and back, a final render, the link dropping while a script waits (withdrawn) and while an async one waits (answered after the resume), a refused resume giving a new link, Stop, the session timer
   - **67** Results over the relay's limits: an SDK reply over 4 MiB → `413 result_too_large` and the connection stays up; an async result over 64 KiB → the task answers 413; a raw app's oversized frame → 1009, the call in flight gets `502 reply_too_large`, the session is held and the same link works after the resume.
-  - **72** Production's move from `RelayServer` to `SessionServer`: a session made with the production config from before migration `v4` keeps working after the switch (held, resumed, agent calls, `/mcp`), `SessionServer` writes nothing for it, new sessions go to `SessionServer`, and its end frees the address's live-session place.
+  - **72** Production's move from `RelayServer` to `SessionServer`: a session made with the production config from before migration `v4` keeps working after the switch (held, resumed, agent calls, `/mcp`), `SessionServer` writes nothing for it, new sessions go to `SessionServer`, the old class keeps the path from before stored results (504 after `MAX_SYNC_TOOL_MS`, 64 KiB task results), and its end frees the address's live-session place.
+  - **73** Stored results: `Prefer: return=link` and results over 256 KiB as links that serve the exact bytes (HTML downgraded), `Prefer: respond-async`, task results as links (`?as=link`, asked with the call, over 256 KiB), a relay-made task whose app goes away, `/mcp` `async` and `result: "link"`, the session's end deleting them.
+  - **74** Stored results' limits, on a relay booted with small ones: results and bytes per hour, and expiry by the alarm while the app is away.
   - **90** `/v1/_ws` rate limit (last, so its burst can't starve the others)
 
 ## Adding a scenario

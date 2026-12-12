@@ -28,7 +28,7 @@ export default async function () {
     req.on("end", () => { try { alerts.push(JSON.parse(body).content) } catch {} res.end("ok") })
   }).listen(hookPort, "127.0.0.1")
   const relay = await bootRelay({ vars: {
-    DEBUG: "1", MAX_SYNC_TOOL_MS: "3000", HEARTBEAT_TIMEOUT_MS: "300000", RESUME_GRACE_MS: "5000",
+    DEBUG: "1", HEARTBEAT_TIMEOUT_MS: "300000", RESUME_GRACE_MS: "5000",
     LIVE_SESSIONS_PER_IP: "2", GLOBAL_SESSIONS_PER_MIN: "2", GLOBAL_CALLS_PER_MIN: "300", ALERT_WEBHOOK_URL: `http://127.0.0.1:${hookPort}/hook`,
   } })
   try {
