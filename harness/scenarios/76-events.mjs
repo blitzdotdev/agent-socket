@@ -3,7 +3,7 @@
 //   - discovery: server/discover declares io.modelcontextprotocol/events, the
 //     initialize-based era doesn't (and answers events/* with -32601);
 //     events/list gives app.event (app mode) and task.completed (/mcp) with
-//     poll and webhook, and events/stream is Unsupported;
+//     poll, webhook and push;
 //   - app.event by poll: start from now, the page's wake events in order,
 //     maxEvents/hasMore, maxAgeMs and the rolling window as truncated, the
 //     errors (unknown name, a session that isn't the app's, bad arguments and
@@ -14,14 +14,16 @@
 //     challenge, deliveryStatus), a retry after a 503 (same webhook-id, new
 //     signature), no retry after a 410, secret rotation (signed with both),
 //     replay from a cursor, unsubscribe;
-//   - task.completed by poll and webhook: one link's tasks only, one task (also
-//     when it finished just before), an MCP task's sealed id, and a revoked link
-//     terminating its webhook.
+//   - app.event by stream: active, events, heartbeats, replay from a cursor, at
+//     most EVENTS_MAX_STREAMS (3 here) open, and a session's end terminating it;
+//   - task.completed by poll, webhook and stream: one link's tasks only, one
+//     task (also when it finished just before), an MCP task's sealed id, and a
+//     revoked link terminating webhook and stream.
 
 import { Assert } from "../lib/assert.mjs"
 import { RELAY_HTTP, openRawWs, needsDebug } from "../lib/relay.mjs"
 import { serveApp, goodManifest, postEvent } from "../lib/apps.mjs"
-import { CODES, EVENTS_EXT, catcher, legacy, mcp, newSecret, sleep, wellSigned } from "../lib/events.mjs"
+import { CODES, EVENTS_EXT, SUB_META, catcher, legacy, mcp, newSecret, sleep, wellSigned } from "../lib/events.mjs"
 
 const TASK_META = { "io.modelcontextprotocol/clientCapabilities": { extensions: { "io.modelcontextprotocol/tasks": {} } } }
 
@@ -31,6 +33,7 @@ export default async function () {
   const a = new Assert("76-events")
   const app = await serveApp({ manifest: goodManifest() })
   const hooks = await catcher()
+  const streams = []
   const appUrl = `${RELAY_HTTP}/apps/${app.host}/mcp`
   const linkUrl = `${RELAY_HTTP}/mcp`
   const result = (r) => r.json?.result
@@ -50,8 +53,8 @@ export default async function () {
     }
     const appList = result(await mcp(appUrl, "events/list"))
     const appType = appList?.events?.[0]
-    a.ok(appList?.events?.length === 1 && appType.name === "app.event" && JSON.stringify(appType.delivery) === '["poll","webhook"]' &&
-      appType.inputSchema.required[0] === "session" && appType.payloadSchema.properties.kind.enum.join() === "opened,action,message,result", "events/list (app mode): app.event, by poll and webhook", { appList })
+    a.ok(appList?.events?.length === 1 && appType.name === "app.event" && JSON.stringify(appType.delivery) === '["poll","webhook","push"]' &&
+      appType.inputSchema.required[0] === "session" && appType.payloadSchema.properties.kind.enum.join() === "opened,action,message,result", "events/list (app mode): app.event, all three modes", { appList })
     const linkList = result(await mcp(linkUrl, "events/list"))
     a.ok(linkList?.events?.length === 1 && linkList.events[0].name === "task.completed" && linkList.events[0].inputSchema.required[0] === "link" && linkList.resultType === "complete", "events/list (/mcp): task.completed", { linkList })
 
@@ -90,8 +93,6 @@ export default async function () {
     const wrongName = await mcp(appUrl, "events/poll", { name: "app.event", arguments: { session: s1 } }, { headers: { "mcp-name": "other" } })
     a.ok(wrongName.status === 400 && errCode(wrongName) === -32020, "a Mcp-Name that doesn't match → 400, -32020", { r: wrongName.json })
     a.equal((await mcp(appUrl, "events/nope", {})).status, 404, "an unknown events/ method → 404")
-    const push = await ev(s1, "events/stream")
-    a.ok(errCode(push) === CODES.Unsupported && push.json.error.data.feature === "deliveryMode" && push.json.error.data.value === "push", "events/stream → Unsupported, deliveryMode push", { r: push.json })
 
     // ── app.event by webhook ──
     const s2 = await open()
@@ -175,6 +176,54 @@ export default async function () {
     const un2 = await ev(s2, "events/unsubscribe", { delivery: { url: hooks.url("/h1") } })
     a.ok(errCode(un2) === CODES.NotFound && un2.json.error.data.kind === "subscription", "unsubscribe again → NotFound, kind subscription")
 
+    // ── app.event by stream ──
+    // The cap (EVENTS_MAX_STREAMS=3 here), on one opened session; its end (APP_SESSION_TTL_MS, 15 s after its
+    // last event) then terminates its streams.
+    const s4 = await open()
+    await postEvent(app.host, s4, { kind: "opened" })
+    const capped = []
+    for (let i = 0; i < 3; i++) {
+      const r = await ev(s4, "events/stream", { heartbeatMs: 5000 })
+      streams.push(r.stream)
+      capped.push(r)
+    }
+    a.ok(capped.every((r) => r.stream), "three streams open", { r: capped.map((r) => r.json ?? "stream") })
+    for (const r of capped) await r.stream.next((f) => f.method === "notifications/events/active")
+    const st4 = await ev(s4, "events/stream")
+    a.ok(errCode(st4) === CODES.ResourceExhausted && st4.json.error.data.limit === "streams" && st4.json.error.data.max === 3, "a fourth → ResourceExhausted, limit streams", { r: st4.json ?? "a stream" })
+    capped[0].stream.abort()
+    let reopened = null
+    // A client that left is noticed when a write to it fails: by its second heartbeat at the latest.
+    for (const end = Date.now() + 13_000; !reopened?.stream && Date.now() < end; await sleep(250)) reopened = await ev(s4, "events/stream", { heartbeatMs: 5000 })
+    if (reopened?.stream) streams.push(reopened.stream)
+    a.ok(reopened?.stream, "after a client leaves, its place frees (by its second heartbeat)", { r: reopened?.json })
+    const term = await reopened.stream.next((f) => f.method === "notifications/events/terminated", 15_000)
+    a.ok(term && term.params.error.code === CODES.Forbidden && term.params._meta[SUB_META] === reopened.id, "the session's end → notifications/events/terminated (Forbidden)", { term })
+    const fin = await reopened.stream.next((f) => f.id === reopened.id && f.result, 3000)
+    await reopened.stream.done
+    a.ok(fin && fin.result.resultType === "complete" && fin.result._meta[SUB_META] === reopened.id && reopened.stream.closed, "…then the StreamEventsResult, and the stream closes", { fin })
+    a.ok(await capped[1].stream.next((f) => f.method === "notifications/events/terminated", 3000), "…every stream of the session ends")
+    a.equal(errCode(await ev(s4, "events/poll")), CODES.Forbidden, "polling an ended session → Forbidden")
+
+    const s3 = await open()
+    const st = await ev(s3, "events/stream", { heartbeatMs: 5000 })
+    streams.push(st.stream)
+    a.ok(st.stream, "events/stream → an SSE response", { st: st.json })
+    const active = await st.stream.next((f) => f.method === "notifications/events/active")
+    a.ok(active && active.params.heartbeatMs === 5000 && active.params.truncated === false && /^\d+$/.test(active.params.cursor) && active.params._meta[SUB_META] === st.id && st.stream.frames[0] === active,
+      "first: notifications/events/active with the granted heartbeat and the request id as subscriptionId", { active })
+    await postEvent(app.host, s3, { kind: "opened" })
+    const sev = await st.stream.next((f) => f.method === "notifications/events/event")
+    a.ok(sev && sev.params.data.kind === "opened" && sev.params.name === "app.event" && /^\d+$/.test(sev.params.cursor) && sev.params._meta[SUB_META] === st.id, "a page event → notifications/events/event", { sev })
+    const hb = await st.stream.next((f) => f.method === "notifications/events/heartbeat", 8000)
+    a.ok(hb && hb.params.cursor === sev.params.cursor && hb.params._meta[SUB_META] === st.id, "a heartbeat after heartbeatMs, with the cursor", { hb })
+    const st2 = await ev(s3, "events/stream", { cursor: active.params.cursor, heartbeatMs: 1 })
+    streams.push(st2.stream)
+    const act2 = await st2.stream.next((f) => f.method === "notifications/events/active")
+    const rep2 = await st2.stream.next((f) => f.method === "notifications/events/event")
+    a.ok(act2?.params.heartbeatMs === 5000 && rep2?.params.data.kind === "opened", "a stream from an old cursor replays; a too-short heartbeat is raised to the minimum", { act2, rep2 })
+    st2.stream.abort()
+
     // ── task.completed ──
     ws = openRawWs()
     await ws.waitOpen()
@@ -219,23 +268,31 @@ export default async function () {
     const sealed0 = result(await tev(l1, "events/poll", { cursor: null, task_id: mcpTask }))
     a.ok(sealed0 && sealed0.events.length === 0, "task.completed with the MCP task's id", { sealed0 })
 
-    // A webhook for l1, then l1 is revoked.
+    // Webhook and stream for l1, then l1 is revoked.
     const tsecret = newSecret()
     const tsub = result(await tev(l1, "events/subscribe", { delivery: { mode: "webhook", url: hooks.url("/t1"), secret: tsecret } }))
     a.ok(/^sub_/.test(tsub?.id ?? ""), "task.completed: subscribe a webhook", { tsub })
+    const tst = await tev(l1, "events/stream", { task_id: mcpTask })
+    streams.push(tst.stream)
+    a.ok(await tst.stream?.next((f) => f.method === "notifications/events/active"), "task.completed: a stream for the MCP task")
     const h = held.shift()
     ws.send({ type: "tool_reply", id: h.id, status: 200, body: { held: "done" } })
     const tdel = await hooks.waitFor((r) => r.path === "/t1" && r.body?.name === "task.completed")
     a.ok(tdel && wellSigned(tdel, tsecret) && tdel.body.data.status === 200 && tdel.headers["x-mcp-subscription-id"] === tsub.id, "the held call finished → the webhook gets task.completed", { body: tdel?.body })
+    const tse = await tst.stream.next((f) => f.method === "notifications/events/event")
+    a.ok(tse && tse.params.data.task_id === tdel.body.data.task_id, "…and the stream too", { tse })
     const sealed1 = result(await tev(l1, "events/poll", { cursor: sealed0.cursor, task_id: mcpTask }))
     a.ok(sealed1?.events.length === 1 && sealed1.events[0].data.task_id === tdel.body.data.task_id, "…and a poll by the MCP task's id", { sealed1 })
     ws.send({ type: "revoke_agent_token", id: "r1", token: l1 })
     await ws.waitFor((m) => m.type === "revoke_agent_token_reply" && m.id === "r1")
     const tterm = await hooks.waitFor((r) => r.path === "/t1" && r.body?.type === "terminated")
     a.ok(tterm && wellSigned(tterm, tsecret) && tterm.body.error.code === CODES.Forbidden && /^msg_terminated_/.test(tterm.headers["webhook-id"]), "revoking the link → a signed terminated envelope to its webhook", { tterm: tterm?.body })
+    const sterm = await tst.stream.next((f) => f.method === "notifications/events/terminated")
+    a.ok(sterm?.params.error.code === CODES.Forbidden, "…and terminated on its stream", { sterm })
     a.equal(errCode(await tev(l1, "events/poll", { cursor: null })), CODES.Forbidden, "polling a revoked link → Forbidden")
     a.equal(result(await tev(l2, "events/poll", { cursor: c2.cursor }))?.events.length, 0, "the other link still works")
   } finally {
+    for (const s of streams) try { s?.abort() } catch {}
     ws?.close()
     await hooks.close()
     await app.close()

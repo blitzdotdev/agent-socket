@@ -317,6 +317,7 @@ async function taskEventTarget(m: Rpc, args: { [k: string]: Json }, origin: URL,
     },
     subscribe: async () => linkEventsReply(await ask("subscribe")),
     unsubscribe: async () => linkEventsReply(await ask("unsubscribe")),
+    stream: { kind: "link", origin: origin.origin, token, task },
   }
 }
 

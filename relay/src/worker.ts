@@ -36,8 +36,9 @@ import { errorResponse } from "./errors"
 import { handleMcp } from "./mcp"
 import { readBodyCapped } from "./body"
 import { saveFeedback } from "./feedback"
+import { EventStreams } from "./event-streams"
 
-export { RelayServer, SessionServer, AppSession, AppHost, LimitsServer }
+export { RelayServer, SessionServer, AppSession, AppHost, LimitsServer, EventStreams }
 
 const MAX_REQUEST_BODY_BYTES = 1024 * 1024
 // GitHub serves the newest release's asset at this URL, so the zip name must stay fixed.

@@ -1,6 +1,7 @@
 // Helpers for the MCP Events extension (relay/src/events.ts): a webhook
 // endpoint on 127.0.0.1 that checks Standard Webhooks signatures and answers
-// the verification challenge, and a 2026-07-28 client for both MCP servers. The harness relay runs with
+// the verification challenge, a reader for an events/stream SSE response, and
+// a 2026-07-28 client for /mcp. The harness relay runs with
 // APP_DEV_LOCALHOST=1, so a webhook URL may be http://127.0.0.1:<port>.
 
 import http from "node:http"
@@ -8,6 +9,7 @@ import { createHmac, randomBytes } from "node:crypto"
 
 export const MODERN = "2026-07-28"
 export const EVENTS_EXT = "io.modelcontextprotocol/events"
+export const SUB_META = "io.modelcontextprotocol/subscriptionId"
 export const CODES = { InvalidParams: -32602, NotFound: -32023, Forbidden: -32024, ResourceExhausted: -32025, Unsupported: -32026, CallbackEndpointError: -32027 }
 
 /** A Standard Webhooks secret: whsec_ + base64 of 32 random bytes. */
@@ -68,14 +70,61 @@ export function wellSigned(r, secret) {
     signedBy(secret, h["webhook-id"], h["webhook-timestamp"], r.raw, h["webhook-signature"]) && h["content-type"] === "application/json"
 }
 
-/** A 2026-07-28 request to an MCP endpoint, with the headers the transport wants. Returns {status, json, text, id}. */
+/** Reads an SSE response's data frames as JSON: {next(pred, ms), frames, closed, abort()}. */
+export function sse(res, controller) {
+  const frames = []
+  let closed = false
+  const reader = res.body.getReader()
+  const done = (async () => {
+    let buf = ""
+    const dec = new TextDecoder()
+    try {
+      for (;;) {
+        const { value, done } = await reader.read()
+        if (done) break
+        buf += dec.decode(value, { stream: true })
+        let i
+        while ((i = buf.indexOf("\n\n")) >= 0) {
+          const frame = buf.slice(0, i)
+          buf = buf.slice(i + 2)
+          const data = frame.split("\n").filter((l) => l.startsWith("data: ")).map((l) => l.slice(6)).join("\n")
+          if (data) frames.push(JSON.parse(data))
+        }
+      }
+    } catch {}
+    closed = true
+  })()
+  return {
+    frames,
+    get closed() { return closed },
+    done,
+    /** The first frame (after `from`) matching pred, or null after ms. */
+    async next(pred, ms = 5000, from = 0) {
+      for (const end = Date.now() + ms; Date.now() < end;) {
+        const hit = frames.slice(from).find(pred)
+        if (hit) return hit
+        if (closed) return frames.slice(from).find(pred) ?? null
+        await new Promise((r) => setTimeout(r, 50))
+      }
+      return null
+    },
+    abort: () => controller.abort(),
+  }
+}
+
+/**
+ * A 2026-07-28 request to an MCP endpoint, with the headers the transport wants. Returns {status, json, res}
+ * (res unread when the reply is an SSE stream; then `stream` reads it).
+ */
 export async function mcp(url, method, params = {}, { headers = {}, meta = {}, id = Math.floor(Math.random() * 1e9) } = {}) {
   const name = ["events/poll", "events/stream", "events/subscribe", "events/unsubscribe", "tools/call"].includes(method) ? params.name : undefined
+  const controller = new AbortController()
   const res = await fetch(url, {
-    method: "POST",
+    method: "POST", signal: controller.signal,
     headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-protocol-version": MODERN, "mcp-method": method, ...(name !== undefined ? { "mcp-name": name } : {}), ...headers },
     body: JSON.stringify({ jsonrpc: "2.0", id, method, params: { ...params, _meta: { "io.modelcontextprotocol/protocolVersion": MODERN, ...meta } } }),
   })
+  if ((res.headers.get("content-type") ?? "").startsWith("text/event-stream")) return { status: res.status, id, stream: sse(res, controller) }
   const text = await res.text()
   let json = null
   try { json = JSON.parse(text) } catch {}

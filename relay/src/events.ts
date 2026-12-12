@@ -11,13 +11,16 @@
 // events table, RelayServer's task_done table), and a cursor is a position in
 // it (its seq, as a decimal string), so a poll reads and writes nothing else.
 // Webhooks are event-hooks.ts (subscriptions in the session's object, POSTs
-// from it). Push delivery (events/stream) isn't offered: Unsupported.
+// from it); streams are event-streams.ts (one shared object holds them all).
 // This file: the methods' params and errors, reading a log for a poll or a
 // replay, and the one handler both servers use.
 
 import type { Env } from "./types"
 import { type Json, type Rpc, TASK_POLL_MS, rpcError, rpcResult } from "./mcp-core"
 import { type WebhookRequest, webhookRequest, webhookUrl } from "./event-hooks"
+import { type StreamSource, openStream } from "./event-streams"
+
+export const SUBSCRIPTION_META = "io.modelcontextprotocol/subscriptionId"
 
 // The event types: app mode's (apps.ts) and the link door's (mcp.ts).
 export const APP_EVENT = "app.event"
@@ -33,14 +36,15 @@ export const failure = (name: EventsErrorName, detail: string, data?: { [k: stri
   ({ error: { code: CODES[name], message: `${name}: ${detail}`, ...(data ? { data } : {}) } })
 export const isFailure = (v: unknown): v is EventsFailure => !!v && typeof v === "object" && "error" in v
 
-// A poll returns this many events at most (maxEvents is clamped to it); a new
-// webhook subscription replays at most this many, the newest.
+// A poll returns this many events at most (maxEvents is clamped to it); a
+// stream or a new webhook subscription replays at most this many, the newest.
 const MAX_EVENTS = 100
 const DEFAULT_EVENTS = 50
 
-export const deliveryModes = ["poll", "webhook"]
+export const streamsOn = (env: Env) => env.EVENTS_STREAM === "1"
+export const deliveryModes = (env: Env) => ["poll", "webhook", ...(streamsOn(env) ? ["push"] : [])]
 
-/** An event type, as events/list describes it (delivery is added: the modes this relay offers). */
+/** An event type, as events/list describes it (delivery is added from the relay's settings). */
 export interface EventType {
   name: string
   title: string
@@ -84,6 +88,7 @@ export interface EventParams {
   cursor: number | null
   maxAgeMs: number | null
   maxEvents: number
+  heartbeatMs: number | null
 }
 
 const isObj = (v: unknown): v is { [k: string]: Json } => !!v && typeof v === "object" && !Array.isArray(v)
@@ -96,7 +101,7 @@ export function eventParams(params: Rpc["params"]): EventParams | EventsFailure 
   // Absent means null (the spec's Cursor Lifecycle); a cursor is one this relay gave out: a position.
   const c = p.cursor
   if (c !== undefined && c !== null && (typeof c !== "string" || !/^\d{1,15}$/.test(c))) return failure("InvalidParams", "cursor must be null or a cursor this server returned")
-  for (const k of ["maxAgeMs", "maxEvents"] as const) {
+  for (const k of ["maxAgeMs", "maxEvents", "heartbeatMs"] as const) {
     if (p[k] !== undefined && p[k] !== null && !nonNegInt(p[k])) return failure("InvalidParams", `${k} must be a non-negative integer`)
   }
   return {
@@ -105,10 +110,11 @@ export function eventParams(params: Rpc["params"]): EventParams | EventsFailure 
     cursor: typeof c === "string" ? Number(c) : null,
     maxAgeMs: typeof p.maxAgeMs === "number" ? p.maxAgeMs : null,
     maxEvents: typeof p.maxEvents === "number" && p.maxEvents > 0 ? Math.min(p.maxEvents, MAX_EVENTS) : DEFAULT_EVENTS,
+    heartbeatMs: typeof p.heartbeatMs === "number" ? p.heartbeatMs : null,
   }
 }
 
-/** An occurrence as poll results (no cursor: the result carries it) and webhook bodies send it. */
+/** An occurrence as poll results (no cursor: the result carries it), notifications and webhook bodies send it. */
 export function occurrence(name: string, e: LoggedEvent, cursor?: number): { [k: string]: Json } {
   return { eventId: String(e.seq), name, timestamp: new Date(e.at).toISOString(), data: e.data, ...(cursor !== undefined ? { cursor: String(cursor) } : {}) }
 }
@@ -131,8 +137,8 @@ export function pollLog(log: EventLog, name: string, p: EventParams): PollResult
 }
 
 /**
- * Where a new webhook subscription starts, and the events it replays from there (the newest MAX_EVENTS;
- * more is a gap). Fails for a cursor this relay never gave out.
+ * Where a stream or a new webhook subscription starts, and the events it replays from there (the newest
+ * MAX_EVENTS; more is a gap). Fails for a cursor this relay never gave out.
  */
 export function replayLog(log: EventLog, cursor: number | null, maxAgeMs: number | null): { cursor: number; truncated: boolean; events: LoggedEvent[] } | EventsFailure {
   if (cursor !== null && cursor > log.head()) return failure("InvalidParams", "cursor must be null or a cursor this server returned")
@@ -161,23 +167,25 @@ export interface EventTarget {
   poll(p: EventParams): Promise<PollResult | EventsFailure>
   subscribe(p: EventParams, hook: WebhookRequest): Promise<object | EventsFailure>
   unsubscribe(url: string): Promise<object | EventsFailure>
+  /** How the shared stream object reaches the session to start a stream. */
+  stream: StreamSource
 }
 
 /**
  * Every events/* request of one server: events/list from `types`, the rest
  * through `target`, which checks the arguments (and who may use them). A JSON-RPC
- * result or error.
+ * result or error, or for events/stream the SSE response.
  */
-export async function answerEvents(m: Rpc, env: Env, types: EventType[], target: (name: string, args: { [k: string]: Json }) => Promise<EventTarget | EventsFailure>): Promise<object> {
+export async function answerEvents(m: Rpc, env: Env, types: EventType[], target: (name: string, args: { [k: string]: Json }) => Promise<EventTarget | EventsFailure>): Promise<object | Response> {
   const id = m.id ?? null
   const reply = (r: object | EventsFailure) => isFailure(r) ? rpcError(id, r.error.code, r.error.message, r.error.data) : rpcResult(id, r)
-  if (m.method === "events/list") return rpcResult(id, { events: types.map((t) => ({ ...t, delivery: deliveryModes })) })
+  if (m.method === "events/list") return rpcResult(id, { events: types.map((t) => ({ ...t, delivery: deliveryModes(env) })) })
   if (!["events/poll", "events/stream", "events/subscribe", "events/unsubscribe"].includes(m.method!)) return rpcError(id, -32601, `method not found: ${m.method}`)
   const p = eventParams(m.params)
   if (isFailure(p)) return reply(p)
   if (!types.some((t) => t.name === p.name)) return reply(failure("NotFound", `no event type ${JSON.stringify(p.name.slice(0, 80))} here (see events/list)`, { kind: "event" }))
-  // Checked before the arguments: push isn't offered, whatever they are.
-  if (m.method === "events/stream") return reply(failure("Unsupported", "this relay doesn't offer push delivery (events/stream); use events/poll or events/subscribe", { feature: "deliveryMode", value: "push" }))
+  // Checked before the arguments, so a relay without streams says so whatever they are.
+  if (m.method === "events/stream" && !streamsOn(env)) return reply(failure("Unsupported", "this relay doesn't offer push delivery (events/stream); use events/poll or events/subscribe", { feature: "deliveryMode", value: "push" }))
   const t = await target(p.name, p.args)
   if (isFailure(t)) return reply(t)
   switch (m.method) {
@@ -187,10 +195,12 @@ export async function answerEvents(m: Rpc, env: Env, types: EventType[], target:
       const hook = webhookRequest(m.params?.delivery, m.params?.ttlMs, env)
       return reply(isFailure(hook) ? hook : await t.subscribe(p, hook))
     }
-    default: {
+    case "events/unsubscribe": {
       const url = webhookUrl(m.params?.delivery, env)
       return reply(isFailure(url) ? url : await t.unsubscribe(url))
     }
+    default:
+      return openStream(env, { rpcId: id, name: p.name, source: t.stream, cursor: p.cursor, maxAgeMs: p.maxAgeMs, heartbeatMs: p.heartbeatMs })
   }
 }
 

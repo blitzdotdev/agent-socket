@@ -42,8 +42,8 @@
 //
 // SQLite-backed objects also keep the Events extension's task.completed
 // (events.ts): `task_done`, a log of finished tasks by the link that started
-// them (a cursor is its seq), and the link's webhook subscriptions
-// (event-hooks.ts), served to /mcp under /v1/t/<token>/_as_events/.
+// them (a cursor is its seq), and the link's webhook subscriptions and stream
+// markers (event-hooks.ts), served to /mcp under /v1/t/<token>/_as_events/.
 
 import { Server, type Connection } from "partyserver"
 import type {
@@ -76,7 +76,7 @@ import { errorResponse, type ErrorCode } from "./errors"
 import { CallCounter, LIMIT_KEY_HEADER, busySeconds } from "./limits"
 import { EventSubs, webhookRequest, webhookUrl } from "./event-hooks"
 import type { Json } from "./mcp-core"
-import { type EventLog, type EventsFailure, type LoggedEvent, TASK_EVENT, eventParams, failure, isFailure, pollLog } from "./events"
+import { type EventLog, type EventsFailure, type LoggedEvent, TASK_EVENT, eventParams, failure, isFailure, pollLog, replayLog } from "./events"
 // Source of truth for the framework's "how to call tools" reference card
 // lives in the SDK so the constant doesn't drift between served bytes and
 // the doc the SDK template emits.
@@ -291,7 +291,7 @@ export class RelayServer extends Server<Env> {
   readonly db: SqlStorage | null
   // The results table exists (results()); false again once storage is wiped.
   resultsReady = false
-  // Events webhooks (SQLite-backed objects only). One principal per link: its id.
+  // Events webhooks and stream markers (SQLite-backed objects only). One principal per link: its id.
   readonly subs: EventSubs | null
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -307,6 +307,7 @@ export class RelayServer extends Server<Env> {
     this.subs = db ? new EventSubs({
       sql: db, env, ctx, counter: this.calls, name: TASK_EVENT,
       log: (link, task) => this.taskLog(link, task),
+      streamKey: (link) => `link:${this.sessionId}:${link}`,
       arm: () => this.rearm(),
     }) : null
     // The runtime answers the SDK's heartbeat itself, even while hibernated.
@@ -536,7 +537,7 @@ export class RelayServer extends Server<Env> {
     }
     this.appWs = null
     this.linkBuckets.clear()
-    // The links' webhooks hear that the session ended, before the wipe takes them.
+    // The links' webhooks and streams hear that the session ended, before the wipe takes them.
     this.subs?.end(null, SESSION_ENDED.error)
     this.meta = null
     this.failPending("App's WebSocket dropped")
@@ -711,9 +712,9 @@ export class RelayServer extends Server<Env> {
     }
   }
 
-  // /v1/t/<token>/_as_events/<poll|subscribe|unsubscribe>, POST {params, task}: what /mcp's events/* ask of
-  // a link. params are the MCP request's, checked again here (the path is reachable with the link alone).
-  // Answers {result} or {error} (an Events error).
+  // /v1/t/<token>/_as_events/<poll|subscribe|unsubscribe|stream>, POST {params, task}: what /mcp's events/*
+  // (and the stream object) ask of a link. params are the MCP request's, checked again here (the path is
+  // reachable with the link alone). Answers {result} or {error} (an Events error).
   private async handleEvents(op: string, body: string, linkId: string): Promise<Response> {
     const reply = (r: object | EventsFailure) => Response.json(isFailure(r) ? r : { result: r }, { headers: { "x-content-type-options": "nosniff" } })
     if (!this.db || !this.subs) return reply(failure("Unsupported", "this link's session is older than task.completed: it ends with the app; a new session has it", { feature: "event", value: TASK_EVENT }))
@@ -742,6 +743,11 @@ export class RelayServer extends Server<Env> {
         const url = webhookUrl(q.params?.delivery, this.env)
         if (isFailure(url)) return reply(url)
         return reply(await this.subs.unsubscribe(linkId, url, args) ? {} : failure("NotFound", "no such subscription (it expired, or was never made)", { kind: "subscription" }))
+      }
+      case "stream": {
+        const start = replayLog(log, p.cursor, p.maxAgeMs)
+        if (!isFailure(start)) this.subs.markStream(linkId)
+        return reply(start)
       }
       default:
         return errorResponse("not_found", "unknown internal path", 404)

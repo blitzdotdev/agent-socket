@@ -1,10 +1,12 @@
 // 77-events-limits — the MCP Events extension's limits, on a second relay
-// booted with small caps (EVENTS_SUBS_PER_SESSION=2,
+// booted with streams off and small caps (EVENTS_SUBS_PER_SESSION=2,
 // EVENTS_DELIVERIES_PER_MIN=3, GLOBAL_CALLS_PER_MIN=10: refused past 20 a minute):
 //   - Events polls, subscriptions, challenges and webhook deliveries count
 //     relay-wide: once the minute is spent a poll gets no events and
 //     nextPollMs (not an error), and a delivery waits for the next minute;
 //   - a subscription gets 3 deliveries a minute; the 4th waits, then comes;
+//   - with EVENTS_STREAM unset events/list offers no push, events/stream is
+//     Unsupported (deliveryMode push), and poll and webhook still work;
 //   - a 3rd webhook subscription in a session → ResourceExhausted.
 
 import { Assert } from "../lib/assert.mjs"
@@ -69,6 +71,13 @@ export default async function () {
     a.ok(b1 && wellSigned(b1, secret) && new Date(b1.at).getUTCSeconds() < 20, "B's delivery comes when the minute ends", { at: b1 && new Date(b1.at).toISOString() })
     const a4 = await hooks.waitFor((r) => r.path === "/a" && r.body?.data?.text === "a4", 30_000)
     a.ok(a4 && a4.at - fast[0].at >= 59_000, "A's 4th comes once its first is a minute old", { after: a4 && a4.at - fast[0].at })
+
+    // Streams are off here; poll and webhooks still work.
+    const types = result(await mcp(url, "events/list"))?.events
+    a.equal(types?.[0]?.delivery, ["poll", "webhook"], "events/list without EVENTS_STREAM: no push")
+    const st = await ev(sa, "events/stream")
+    a.ok(!st.stream && errCode(st) === CODES.Unsupported && st.json.error.data.feature === "deliveryMode" && st.json.error.data.value === "push", "events/stream → Unsupported, deliveryMode push", { r: st.json })
+    a.ok(result(await ev(sa, "events/poll", { cursor: "0" }))?.events.length > 0, "…events/poll still works")
 
     // 2 webhook subscriptions per session.
     a.ok(/^sub_/.test(result(await subscribe(sa, "/a2"))?.id ?? ""), "A's second subscription")

@@ -1,10 +1,13 @@
-// Events webhooks (events/subscribe), kept in a session's own object
-// (AppSession, RelayServer) in two tables, made at the first subscription and
-// wiped with the session:
+// Events webhooks (events/subscribe), and the stream markers, kept in a
+// session's own object (AppSession, RelayServer) in two tables, made at the
+// first subscription and wiped with the session:
 //
 //   event_subs        a webhook subscription: id (derived from principal, url, name,
 //                     arguments), url, the client's whsec_ secret (and the one it
-//                     replaced, for the rotation grace), expiry
+//                     replaced, for the rotation grace), expiry; or a stream marker
+//                     ("stream:<principal>", `starts` counting its streams' starts):
+//                     events of that principal go to the shared stream object
+//                     (event-streams.ts) while it has a stream
 //   event_deliveries  a delivery to retry: (subscription, position, webhook-id, attempt, due)
 //
 // A delivery is a POST from the session's object when the event is written,
@@ -28,6 +31,7 @@ import { envNum, publicUrlProblem } from "./app-manifest"
 import { readBodyCapped } from "./body"
 import { type CallCounter, busySeconds } from "./limits"
 import { type EventLog, type EventParams, type EventsFailure, type LoggedEvent, failure, occurrence, replayLog } from "./events"
+import { type Published, endStreams, publish } from "./event-streams"
 
 const DEFAULT_TTL_MS = 3_600_000
 const MIN_TTL_MS = 60_000
@@ -134,7 +138,7 @@ async function verify(url: string, secret: string, subId: string): Promise<Categ
 
 type SubRow = {
   id: string; kind: string; principal: string; match: string | null; url: string; secret: string
-  old_secret: string | null; old_until: number | null; expires: number; last_error: string | null; failed_since: number | null
+  old_secret: string | null; old_until: number | null; expires: number; last_error: string | null; failed_since: number | null; starts: number
 }
 
 /** What a session's object gives its subscriptions. */
@@ -147,11 +151,13 @@ export interface HookHost {
   readonly name: string
   /** The log a subscription sees. */
   log(principal: string, match: string | null): EventLog
+  /** The shared stream object's key for a principal's streams. */
+  streamKey(principal: string): string
   /** Set the object's alarm again: its own deadline or nextDue(), whichever is sooner. */
   arm(): void
 }
 
-/** A session object's webhook subscriptions. */
+/** A session object's webhook subscriptions and stream markers. */
 export class EventSubs {
   private ready: boolean | null = null
   // Attempts per subscription in the last minute; memory only, so an evicted object lets a few more through.
@@ -161,7 +167,7 @@ export class EventSubs {
 
   constructor(private readonly host: HookHost) {}
 
-  /** Whether the tables exist: false until the first subscription, so other events cost one lookup. */
+  /** Whether the tables exist: false until the first subscription or stream, so other events cost one lookup. */
   private exists(): boolean {
     this.ready ??= this.host.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'event_subs'").toArray().length > 0
     return this.ready
@@ -173,7 +179,7 @@ export class EventSubs {
       sql.exec(`CREATE TABLE IF NOT EXISTS event_subs (
         id TEXT PRIMARY KEY, kind TEXT NOT NULL, principal TEXT NOT NULL, match TEXT,
         url TEXT NOT NULL DEFAULT '', secret TEXT NOT NULL DEFAULT '', old_secret TEXT, old_until INTEGER,
-        expires INTEGER NOT NULL, last_error TEXT, failed_since INTEGER
+        expires INTEGER NOT NULL, last_error TEXT, failed_since INTEGER, starts INTEGER NOT NULL DEFAULT 0
       )`)
       sql.exec("CREATE TABLE IF NOT EXISTS event_deliveries (sub TEXT NOT NULL, seq INTEGER NOT NULL, msg TEXT NOT NULL, attempt INTEGER NOT NULL, due INTEGER NOT NULL, PRIMARY KEY (sub, seq))")
       sql.exec("CREATE INDEX IF NOT EXISTS event_deliveries_due ON event_deliveries (due)")
@@ -261,26 +267,48 @@ export class EventSubs {
     return this.ensure().exec("DELETE FROM event_subs WHERE id = ? AND kind = 'webhook' RETURNING id", id).toArray().length > 0
   }
 
-  /** A new event of `principal` (matching `match`): to its webhooks now. */
+  /** A new event of `principal` (matching `match`): to its webhooks now, and to the shared stream object if it has a stream. */
   emit(principal: string, match: string | null, e: LoggedEvent): void {
     if (!this.exists()) return
-    const rows = this.ensure().exec<SubRow>("SELECT * FROM event_subs WHERE principal = ? AND (match IS NULL OR match = ?) AND expires > ?", principal, match, Date.now()).toArray()
-    for (const row of rows) this.later(this.send(row, e, 0, messageId()))
+    const now = Date.now()
+    // A stream marker has no match: the stream object filters each stream.
+    const rows = this.ensure().exec<SubRow>("SELECT * FROM event_subs WHERE principal = ? AND (match IS NULL OR match = ?) AND (kind = 'stream' OR expires > ?)", principal, match, now).toArray()
+    for (const row of rows) {
+      if (row.kind === "webhook") this.later(this.send(row, e, 0, messageId()))
+      else this.later(this.toStreams(principal, row.starts, [{ seq: e.seq, match, event: e }]))
+    }
+  }
+
+  private async toStreams(principal: string, starts: number, events: Published[]): Promise<void> {
+    // No stream for it any more (closed, or the stream object restarted): stop sending. Unless a stream
+    // started meanwhile (its start counted after this was sent): then the marker is that stream's.
+    if (!(await publish(this.host.env, this.host.streamKey(principal), events)) && this.exists()) {
+      this.ensure().exec("DELETE FROM event_subs WHERE id = ? AND starts = ?", `stream:${principal}`, starts)
+    }
+  }
+
+  /** A stream starts for `principal`: its events go to the shared stream object from now on. */
+  markStream(principal: string): void {
+    // Stream markers have no expiry of their own: they go when the stream object says it has no stream, or with the session.
+    this.ensure().exec("INSERT INTO event_subs (id, kind, principal, expires, starts) VALUES (?, 'stream', ?, 0, 1) ON CONFLICT (id) DO UPDATE SET starts = starts + 1", `stream:${principal}`, principal)
   }
 
   /**
-   * The subscriptions of `principal` (null: all) end: a signed terminated envelope to each, best effort.
-   * Synchronous up to the sends, so it can run before a wipe.
+   * The subscriptions of `principal` (null: all) end: a signed terminated envelope to each webhook, best
+   * effort, and the stream object ends their streams. Synchronous up to the sends, so it can run before a wipe.
    */
   end(principal: string | null, error: { code: number; message: string }): void {
     if (!this.exists()) return
     const rows = this.ensure().exec<SubRow>(`SELECT * FROM event_subs WHERE ${principal === null ? "1" : "principal = ?"}`, ...(principal === null ? [] : [principal])).toArray()
     if (!rows.length) return
     const body = JSON.stringify({ type: "terminated", error })
+    const keys: string[] = []
     for (const row of rows) {
+      if (row.kind === "stream") { keys.push(this.host.streamKey(row.principal)); continue }
       if (row.expires <= Date.now()) continue
       this.later((async () => { if (await this.host.counter.take()) await post(row.url, this.secrets(row), row.id, messageId("terminated"), body) })())
     }
+    if (keys.length) this.later(endStreams(this.host.env, keys, error))
     for (const row of rows) {
       this.ensure().exec("DELETE FROM event_deliveries WHERE sub = ?", row.id)
       this.ensure().exec("DELETE FROM event_subs WHERE id = ?", row.id)

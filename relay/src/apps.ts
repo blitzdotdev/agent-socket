@@ -12,7 +12,7 @@
 //        resources/list, resources/read       ui://<name>/app: the loader, with _meta.ui.csp and .domain
 //        tasks/get, tasks/update, tasks/cancel
 //        events/* (2026-07-28)                app.event {session}: the listen tool's wake events by the
-//                                             Events extension (poll, webhook; events.ts)
+//                                             Events extension (poll, webhook, stream; events.ts)
 //   POST /apps/<host>/s/<session>/event      the page posts {kind, text?, data?} (text/plain JSON)
 //   GET  /apps/<host>/s/<session>/state      the page asks {listening}
 //   GET  /apps/runtime.js                     the SDK's MCP App transport, a static asset (relay/public)
@@ -319,6 +319,7 @@ async function appEventTarget(app: App, args: { [k: string]: Json }): Promise<Ev
     poll: (p) => stub.pollEvents(app.host, made, p),
     subscribe: (p, hook) => stub.subscribeEvents(app.host, made, session, p, hook),
     unsubscribe: (url) => stub.unsubscribeEvents(app.host, made, session, url),
+    stream: { kind: "app", session, host: app.host, made },
   }
 }
 

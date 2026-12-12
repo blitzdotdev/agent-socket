@@ -50,7 +50,10 @@ export interface Env {
   // Harness only, and only with DEBUG=1: app hosts may be 127.0.0.1:<port> over http.
   APP_PAGE_ORIGINS?: string        // exact page origins of MCP Apps hosts beyond the known ones, comma-separated
   APP_DEV_LOCALHOST?: string
-  // The MCP Events extension (events.ts).
+  // The MCP Events extension (events.ts): one object holds every open stream (event-streams.ts).
+  EVENT_STREAMS: DurableObjectNamespace<import("./event-streams").EventStreams>
+  EVENTS_STREAM?: string              // "1": offer push delivery (events/stream); off otherwise
+  EVENTS_MAX_STREAMS?: string         // open streams on the relay at once (10000)
   EVENTS_SUBS_PER_SESSION?: string    // webhook subscriptions per session (50)
   EVENTS_DELIVERIES_PER_MIN?: string  // webhook delivery attempts per subscription per minute (600)
 }

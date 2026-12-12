@@ -3,8 +3,8 @@
 // apps.ts checks it before it reaches this object). Open and listen store
 // nothing; the table is made by the page's first event (the worker counts it
 // against the page's address; a listen before it waits in memory), or by an
-// Events webhook subscription, which must be stored (event-hooks.ts: its own
-// tables, wiped with the session). It holds the session's event stream
+// Events webhook subscription or stream, which must be stored (event-hooks.ts:
+// its own tables, wiped with the session). It holds the session's event stream
 // in one table:
 //
 //   events (seq INTEGER PRIMARY KEY, kind TEXT, data TEXT, at INTEGER)
@@ -24,7 +24,7 @@
 // `until` hasn't passed. The poller runs on Anthropic's side and keeps polling
 // when the person's tab closes, so no poll writes anything. The wake events are
 // also the Events extension's app.event (events.ts): a cursor is a seq, a poll
-// reads, and each new one goes to the session's webhooks.
+// reads, and each new one goes to the session's webhooks and streams.
 //
 // Limits (vars; 0 turns one off): APP_EVENTS_PER_MIN page events a minute;
 // a rolling window of APP_EVENTS_MAX page events (200) and APP_SESSION_MAX_BYTES
@@ -38,7 +38,8 @@ import type { Json } from "./mcp-core"
 import { envNum } from "./app-manifest"
 import { CallCounter, busySeconds } from "./limits"
 import { EventSubs, type WebhookRequest } from "./event-hooks"
-import { APP_EVENT, type EventLog, type EventParams, type EventsFailure, type LoggedEvent, type PollResult, busyPoll, failure, pollLog } from "./events"
+import type { StreamStart } from "./event-streams"
+import { APP_EVENT, type EventLog, type EventParams, type EventsFailure, type LoggedEvent, type PollResult, busyPoll, failure, pollLog, replayLog } from "./events"
 
 export const WAKE_KINDS = ["opened", "action", "message", "result"] as const
 export const PAGE_KINDS = ["host", ...WAKE_KINDS] as const
@@ -67,12 +68,13 @@ export class AppSession extends DurableObject<Env> {
   // (open and listen are called from the chat's servers). The agent's polls
   // keep the object, and so this, in memory; a listen task waits from seq 0.
   private early: { until: number; task: boolean } | null = null
-  // Polls, subscriptions and webhook deliveries count against the relay-wide request count.
+  // Polls, subscriptions, streams and webhook deliveries count against the relay-wide request count.
   private readonly counter = new CallCounter(this.env)
-  // Webhook subscriptions. One principal: the session (its id is the credential).
+  // Webhook subscriptions and the stream marker. One principal: the session (its id is the credential).
   private readonly subs = new EventSubs({
     sql: this.ctx.storage.sql, env: this.env, ctx: this.ctx, counter: this.counter, name: APP_EVENT,
     log: () => this.eventLog(),
+    streamKey: () => `app:${this.ctx.id.toString()}`,
     arm: () => this.arm(),
   })
 
@@ -294,7 +296,7 @@ export class AppSession extends DurableObject<Env> {
       return
     }
     this.host = null
-    // Anyone still waiting hears that the session ended; so do its webhooks.
+    // Anyone still waiting hears that the session ended; so do its webhooks and streams.
     for (const ws of this.ctx.getWebSockets("wait")) this.answer(ws, null)
     this.subs.end(null, ENDED.error)
     // deleteAll() leaves the alarm in place before compatibility date 2026-02-24.
@@ -352,5 +354,17 @@ export class AppSession extends DurableObject<Env> {
     if (gone) return gone
     if (!(await this.counter.take())) return busy()
     return (await this.subs.unsubscribe("", url, { session })) ? {} : failure("NotFound", "no such subscription (it expired, or was never made)", { kind: "subscription" })
+  }
+
+  /** The shared stream object starts a stream (event-streams.ts): from here on, events go there too. */
+  async streamStart(host: string, made: number, at: { cursor: number | null; maxAgeMs: number | null }): Promise<StreamStart | EventsFailure> {
+    const gone = this.gone(host, made)
+    if (gone) return gone
+    if (!(await this.counter.take())) return busy()
+    const start = replayLog(this.eventLog(), at.cursor, at.maxAgeMs)
+    if ("error" in start) return start
+    this.begin(host)
+    this.subs.markStream("")
+    return start
   }
 }
