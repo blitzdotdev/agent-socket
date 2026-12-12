@@ -46,8 +46,8 @@ const BOOT_VARS = {
 
 async function bootMainRelay() {
   const port = process.env.HARNESS_PORT ? parseInt(process.env.HARNESS_PORT, 10) : undefined
-  // HARNESS_ENV=production runs the production config, whose Durable Object
-  // class is key-value backed (the top level is SQLite backed).
+  // HARNESS_ENV=production runs the production config: sessions on
+  // SessionServer, and RelayServer (key-value backed) as RELAY_OLD (72).
   const { url, log } = await bootRelay({
     vars: BOOT_VARS,
     port,

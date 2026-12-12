@@ -65,12 +65,16 @@
     // repeated here; keep both copies in sync.
     "production": {
       "name": "agent-socket-relay",
-      // The hosted relay's class was created key-value backed; a migration
-      // can't change that, so production keeps its original v1 migration.
+      // The hosted relay's RelayServer was created key-value backed, and a
+      // class can't change its storage backend. v4 adds SessionServer (the
+      // same code, SQLite-backed) for new sessions; RelayServer stays bound
+      // as RELAY_OLD while the sessions it holds drain. A later v5 deletes it
+      // (relay/README.md, "Session classes").
       "migrations": [
         { "tag": "v1", "new_classes": ["RelayServer"] },
         { "tag": "v2", "new_sqlite_classes": ["LimitsServer"] },
-        { "tag": "v3", "new_sqlite_classes": ["AppSession", "AppHost"] }
+        { "tag": "v3", "new_sqlite_classes": ["AppSession", "AppHost"] },
+        { "tag": "v4", "new_sqlite_classes": ["SessionServer"] }
       ],
       // agentsocket.dev is canonical; aisocket.dev is an alias on the same Worker.
       "routes": [
@@ -81,7 +85,8 @@
       ],
       "durable_objects": {
         "bindings": [
-          { "name": "RELAY", "class_name": "RelayServer" },
+          { "name": "RELAY", "class_name": "SessionServer" },
+          { "name": "RELAY_OLD", "class_name": "RelayServer" },
           { "name": "APP_SESSION", "class_name": "AppSession" },
           { "name": "APP_HOST", "class_name": "AppHost" },
           { "name": "LIMITS", "class_name": "LimitsServer" }
