@@ -207,7 +207,12 @@ What `/mcp` adds, with a non-empty list:
 - The manifest is fetched and cached as for `/apps/<host>/mcp`. If its `name` isn't the listed one, or its `open.name` isn't `open_<name>`, the app is left out of the lists and its requests get `-32603` saying so.
 - The page endpoints of an approved app also accept the page origin of `/mcp`'s connector URL.
 
-`/apps/<host>/mcp` stays open to any host, approved or not, with no pin.
+`/apps/<host>/mcp` stays open to any host, approved or not, with no pin. Two settings for a relay that serves only its own apps:
+
+- **`APPS=only`**: the app door alone. Everything under `/v1/` (sessions, links, `/v1/feedback`) answers `404`, and `/mcp` has no link tools, no `feedback` tool and no `task.completed`: only the approved apps, to clients that show MCP Apps.
+- **`DIRECT_APPS=off`**: no per-app connector. Every `/apps/<host>/mcp` answers `404`, the approved apps' too: they are reached through `/mcp`, where their script is pinned and only clients that show MCP Apps see them. An approved app's page endpoints and `script.js` stay; any other host's `/apps/<host>/…` answers `404`.
+
+Both are off unless set. agentsocket.dev sets neither.
 
 ### The event stream
 

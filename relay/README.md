@@ -70,6 +70,8 @@ The Cloudflare Worker and Durable Object behind agentsocket.dev. Apps hold a Web
 | `EVENTS_DELIVERIES_PER_MIN` | 600 | Webhook delivery attempts per subscription in a minute; more wait. `0`: no limit. |
 | `EVENTS_SESSION_DELIVERIES_PER_MIN` | 600 | …and per session object, all its subscriptions together. `0`: no limit. |
 | `APPS_JSON` | unset | The approved apps as a JSON array, replacing `apps.json` ([below](#approved-apps)). Checked on the first request that reads it; an invalid one makes `/mcp` and `/apps/*` answer `500` with the reason. |
+| `APPS` | unset | `only`: serve the app door alone. `/v1/*` answers `404`, and `/mcp` serves only the approved apps (no link tools, no `feedback`, no `task.completed`). |
+| `DIRECT_APPS` | unset | `off`: no per-app connector. Every `/apps/<host>/mcp` answers `404`, the approved apps' too (they are reached through `/mcp`); their page endpoints and `script.js` stay. |
 | `MCP_TASK_SECRET` | unset (a secret) | Seals MCP task ids and app session ids. Without it `/mcp` offers no tasks and app mode answers an error. |
 | `DEBUG` | unset | `1` enables `/_debug/*`, `?force_session=` on `/v1/_ws` and extra logging. Local only: set it in `.dev.vars`, never in `wrangler.jsonc`. |
 | `APP_DEV_LOCALHOST` | unset | With `DEBUG=1`, `1` lets app hosts be `127.0.0.1:<port>` or `localhost:<port>` over http (the harness). Never in production. |

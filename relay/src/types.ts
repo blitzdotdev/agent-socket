@@ -51,6 +51,10 @@ export interface Env {
   FEEDBACK_MAX_DB_BYTES?: string     // past this database size new feedback is refused (2000000000); 0 = no limit
   // The approved apps the generic /mcp serves (app-list.ts): a JSON array that replaces relay/apps.json.
   APPS_JSON?: string
+  // Self-hosting: "only" serves the app door alone (/v1/* answers 404; /mcp has no link tools).
+  APPS?: string
+  // "off": no per-app connector (/apps/<host>/mcp answers 404); the approved apps are reached through /mcp.
+  DIRECT_APPS?: string
   // Harness only, and only with DEBUG=1: app hosts may be 127.0.0.1:<port> over http.
   APP_PAGE_ORIGINS?: string        // exact page origins of MCP Apps hosts beyond the known ones, comma-separated
   APP_DEV_LOCALHOST?: string

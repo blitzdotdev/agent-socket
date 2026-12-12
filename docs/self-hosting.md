@@ -48,10 +48,30 @@ Add a route at the top level of `relay/wrangler.jsonc`. The zone must be on the 
 
 Then deploy as above.
 
+### One connector for your own apps
+
+To give people one connector for your apps, say `https://example.com/mcp`, while the rest of `example.com` stays your site:
+
+1. List your apps in `relay/apps.json` (or the `APPS_JSON` var): their manifest name, host and the hash of their script. See [relay/README.md](../relay/README.md#approved-apps).
+2. Route only the relay's paths to the Worker, at the top level of `relay/wrangler.jsonc`:
+
+   ```jsonc
+   "routes": [
+     { "pattern": "example.com/mcp", "zone_name": "example.com" },
+     { "pattern": "example.com/apps/*", "zone_name": "example.com" }
+   ],
+   ```
+
+   `/apps/*` carries the pages' events, the pinned script and `/apps/runtime.js`. Everything else on the domain is served as before.
+3. In `vars`, set `"APPS": "only"` (no links: `/v1/*` answers 404, and `/mcp` lists only your apps) and `"DIRECT_APPS": "off"` (no per-app connector, so the relay serves only the apps on your list), and set `MCP_TASK_SECRET` as above.
+4. Deploy, and add `https://example.com/mcp` as a connector in a chat that shows MCP Apps (claude.ai: Settings, Connectors, Add custom connector). Its tools are `open_<name>` and `<name>_listen` for each app; a chat that doesn't show MCP Apps sees none.
+
+Each setting works alone: without `APPS=only` the same `/mcp` also has the link tools (route `/v1/*` too then); without `DIRECT_APPS=off`, `/apps/<host>/mcp` serves any app host, as agentsocket.dev does.
+
 ### Things to check
 
 - `ratelimits[0].namespace_id` (`48001`) must be unique within your Cloudflare account. Change it if another Worker already uses that number.
-- Settings are in `vars`: `HEARTBEAT_TIMEOUT_MS`, `RESUME_GRACE_MS` (how long a dropped session is held, 24 h by default), the stored results' `RESULTS_PER_HOUR`, `RESULT_BYTES_PER_HOUR` and `RESULT_KEEP_MS`, the `APP_*` limits of apps inside an AI chat, and MCP Events' `EVENTS_*` (streams are off unless `EVENTS_STREAM` is `1`). Optional limits, off unless set: `SESSIONS_PER_IP_DAY`, `LIVE_SESSIONS_PER_IP`, `LINK_CALLS_PER_SEC`, `LINK_CALL_BURST`, and the relay-wide `GLOBAL_SESSIONS_PER_MIN`, `GLOBAL_CALLS_PER_MIN` and `GLOBAL_DELIVERIES_PER_MIN` (alerts to an optional `ALERT_WEBHOOK_URL` secret, a Discord webhook; see [Limits](protocol.md#limits)). See [relay/README.md](../relay/README.md).
+- Settings are in `vars`: `HEARTBEAT_TIMEOUT_MS`, `RESUME_GRACE_MS` (how long a dropped session is held, 24 h by default), the stored results' `RESULTS_PER_HOUR`, `RESULT_BYTES_PER_HOUR` and `RESULT_KEEP_MS`, the `APP_*` limits of apps inside an AI chat, the approved apps (`APPS_JSON`, `APPS`, `DIRECT_APPS`; above), and MCP Events' `EVENTS_*` (streams are off unless `EVENTS_STREAM` is `1`). Optional limits, off unless set: `SESSIONS_PER_IP_DAY`, `LIVE_SESSIONS_PER_IP`, `LINK_CALLS_PER_SEC`, `LINK_CALL_BURST`, and the relay-wide `GLOBAL_SESSIONS_PER_MIN`, `GLOBAL_CALLS_PER_MIN` and `GLOBAL_DELIVERIES_PER_MIN` (alerts to an optional `ALERT_WEBHOOK_URL` secret, a Discord webhook; see [Limits](protocol.md#limits)). See [relay/README.md](../relay/README.md).
 - The `AppSession` and `AppHost` classes come with migration `v3` in `relay/wrangler.jsonc` (both the top level and `production`); `wrangler deploy` applies it. It follows `v2` (the per-address limits' `LimitsServer`): deploy `v2` first, since wrangler skips a migration whose tag comes before one already applied. Apps inside an AI chat need `MCP_TASK_SECRET`: it seals their session and listen-task ids, and without it app mode answers an error. `EventStreams` comes with migration `v5` (both configs; `v4` is the hosted relay's own).
 - The Worker also exports `SessionServer`, the class the hosted relay moved its sessions to because its `RelayServer` is key-value-backed ([relay/README.md](../relay/README.md#session-classes)). The top level doesn't bind it and has no `RELAY_OLD`: a self-hosted relay's `RelayServer` is SQLite-backed already, so there is nothing to change.
 - Sessions are kept in Durable Object storage while they last, so the relay bills for storage and an alarm per session as well as requests; an idle session hibernates and costs no duration. Each session's storage is deleted when it ends.

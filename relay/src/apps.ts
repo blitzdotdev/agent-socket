@@ -28,7 +28,8 @@
 // listed to clients that show MCP Apps. Their page loads the app's script
 // pinned to the approved hash. Every app-mode request counts toward the
 // relay-wide request count, and every new session toward the relay-wide new
-// sessions (limits.ts).
+// sessions (limits.ts). Settings: DIRECT_APPS=off answers 404 on every
+// /apps/<host>/mcp (the approved apps are reached through /mcp only).
 
 import type { Env } from "./types"
 import { errorResponse } from "./errors"
@@ -64,6 +65,10 @@ export async function handleApps(req: Request, env: Env): Promise<Response> {
   if (!appOrigin(host, env)) return errorResponse("not_found", `not an app host: ${host.slice(0, 80)} (a lowercase domain name, like example.com)`, 404)
   let approved: ApprovedApp | undefined
   try { approved = approvedApps(env).find((a) => a.host === host) } catch (e) { return errorResponse("internal_error", String(e instanceof Error ? e.message : e), 500) }
+  // DIRECT_APPS=off: no per-app connector, approved or not; an approved app's page still needs its script and endpoints.
+  if (env.DIRECT_APPS === "off" && (m[2] || !approved)) {
+    return errorResponse("not_found", `this relay serves apps only through ${url.origin}/mcp${approved ? ` (${approved.name} is there)` : ", and only the ones it approved"}`, 404)
+  }
   const serverUrl = `${url.origin}/apps/${host}/mcp`
   if (m[2]) return appMcp(req, env, host, serverUrl)
   if (m[3]) return approved ? pinnedScript(env, approved) : errorResponse("not_found", `${host} isn't an app this relay approved`, 404)

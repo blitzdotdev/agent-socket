@@ -1,6 +1,6 @@
 // 80-approved-apps — the approved apps (relay/src/app-list.ts) on the generic
-// /mcp, and app mode under the relay-wide caps, on relays this scenario boots
-// with an APPS_JSON list:
+// /mcp, app mode under the relay-wide caps, and the self-host settings, on
+// relays this scenario boots with an APPS_JSON list:
 //   A  the example app (examples/mcp-app) approved with its script's hash, a
 //      second app approved with a hash its script doesn't have, and a third
 //      whose manifest no longer matches its approval:
@@ -19,6 +19,7 @@
 //      so exactly), link-only /mcp requests don't; new app sessions toward
 //      GLOBAL_SESSIONS_PER_MIN, the address keeping its place when refused;
 //      alerts, and refused past twice each cap.
+//   C  APPS=only and DIRECT_APPS=off.
 //   D  a list whose tool names clash: /mcp and /apps/* answer 500 with the reason.
 //   The main relay (relay/apps.json, empty): /mcp is as before.
 
@@ -60,9 +61,10 @@ export default async function () {
   }).listen(hookPort, "127.0.0.1")
   // Booted together, each with its own ports (wrangler's default inspector port would clash).
   const boot = async (vars) => bootRelay({ vars: { ...VARS, ...vars }, port: await freePort(), inspectorPort: await freePort() })
-  const [A, B, D] = await Promise.all([
+  const [A, B, C, D] = await Promise.all([
     boot({ APPS_JSON: JSON.stringify(list) }),
     boot({ APPS_JSON: JSON.stringify([list[0]]), GLOBAL_CALLS_PER_MIN: "20", GLOBAL_SESSIONS_PER_MIN: "2", APP_SESSIONS_PER_ADDRESS_HOUR: "5", ALERT_WEBHOOK_URL: `http://127.0.0.1:${hookPort}/hook` }),
+    boot({ APPS_JSON: JSON.stringify([list[0]]), APPS: "only", DIRECT_APPS: "off" }),
     boot({ APPS_JSON: JSON.stringify([approve("x_listen", "a.example.com"), approve("open_x", "b.example.com")]) }),
   ])
 
@@ -233,12 +235,32 @@ export default async function () {
     ]
     for (const [re, what] of want) a.ok(alerts.some((t) => re.test(t)), `alert: ${what}`, { alerts })
 
+    // ── C: APPS=only, DIRECT_APPS=off ──
+    for (const [p, init] of [["/v1/_ws", {}], ["/v1/t/as_00000000_0000000000000000000000/agents.md", {}], ["/v1/feedback", { method: "POST", body: "hi" }]]) {
+      const r = await fetch(`${C.url}${p}`, init)
+      a.ok(r.status === 404 && /serves only apps inside an AI chat/.test((await r.json()).error?.message), `APPS=only: ${p} → 404, saying why`)
+    }
+    const cm = mcpClient(`${C.url}/mcp`)
+    a.equal(names(await cm.modern("tools/list")), [], "APPS=only: no link tools (and no app tools without UI)")
+    a.equal(names(await cm.modern("tools/list", {}, { meta: uiMeta() })), ["open_counter", "counter_listen"], "APPS=only with UI: the approved app only")
+    const cDisc = (await cm.modern("server/discover")).json?.result
+    a.ok(!/agents_md/.test(cDisc.instructions) && /open_<name>/.test(cDisc.instructions), "APPS=only: the instructions are about apps only", { cDisc })
+    a.equal((await cm.modern("tools/call", { name: "agents_md", arguments: { link: "x" } }, { meta: uiMeta() })).json?.error?.code, -32602, "APPS=only: agents_md is an unknown tool")
+    a.equal(eventTypes(await cm.modern("events/list", {}, { meta: uiMeta() })), ["app.event"], "APPS=only: no task.completed")
+    for (const host of [counter.host, "example.com"]) {
+      const r = await appClient(host, C.url).modern("tools/list")
+      a.ok(r.status === 404 && /serves apps only through/.test(r.json?.error?.message), `DIRECT_APPS=off: /apps/${host}/mcp → 404`, { r: r.json })
+    }
+    const cs = (await cm.call("open_counter", {}, { meta: uiMeta() })).structuredContent.session
+    a.equal((await postEvent(counter.host, cs, { kind: "opened" }, { base: C.url, origin: sandboxOrigin(`${C.url}/mcp`) })).status, 200, "DIRECT_APPS=off: an approved app's page endpoints still work")
+    a.equal((await fetch(`${C.url}/apps/${counter.host}/script.js`)).status, 200, "…and its pinned script")
+
     // ── D: a list whose tool names clash ──
     const clash = await mcpClient(`${D.url}/mcp`).modern("tools/list")
     a.ok(clash.status === 500 && /app 2 \(open_x\): its tool open_x_listen is also x_listen's/.test(clash.json?.error?.message), "a clash in the list: /mcp answers 500 with the reason", { r: clash.json })
     a.equal((await appClient("a.example.com", D.url).modern("tools/list")).status, 500, "…and so does /apps/*")
   } finally {
-    await Promise.all([A, B, D].map((r) => r.stop()))
+    await Promise.all([A, B, C, D].map((r) => r.stop()))
     await Promise.all([counter, second, renamed].map((s) => s.close()))
     hook.close()
   }

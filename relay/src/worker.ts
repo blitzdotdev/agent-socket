@@ -17,6 +17,9 @@
 //                                                and the approved apps (app-list.ts) to clients that show MCP Apps
 //   *    /apps/<host>/…                       → app mode: an app inside an AI chat (apps.ts); /apps/runtime.js is a static asset
 //
+// APPS=only (self-hosting) serves the app door alone: everything under /v1/
+// answers 404, and /mcp serves only the approved apps.
+//
 // The WS upgrade mints a random session-id at the edge and routes to
 // idFromName(sessionId); the DO reads it back as `this.name`. A resume names
 // its session in ?session=; the session-id is public (it's in every agent
@@ -51,6 +54,10 @@ const worker = {
     const pathname = url.pathname
 
     if (pathname === "/download") return Response.redirect(EXTENSION_DOWNLOAD_URL, 302)
+
+    if (env.APPS === "only" && pathname.startsWith("/v1/")) {
+      return errorResponse("not_found", `this relay serves only apps inside an AI chat, at ${url.origin}/mcp: it has no links`, 404)
+    }
 
     // MCP tools for agents whose harness blocks web requests; each call is
     // sent back through this same routing as /v1/t/<token>/….

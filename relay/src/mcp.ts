@@ -19,7 +19,7 @@
 // /apps/<host>/mcp (appDoor): open_<name> and <name>_listen in tools/list, their
 // cards as resources, and app.event. tools/list and resources/list name them
 // only to clients that show MCP Apps (declaresUi, mcp-core.ts); the others
-// see the link tools as before.
+// see the link tools as before. With APPS=only the link tools are gone.
 
 import type { Env } from "./types"
 import { type Content, type Json, type McpServer, pullImages, RELAY_HOSTS, type Rpc, TASKS_EXT, UI_EXT, UI_MIME, declaresUi, offersTasks, openTaskId, rpcError, rpcResult, sealTaskId, serveMcp, taskKey, taskShape } from "./mcp-core"
@@ -106,6 +106,7 @@ export async function handleMcp(req: Request, forward: Forward, env: Env): Promi
   const origin = new URL(req.url)
   let apps: AppDoor | null
   try { apps = appDoor(req, env) } catch (e) { return errorResponse("internal_error", String(e instanceof Error ? e.message : e), 500) }
+  const linkDoor = env.APPS !== "only"
   // resource_link exists from protocol 2025-06-18 on; older clients (which send
   // no MCP-Protocol-Version header) get the URL as text only.
   const links = (req.headers.get("mcp-protocol-version") ?? "") >= "2025-06-18"
@@ -118,31 +119,33 @@ export async function handleMcp(req: Request, forward: Forward, env: Env): Promi
   const extensions = { ...(key ? { [TASKS_EXT]: {} } : {}), ...(apps ? { [UI_EXT]: { mimeTypes: [UI_MIME] } } : {}) }
   const server: McpServer = {
     serverInfo: SERVER_INFO,
-    instructions: [INSTRUCTIONS, apps && APP_INSTRUCTIONS].filter(Boolean).join("\n\n"),
+    instructions: [linkDoor && INSTRUCTIONS, apps && APP_INSTRUCTIONS].filter(Boolean).join("\n\n"),
     capabilities: { tools: {}, ...(apps ? { resources: {} } : {}), ...(Object.keys(extensions).length ? { extensions } : {}) },
     uiSessions: !!apps,
     answer: async (m) => {
-      if (apps?.owns(m)) return apps.answer(m, declaresUi(req, m), TOOLS)
-      return answer(m, origin, forward, key, links, client)
+      const tools = linkDoor ? TOOLS : []
+      if (apps?.owns(m)) return apps.answer(m, declaresUi(req, m), tools)
+      return answer(m, tools, origin, forward, key, links, client)
     },
     events: (m) => {
       const ui = !!apps && declaresUi(req, m)
-      const types = [TASK_EVENT_TYPE, ...(ui ? [apps!.eventType] : [])]
+      const types = [...(linkDoor ? [TASK_EVENT_TYPE] : []), ...(ui ? [apps!.eventType] : [])]
       return answerEvents(m, env, types, (name, args) => name === TASK_EVENT ? taskEventTarget(m, args, origin, forward, key) : apps!.eventTarget(args), { host: origin.host, ip: client["cf-connecting-ip"] ?? "" })
     },
   }
   return serveMcp(req, async () => server)
 }
 
-async function answer(m: Rpc, origin: URL, forward: Forward, key: CryptoKey | null, links: boolean, client: Record<string, string>): Promise<object> {
+// tools: the link tools this relay serves (none with APPS=only).
+async function answer(m: Rpc, tools: typeof TOOLS, origin: URL, forward: Forward, key: CryptoKey | null, links: boolean, client: Record<string, string>): Promise<object> {
   const id = m.id ?? null
   switch (m.method) {
     case "tools/list":
-      return rpcResult(id, { tools: TOOLS })
+      return rpcResult(id, { tools })
     case "tools/call": {
       const name = m.params?.name
       const args = (m.params?.arguments ?? {}) as { [k: string]: Json }
-      if (!TOOLS.some((t) => t.name === name)) return rpcError(id, -32602, `unknown tool: ${String(name)}`)
+      if (!tools.some((t) => t.name === name)) return rpcError(id, -32602, `unknown tool: ${String(name)}`)
       if (!args || typeof args !== "object" || Array.isArray(args)) return rpcError(id, -32602, "arguments must be an object")
       try {
         return rpcResult(id, await callTool(String(name), args, origin, forward, { taskKey: key && offersTasks(m) ? key : null, links, client }))
@@ -154,7 +157,7 @@ async function answer(m: Rpc, origin: URL, forward: Forward, key: CryptoKey | nu
     case "tasks/get":
     case "tasks/update":
     case "tasks/cancel": {
-      const task = key ? await openLinkTask(m.params?.taskId, key) : null
+      const task = key && tools.length ? await openLinkTask(m.params?.taskId, key) : null
       if (!task) return rpcError(id, -32602, `unknown task: ${String(m.params?.taskId).slice(0, 80)}`)
       // Nothing here ever waits for input, so an update has nothing to do.
       if (m.method === "tasks/update") return rpcResult(id, { resultType: "complete" })
