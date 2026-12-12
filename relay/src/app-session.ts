@@ -163,7 +163,43 @@ export class AppSession extends DurableObject<Env> {
     }
     const seq = this.append(kind, data)
     this.trim()
+    if ((WAKE_KINDS as readonly string[]).includes(kind)) this.answerWaits()
     return { ok: true, seq, listening }
+  }
+
+  // ── Waits (a listen without MCP tasks) ──
+  // The Worker holds the agent's call and waits on a WebSocket to this object
+  // (GET /wait?host=&after=&made=). The socket hibernates, so a waiting session
+  // costs nothing; a wake event answers it at once. The Worker closes it at its
+  // own deadline.
+  override async fetch(req: Request): Promise<Response> {
+    const url = new URL(req.url)
+    if (url.pathname !== "/wait" || req.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response(null, { status: 404 })
+    const wait = { host: url.searchParams.get("host") ?? "", after: Number(url.searchParams.get("after")), made: Number(url.searchParams.get("made")) }
+    const { 0: client, 1: server } = new WebSocketPair()
+    this.ctx.acceptWebSocket(server, ["wait"])
+    server.serializeAttachment(wait)
+    // Already something (or the session is gone): answer now.
+    const events = this.wake(wait.host, wait.after, wait.made)
+    if (events === null || events.length) this.answer(server, events)
+    return new Response(null, { status: 101, webSocket: client })
+  }
+
+  private answerWaits(): void {
+    for (const ws of this.ctx.getWebSockets("wait")) {
+      const w = ws.deserializeAttachment() as { host: string; after: number; made: number } | null
+      if (!w) continue
+      const events = this.wake(w.host, w.after, w.made)
+      if (events === null || events.length) this.answer(ws, events)
+    }
+  }
+
+  private answer(ws: WebSocket, events: AppEvent[] | null): void {
+    try { ws.send(JSON.stringify({ events })); ws.close(1000, "answered") } catch { /* the Worker already gave up */ }
+  }
+
+  webSocketClose(ws: WebSocket): void {
+    try { ws.close() } catch {}
   }
 
   /** The agent listens from here on, until `until` (or a wake event). Only the latest listen is kept. */
@@ -208,6 +244,8 @@ export class AppSession extends DurableObject<Env> {
     const end = this.deadline(last)
     if (Date.now() < end) { await this.ctx.storage.setAlarm(end); return }
     this.host = null
+    // Anyone still waiting hears that the session ended.
+    for (const ws of this.ctx.getWebSockets("wait")) this.answer(ws, null)
     // deleteAll() leaves the alarm in place before compatibility date 2026-02-24.
     await this.ctx.storage.deleteAlarm()
     await this.ctx.storage.deleteAll()

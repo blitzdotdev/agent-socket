@@ -158,9 +158,11 @@ export default async function () {
     t0 = Date.now()
     const during = c.call("counter_listen", { session })
     await sleep(300)
+    const posted = Date.now()
     await postEvent(counter.host, session, { kind: "message", text: "hello from the page" })
     const heard = await during
-    a.ok(/message: hello from the page/.test(textOf(heard)) && Date.now() - t0 < 1500 + 1500, "an event during the wait returns it", { text: textOf(heard) })
+    const latency = Date.now() - posted
+    a.ok(/message: hello from the page/.test(textOf(heard)) && latency < 400, "an event during the wait returns it at once (the session object answers the waiting socket; no 1 s polling)", { latency, text: textOf(heard) })
 
     // ── The event endpoint ──
     const wrongOrigin = await postEvent(counter.host, session, { kind: "action" }, { origin: "https://evil.example.org" })

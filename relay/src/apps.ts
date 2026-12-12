@@ -46,7 +46,6 @@ const MAX_EVENT_TEXT = 4000
 const LISTEN_PREFIX = "asl"
 const LISTEN_MAX_MS = 2 * 3_600_000
 const LISTEN_TTL_MS = LISTEN_MAX_MS + 3_600_000
-const WAIT_POLL_MS = 1000
 
 export async function handleApps(req: Request, env: Env): Promise<Response> {
   const url = new URL(req.url)
@@ -82,6 +81,31 @@ export async function sandboxHost(serverUrl: string): Promise<string> {
 
 const appHost = (env: Env, host: string) => env.APP_HOST.get(env.APP_HOST.idFromName(host))
 const appSession = (env: Env, session: string) => env.APP_SESSION.get(env.APP_SESSION.idFromName(session))
+
+// The wake events the session's object sends on a "wait" WebSocket within `ms`: [] when none came, null when the
+// session ended.
+async function waitForWake(stub: ReturnType<typeof appSession>, host: string, after: number, made: number, ms: number): Promise<AppEvent[] | null> {
+  const q = new URLSearchParams({ host, after: String(after), made: String(made) })
+  const res = await stub.fetch(`https://app-session/wait?${q}`, { headers: { upgrade: "websocket" } })
+  const ws = res.webSocket
+  if (!ws) return []
+  ws.accept()
+  return new Promise((resolve) => {
+    let done = false
+    const finish = (v: AppEvent[] | null) => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      try { ws.close(1000) } catch {}
+      resolve(v)
+    }
+    const timer = setTimeout(() => finish([]), ms)
+    ws.addEventListener("message", (e) => {
+      try { finish((JSON.parse(String(e.data)) as { events: AppEvent[] | null }).events) } catch { finish([]) }
+    })
+    ws.addEventListener("close", () => finish([]))
+  })
+}
 const text = (t: string): Content => ({ type: "text", text: t })
 const toolError = (t: string) => ({ content: [text(t)], isError: true })
 const hms = (at: number) => new Date(at).toISOString().slice(11, 19)
@@ -225,17 +249,13 @@ async function listenTool(app: App, args: { [k: string]: Json }, task: boolean):
     const taskId = await sealTaskId(LISTEN_PREFIX, [session, r.seq, now], key)
     return { resultType: "task", ...taskShape(taskId, now, "working", LISTEN_TTL_MS, { statusMessage: `Listening to ${man.title}` }) }
   }
-  // No tasks: wait here, reading the stream once a second.
+  // No tasks: hold the call and wait on a WebSocket to the session's object,
+  // which answers the moment a wake event is written (and sleeps meanwhile).
   const r = await stub.listen(host, now + app.waitMs, false)
   if (!r.ok) return toolError(r.message)
-  for (;;) {
-    const events = await stub.wake(host, r.seq, made)
-    if (!events) return toolError("This session ended. Open the app again.")
-    if (events.length) return eventsResult(app, session, events)
-    const left = now + app.waitMs - Date.now()
-    if (left <= 0) break
-    await new Promise((res) => setTimeout(res, Math.min(WAIT_POLL_MS, left)))
-  }
+  const events = await waitForWake(stub, host, r.seq, made, app.waitMs)
+  if (!events) return toolError("This session ended. Open the app again.")
+  if (events.length) return eventsResult(app, session, events)
   return {
     content: [text(`Nothing happened in ${man.title} in ${Math.round(app.waitMs / 1000)} s. This chat didn't offer MCP tasks on the call, so ${app.listen} waited instead of running in the background: call it again to keep listening.`)],
     structuredContent: { events: [], task: false },
