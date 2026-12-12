@@ -13,8 +13,13 @@
 //   *    /v1/t/<token>/<path>                 → route to existing session DO (no WS upgrades, body ≤ 1 MiB)
 //   POST /v1/feedback                         → agent feedback about Agent Socket (feedback.ts; under a link: $BASE/_as_feedback)
 //   POST /mcp                                 → the same agent surface as MCP tools (mcp.ts), forwarded to /v1/t/…;
-//                                                its Events (task.completed) go to /v1/t/<token>/_as_events/…
-//   *    /apps/<host>/…                       → app mode: an app inside an AI chat (apps.ts); /apps/runtime.js is a static asset
+//                                                its Events (task.completed) go to /v1/t/<token>/_as_events/…;
+//                                                and the approved apps (app-list.ts) to clients that show MCP Apps
+//   *    /apps/<host>/…                       → app mode: an app inside an AI chat (apps.ts; 300 requests per 10 s per IP);
+//                                                /apps/runtime.js is a static asset
+//
+// APPS=only (self-hosting) serves the app door alone: everything under /v1/
+// answers 404, and /mcp serves only the approved apps.
 //
 // The WS upgrade mints a random session-id at the edge and routes to
 // idFromName(sessionId); the DO reads it back as `this.name`. A resume names
@@ -51,12 +56,22 @@ const worker = {
 
     if (pathname === "/download") return Response.redirect(EXTENSION_DOWNLOAD_URL, 302)
 
+    if (env.APPS === "only" && pathname.startsWith("/v1/")) {
+      return errorResponse("not_found", `this relay serves only apps inside an AI chat, at ${url.origin}/mcp: it has no links`, 404)
+    }
+
     // MCP tools for agents whose harness blocks web requests; each call is
     // sent back through this same routing as /v1/t/<token>/….
     if (pathname === "/mcp") return handleMcp(req, (inner) => worker.fetch(inner, env), env)
 
-    // Apps inside an AI chat: their MCP endpoint and the page's event stream.
-    if (pathname.startsWith("/apps/")) return handleApps(req, env)
+    // Apps inside an AI chat: their MCP endpoint and the page's event stream. Each request reaches an app's or a
+    // session's object, so an address gets a share (best effort: counted in each Cloudflare location).
+    if (pathname.startsWith("/apps/")) {
+      if (!(await env.APPS_RATE_LIMIT.limit({ key: req.headers.get("cf-connecting-ip") ?? "" })).success) {
+        return errorResponse("rate_limited", "too many app requests from this address: at most 300 in 10 s", 429, { "retry-after": "10" })
+      }
+      return handleApps(req, env)
+    }
 
     if (pathname === "/v1/feedback") {
       const raw = req.body ? await readBodyCapped(req.body, MAX_REQUEST_BODY_BYTES) : new ArrayBuffer(0)

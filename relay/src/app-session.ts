@@ -36,7 +36,7 @@ import { DurableObject } from "cloudflare:workers"
 import type { Env } from "./types"
 import type { Json } from "./mcp-core"
 import { envNum } from "./app-manifest"
-import { CallCounter, addressKey, busySeconds } from "./limits"
+import { CallCounter, GLOBAL_KEY, addressKey, busySeconds, globalLimits } from "./limits"
 import { EventSubs, type WebhookRequest } from "./event-hooks"
 import type { StreamStart } from "./event-streams"
 import { APP_EVENT, type EventLog, type EventParams, type EventsFailure, type LoggedEvent, type PollResult, busyPoll, failure, pollLog, replayLog } from "./events"
@@ -50,7 +50,7 @@ export const MAX_WAKE_EVENTS = 20
 
 /** data: the event's JSON text (kept as text across the RPC boundary). */
 export type AppEvent = { seq: number; kind: string; data: string; at: number }
-export type PostResult = { ok: true; seq: number; listening: boolean } | { ok: false; new: true } | { ok: false; status: number; code: "not_found" | "rate_limited"; message: string }
+export type PostResult = { ok: true; seq: number; listening: boolean } | { ok: false; status: number; code: "not_found" | "rate_limited"; message: string; retryAfter?: number }
 export type ListenResult = { ok: true; seq: number } | { ok: false; message: string }
 
 type Row = { seq: number; kind: string; data: string; at: number }
@@ -59,6 +59,34 @@ type Row = { seq: number; kind: string; data: string; at: number }
 const eventData = (kind: string, data: string): { [k: string]: Json } => ({ kind, ...(JSON.parse(data) as { [k: string]: Json }) })
 const ENDED = failure("Forbidden", "this app session has ended (or the id is wrong): open the app again")
 const busy = () => failure("ResourceExhausted", `the relay is busy: retry in ${busySeconds()} s`, { limit: "requests", retryAfterMs: busySeconds() * 1000 })
+
+/**
+ * A new app session (the page's first event, or an Events subscription or stream that starts the session's storage):
+ * counted against the caller's address (APP_SESSIONS_PER_ADDRESS_HOUR), then relay-wide (GLOBAL_SESSIONS_PER_MIN),
+ * in that order as for a link session (worker.ts), so what the address limit refuses doesn't use up the relay-wide
+ * count. Null when admitted, else why not.
+ */
+type Refusal = { limit: "app_sessions_per_address" | "sessions"; max: number; message: string }
+async function admitAppSession(env: Env, ip: string, session: string): Promise<Refusal | null> {
+  const cap = envNum(env.APP_SESSIONS_PER_ADDRESS_HOUR, 60)
+  const address = cap > 0 ? env.LIMITS.get(env.LIMITS.idFromName(await addressKey(ip))) : null
+  const got = address ? await address.startAppSession(cap, session) : "new"
+  if (got === "full") return { limit: "app_sessions_per_address", max: cap, message: `too many new app sessions from this address: at most ${cap} an hour` }
+  const perMin = globalLimits(env)?.sessionsPerMin
+  // Counted once: the page's first events can arrive together.
+  if (got === "known" || !perMin) return null
+  let ok = true
+  try {
+    ok = await env.LIMITS.get(env.LIMITS.idFromName(GLOBAL_KEY)).countGlobal("sessions", 1, perMin)
+  } catch (e) {
+    // A failing limits object mustn't stop apps opening.
+    console.error(`global limits check failed: ${e instanceof Error ? e.message : String(e)}`)
+  }
+  if (ok) return null
+  // The session never started: give the address its place back.
+  if (address) await address.forgetAppSession(session).catch(() => {})
+  return { limit: "sessions", max: perMin, message: "the relay is busy: too many new sessions right now; try again in a minute" }
+}
 
 export class AppSession extends DurableObject<Env> {
   private host: string | null = null
@@ -70,7 +98,11 @@ export class AppSession extends DurableObject<Env> {
   // waits on a hibernating socket, which doesn't, so its deadline is also in
   // that socket's attachment (earlyListen()). A listen task waits from seq 0.
   private early: { until: number; task: boolean } | null = null
-  // Polls, subscriptions, streams and webhook deliveries count against the relay-wide request count.
+  // The session's count as a new session (admitAppSession), shared by requests that arrive together, so they all
+  // get one answer; cleared when refused, so a later request may try again.
+  private admitting: Promise<Refusal | null> | null = null
+  // The page's events and state requests, and Events polls, subscriptions and streams, count against the relay-wide
+  // request count (webhook deliveries against their own).
   private readonly counter = new CallCounter(this.env)
   // Webhook subscriptions and the stream marker. One principal: the session (its id is the credential).
   private readonly subs = new EventSubs({
@@ -194,15 +226,18 @@ export class AppSession extends DurableObject<Env> {
 
   /**
    * An event from the page. `listening`: whether the agent was listening when it came (so it hears this one).
-   * A session that holds nothing yet answers {new: true} unless `start` (the worker counts it first).
+   * The first one counts as a new session for the page's address `ip` and relay-wide (admitAppSession).
    */
-  post(host: string, kind: (typeof PAGE_KINDS)[number], data: string, start: boolean): PostResult {
+  async post(host: string, kind: (typeof PAGE_KINDS)[number], data: string, session: string, ip: string): Promise<PostResult> {
     const owner = this.owner()
     if (owner !== null && owner !== host) return { ok: false, status: 404, code: "not_found", message: "no such session (it ended, or the id is wrong)" }
-    // The page's first event is admitted once the worker has counted it against the address, even when a
-    // listen already made the table (open → listen → the page's first event is the usual order).
-    if (owner === null || !this.meta().paged) {
-      if (!start) return { ok: false, new: true }
+    // Counted as a request before anything else, so a request the relay-wide count refuses spends no session count.
+    if (!(await this.counter.take())) return { ok: false, status: 429, code: "rate_limited", message: `the relay is busy: retry in ${busySeconds()} s`, retryAfter: busySeconds() }
+    // The page's first event starts the session's storage: a new session, even when a listen already made the
+    // table (open → listen → the page's first event is the usual order).
+    if (this.owner() === null || !this.meta().paged) {
+      const refused = await this.admit(session, ip)
+      if (refused) return { ok: false, status: 429, code: "rate_limited", message: refused.message, ...(refused.limit === "sessions" ? { retryAfter: busySeconds() } : {}) }
       this.begin(host)
       this.setMeta({ paged: true })
     }
@@ -293,11 +328,12 @@ export class AppSession extends DurableObject<Env> {
     return []
   }
 
-  /** Whether the agent listens now; null when the session is another app's. */
-  listening(host: string): boolean | null {
+  /** Whether the agent listens now; null when the session is another app's; "busy" while the relay-wide count refuses. */
+  async listening(host: string): Promise<boolean | null | "busy"> {
     const owner = this.owner()
-    if (owner === null) return this.isListening()
-    return owner === host ? this.isListening() : null
+    if (owner !== null && owner !== host) return null
+    if (!(await this.counter.take())) return "busy"
+    return this.isListening()
   }
 
   async alarm(): Promise<void> {
@@ -356,15 +392,17 @@ export class AppSession extends DurableObject<Env> {
   }
 
   /**
-   * A subscription or stream that would start the session's storage counts as a new session against the
-   * caller's address (APP_SESSIONS_PER_ADDRESS_HOUR), as the page's first event does; once per session.
+   * A subscription or stream that would start the session's storage counts as a new session (admitAppSession), as
+   * the page's first event does; once per session.
    */
-  private async admit(session: string, ip: string): Promise<EventsFailure | null> {
+  private async admit(session: string, ip: string): Promise<Refusal | null> {
+    this.admitting ??= admitAppSession(this.env, ip, session).then((r) => { if (r) this.admitting = null; return r })
+    return this.admitting
+  }
+  private async admitEvents(session: string, ip: string): Promise<EventsFailure | null> {
     if (this.owner() !== null) return null
-    const cap = envNum(this.env.APP_SESSIONS_PER_ADDRESS_HOUR, 60)
-    if (cap <= 0) return null
-    const ok = await this.env.LIMITS.get(this.env.LIMITS.idFromName(await addressKey(ip))).startAppSession(cap, session)
-    return ok ? null : failure("ResourceExhausted", `too many new app sessions from this address: at most ${cap} an hour`, { limit: "app_sessions_per_address", max: cap })
+    const refused = await this.admit(session, ip)
+    return refused && failure("ResourceExhausted", refused.message, { limit: refused.limit, max: refused.max })
   }
 
   /** events/subscribe: stored here, so it starts the session's storage (deleted with the session). */
@@ -372,7 +410,7 @@ export class AppSession extends DurableObject<Env> {
     const gone = this.gone(host, made)
     if (gone) return gone
     if (!(await this.counter.take())) return busy()
-    const refused = await this.admit(session, ip)
+    const refused = await this.admitEvents(session, ip)
     if (refused) return refused
     return this.subs.subscribe("", null, { session }, p, hook, () => this.begin(host))
   }
@@ -389,7 +427,7 @@ export class AppSession extends DurableObject<Env> {
     const gone = this.gone(host, made)
     if (gone) return gone
     if (!(await this.counter.take())) return busy()
-    const refused = await this.admit(session, ip)
+    const refused = await this.admitEvents(session, ip)
     if (refused) return refused
     const start = replayLog(this.eventLog(), at.cursor, at.maxAgeMs)
     if ("error" in start) return start

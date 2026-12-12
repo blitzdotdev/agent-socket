@@ -22,14 +22,19 @@ const LIVE_MS = 25 * 3_600_000
 const HOUR_MS = 3_600_000
 
 // Global caps, counted in one LimitsServer named GLOBAL_KEY (unset or 0 = off):
-//   GLOBAL_SESSIONS_PER_MIN  new sessions on the whole relay in a minute
-//   GLOBAL_CALLS_PER_MIN     agent requests on the whole relay in a minute
+//   GLOBAL_SESSIONS_PER_MIN  new sessions on the whole relay in a minute: link sessions (worker.ts) and app
+//                            sessions (app-session.ts, admitAppSession)
+//   GLOBAL_CALLS_PER_MIN     agent requests on the whole relay in a minute: the link door's (relay-do.ts) and app
+//                            mode's MCP requests (AppHost) and page requests (AppSession)
 //   GLOBAL_DELIVERIES_PER_MIN  MCP Events webhook POSTs on the whole relay in a minute (their
 //                            own count, so deliveries never use up what agents' calls may use)
 // Half the number and the number send an alert (ALERT_WEBHOOK_URL, a Discord
 // webhook); twice the number pauses: refused until the minute ends. Calls are
 // counted in leases (callLease), so the global object sees one request per
-// lease; the count runs ahead by at most a lease per busy session.
+// lease. A lease starts at 1 in each object and doubles with each refill in
+// the same minute, so a fresh object (a made-up app host, a session nobody
+// uses) takes only what it uses, and the count runs ahead by at most a lease
+// per busy object.
 export const GLOBAL_KEY = "global"
 
 export interface GlobalLimits {
@@ -44,7 +49,7 @@ export function globalLimits(env: Env): GlobalLimits | null {
   return sessionsPerMin || callsPerMin || deliveriesPerMin ? { sessionsPerMin, callsPerMin, deliveriesPerMin } : null
 }
 
-/** Calls a session object takes from the global count at a time: 20 at 3,000 a minute, 1 for small caps. */
+/** The most calls an object takes from the global count at a time: 20 at 3,000 a minute, 1 for small caps. */
 export function callLease(callsPerMin: number): number {
   return Math.min(20, Math.max(1, Math.floor(callsPerMin / 150)))
 }
@@ -57,6 +62,8 @@ export type GlobalKind = "sessions" | "calls" | "deliveries"
  */
 export class CallCounter {
   private left = 0
+  // The lease grows with use: 1, 2, 4, … up to callLease(limit), and starts again at 1 each minute.
+  private lease = { minute: -1, size: 0 }
   // One lease at a time per object: requests arriving together wait for it and share it.
   private fetching: Promise<boolean> | null = null
 
@@ -69,7 +76,9 @@ export class CallCounter {
     for (;;) {
       if (this.left > 0) { this.left--; return true }
       this.fetching ??= (async () => {
-        const lease = callLease(limit)
+        const minute = Math.floor(Date.now() / 60_000)
+        this.lease = this.lease.minute === minute ? { minute, size: Math.min(this.lease.size * 2, callLease(limit)) } : { minute, size: 1 }
+        const lease = this.lease.size
         try {
           const ok = await this.env.LIMITS.get(this.env.LIMITS.idFromName(GLOBAL_KEY)).countGlobal(this.kind, lease, limit)
           if (ok) this.left += lease
@@ -215,17 +224,24 @@ export class LimitsServer extends DurableObject<Env> {
     this.table().exec("UPDATE sessions SET live_until = 0 WHERE id = ?", sessionId)
   }
 
-  /** App mode: counts a new app session; false when the address has had `cap` in the last hour. */
-  startAppSession(cap: number, session: string): boolean {
+  /**
+   * App mode: counts a new app session. "new" when counted now, "known" when it already was (the page's first events
+   * can arrive together), "full" when the address has had `cap` in the last hour.
+   */
+  startAppSession(cap: number, session: string): "new" | "known" | "full" {
     const sql = this.table()
     const now = Date.now()
     sql.exec("DELETE FROM app_starts WHERE at <= ?", now - HOUR_MS)
-    // Counted once per session: the page's first events can arrive together.
-    if (sql.exec("SELECT 1 FROM app_starts WHERE session = ?", session).toArray().length) return true
-    if (sql.exec<{ n: number }>("SELECT count(*) AS n FROM app_starts").one().n >= cap) return false
+    if (sql.exec("SELECT 1 FROM app_starts WHERE session = ?", session).toArray().length) return "known"
+    if (sql.exec<{ n: number }>("SELECT count(*) AS n FROM app_starts").one().n >= cap) return "full"
     sql.exec("INSERT INTO app_starts (session, at) VALUES (?, ?)", session, now)
     void this.ctx.storage.setAlarm(now + HOUR_MS + 60_000)
-    return true
+    return "new"
+  }
+
+  /** The app session never started (the relay-wide cap refused it): it doesn't count at all. */
+  forgetAppSession(session: string): void {
+    this.table().exec("DELETE FROM app_starts WHERE session = ?", session)
   }
 
   /** Counts one feedback if the address sent fewer than `cap` in the last hour. */

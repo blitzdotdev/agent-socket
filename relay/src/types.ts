@@ -6,6 +6,8 @@ export interface Env {
   RELAY_OLD?: DurableObjectNamespace<import("./relay-do").RelayServer>
   LIMITS: DurableObjectNamespace<import("./limits").LimitsServer>
   WS_RATE_LIMIT: RateLimit
+  // Per-IP cap on /apps/* requests (300 per 10 s, per Cloudflare location).
+  APPS_RATE_LIMIT: RateLimit
   // Key-value-backed objects only (production's old class): the wait before 504 tool_timeout (30000).
   MAX_SYNC_TOOL_MS?: string
   HEARTBEAT_TIMEOUT_MS: string
@@ -49,6 +51,12 @@ export interface Env {
   FEEDBACK_KEEP_DAYS?: string        // how long feedback is kept (90)
   FEEDBACK_PER_HOUR?: string         // feedback relay-wide in a rolling hour (1000); 0 = no limit
   FEEDBACK_MAX_DB_BYTES?: string     // past this database size new feedback is refused (2000000000); 0 = no limit
+  // The approved apps the generic /mcp serves (app-list.ts): a JSON array that replaces relay/apps.json.
+  APPS_JSON?: string
+  // Self-hosting: "only" serves the app door alone (/v1/* answers 404; /mcp has no link tools).
+  APPS?: string
+  // "off": no per-app connector (/apps/<host>/mcp answers 404); the approved apps are reached through /mcp.
+  DIRECT_APPS?: string
   // Harness only, and only with DEBUG=1: app hosts may be 127.0.0.1:<port> over http.
   APP_PAGE_ORIGINS?: string        // exact page origins of MCP Apps hosts beyond the known ones, comma-separated
   APP_DEV_LOCALHOST?: string

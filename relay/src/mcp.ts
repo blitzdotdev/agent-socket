@@ -14,16 +14,27 @@
 // extension's task.completed {link, task_id?}: a link's async calls finishing
 // (events.ts), served by the link's session under /_as_events/, so the link's
 // checks apply.
+//
+// With approved apps (app-list.ts) it also serves them, as apps.ts does at
+// /apps/<host>/mcp (appDoor): open_<name> and <name>_listen in tools/list, their
+// cards as resources, and app.event. tools/list and resources/list name them
+// only to clients that show MCP Apps (declaresUi, mcp-core.ts); the others
+// see the link tools as before. With APPS=only the link tools are gone.
 
 import type { Env } from "./types"
-import { type Content, type Json, type McpServer, pullImages, RELAY_HOSTS, type Rpc, TASKS_EXT, offersTasks, openTaskId, rpcError, rpcResult, sealTaskId, serveMcp, taskKey, taskShape } from "./mcp-core"
+import { type Content, type Json, type McpServer, pullImages, RELAY_HOSTS, type Rpc, TASKS_EXT, UI_EXT, UI_MIME, declaresUi, offersTasks, openTaskId, rpcError, rpcResult, sealTaskId, serveMcp, taskKey, taskShape } from "./mcp-core"
 import { TASK_EVENT, type EventTarget, type EventType, type EventsFailure, answerEvents, busyPoll, failure, linkEventsReply } from "./events"
+import { type AppDoor, appDoor, isAppRequest } from "./apps"
 
 /** Sends a request through the Worker's normal routing (worker.ts). */
 export type Forward = (req: Request) => Promise<Response>
 
 const SERVER_INFO = { name: "agent-socket", title: "Agent Socket", version: "v1" }
 const TOKEN_RE = /^as_[0-9A-HJKMNP-TV-Z]{8}_[A-Za-z0-9_-]{22}$/
+
+const APP_INSTRUCTIONS = `Apps open inside this chat: when the person asks for one, call its open_<name> tool, ask them to click Open on its card, call <name>_listen with the session, and end your turn: the listen call wakes you when the app is open. Then use the app through the page's own tools.`
+
+const NO_APPS_HERE = `This server's apps open inside chats that show MCP Apps (io.modelcontextprotocol/ui). This client doesn't declare that, so there is nothing here for it.`
 
 const INSTRUCTIONS = `Agent Socket: the user gives you a link like https://agentsocket.dev/v1/t/as_…/agents.md to a browser tab, an app or a terminal. Call agents_md with the link first and follow it, then tools_json to see the tools, then call for each action. Where agents.md says "<method> $BASE<path>", use call with that path. A 202 reply means the call is still running: poll task_result with its task id. A big result comes back as a link to download. The link is a secret: don't put it in files, settings or commits.`
 
@@ -94,6 +105,17 @@ class ToolError extends Error {}
 export async function handleMcp(req: Request, forward: Forward, env: Env): Promise<Response> {
   const key = await taskKey(env.MCP_TASK_SECRET)
   const origin = new URL(req.url)
+  // An invalid APPS_JSON turns off the app door only: the link tools keep working, and app requests get why.
+  let apps: AppDoor | null = null
+  let appsOff: string | null = null
+  try { apps = appDoor(req, env) } catch (e) {
+    appsOff = `This relay's app list is invalid, so it serves no apps: ${e instanceof Error ? e.message : String(e)}`
+    console.error(appsOff)
+  }
+  const linkDoor = env.APPS !== "only"
+  // Several apps' pages share this server, and under SEP-1865 a page may call its server's tools: with apps here, no
+  // page may call a link tool (the host refuses a view's call to a tool not visible to "app").
+  const tools = !linkDoor ? [] : apps ? TOOLS.map((t) => ({ ...t, _meta: { ui: { visibility: ["model"] } } })) : TOOLS
   // resource_link exists from protocol 2025-06-18 on; older clients (which send
   // no MCP-Protocol-Version header) get the URL as text only.
   const links = (req.headers.get("mcp-protocol-version") ?? "") >= "2025-06-18"
@@ -103,25 +125,45 @@ export async function handleMcp(req: Request, forward: Forward, env: Env): Promi
     const v = req.headers.get(h)
     if (v) client[h] = v
   }
+  const extensions: { [k: string]: Json } = key ? { [TASKS_EXT]: {} } : {}
   const server: McpServer = {
     serverInfo: SERVER_INFO,
-    instructions: INSTRUCTIONS,
-    capabilities: { tools: {}, ...(key ? { extensions: { [TASKS_EXT]: {} } } : {}) },
-    answer: (m) => answer(m, origin, forward, key, links, client),
-    events: (m) => answerEvents(m, env, [TASK_EVENT_TYPE], (_name, args) => taskEventTarget(m, args, origin, forward, key), { host: origin.host, ip: client["cf-connecting-ip"] ?? "" }),
+    instructions: linkDoor ? INSTRUCTIONS : NO_APPS_HERE,
+    capabilities: { tools: {}, ...(key ? { extensions } : {}) },
+    // The apps, their cards and the UI extension only for clients that show MCP Apps.
+    ...(apps ? {
+      ui: {
+        instructions: [linkDoor && INSTRUCTIONS, APP_INSTRUCTIONS].filter(Boolean).join("\n\n"),
+        capabilities: { tools: {}, resources: {}, extensions: { ...extensions, [UI_EXT]: { mimeTypes: [UI_MIME] } } },
+      },
+      // A listing depends on the client (whether it shows MCP Apps), and an app whose manifest didn't load is left
+      // out until it loads again: a client keeps it a minute, for itself.
+      listCache: { ttlMs: 60_000, cacheScope: "private" as const },
+    } : {}),
+    answer: async (m) => {
+      if (apps?.owns(m)) return apps.answer(m, declaresUi(req, m), tools)
+      if (appsOff && isAppRequest(m)) return rpcError(m.id ?? null, -32603, appsOff)
+      return answer(m, tools, origin, forward, key, links, client)
+    },
+    events: (m) => {
+      const ui = !!apps && declaresUi(req, m)
+      const types = [...(linkDoor ? [TASK_EVENT_TYPE] : []), ...(ui ? [apps!.eventType] : [])]
+      return answerEvents(m, env, types, (name, args) => name === TASK_EVENT ? taskEventTarget(m, args, origin, forward, key) : apps!.eventTarget(args), { host: origin.host, ip: client["cf-connecting-ip"] ?? "" })
+    },
   }
   return serveMcp(req, async () => server)
 }
 
-async function answer(m: Rpc, origin: URL, forward: Forward, key: CryptoKey | null, links: boolean, client: Record<string, string>): Promise<object> {
+// tools: the link tools this relay serves (none with APPS=only).
+async function answer(m: Rpc, tools: readonly { name: string }[], origin: URL, forward: Forward, key: CryptoKey | null, links: boolean, client: Record<string, string>): Promise<object> {
   const id = m.id ?? null
   switch (m.method) {
     case "tools/list":
-      return rpcResult(id, { tools: TOOLS })
+      return rpcResult(id, { tools })
     case "tools/call": {
       const name = m.params?.name
       const args = (m.params?.arguments ?? {}) as { [k: string]: Json }
-      if (!TOOLS.some((t) => t.name === name)) return rpcError(id, -32602, `unknown tool: ${String(name)}`)
+      if (!tools.some((t) => t.name === name)) return rpcError(id, -32602, `unknown tool: ${String(name)}`)
       if (!args || typeof args !== "object" || Array.isArray(args)) return rpcError(id, -32602, "arguments must be an object")
       try {
         return rpcResult(id, await callTool(String(name), args, origin, forward, { taskKey: key && offersTasks(m) ? key : null, links, client }))
@@ -133,7 +175,7 @@ async function answer(m: Rpc, origin: URL, forward: Forward, key: CryptoKey | nu
     case "tasks/get":
     case "tasks/update":
     case "tasks/cancel": {
-      const task = key ? await openLinkTask(m.params?.taskId, key) : null
+      const task = key && tools.length ? await openLinkTask(m.params?.taskId, key) : null
       if (!task) return rpcError(id, -32602, `unknown task: ${String(m.params?.taskId).slice(0, 80)}`)
       // Nothing here ever waits for input, so an update has nothing to do.
       if (m.method === "tasks/update") return rpcResult(id, { resultType: "complete" })

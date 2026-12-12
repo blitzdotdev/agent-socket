@@ -3,8 +3,8 @@
 // claude.ai would give it (<hash>.claudemcpcontent.com, from the connector
 // URL), with the CSP from the resource's _meta.ui.csp. Like claude.ai, that
 // frame is a small proxy whose srcdoc child is the loader HTML. Both pages are
-// served by request interception; everything else (the relay, the app host)
-// goes to the network.
+// served by request interception, and so are the frames' requests to the relay
+// and the app host on 127.0.0.1 (local, below); anything else goes to the network.
 //
 // In the top page, window.H holds what the host saw and lets the test act:
 //   H.context          the host context sent with ui/initialize (and changed by mode requests)
@@ -87,14 +87,17 @@ function cspHeader(csp) {
 /**
  * Opens the fake chat in a new tab of `browser` with the app's resource
  * (resources/read's contents[0]) and the open tool's result. Returns {page,
- * appFrame(), H(fn, ...args), errors}; errors collects console errors and CSP
- * violations from every frame.
+ * appFrame(), H(fn, ...args), errors}; errors collects console errors, CSP
+ * violations and failed requests (with their URL) from every frame.
  */
 export async function openFakeHost(browser, { resource, toolResult, context }) {
   const page = await browser.newPage()
   const errors = []
   page.on("console", (m) => { if (m.type() === "error" || /Content Security Policy|Refused to/.test(m.text())) errors.push(m.text()) })
   page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`))
+  // Which URL failed: the console only says "Failed to load resource".
+  page.on("response", (r) => { if (r.status() >= 400) errors.push(`HTTP ${r.status()} ${r.url()}`) })
+  page.on("requestfailed", (r) => errors.push(`failed: ${r.url()} ${r.failure()?.errorText ?? ""}`))
   const frameUrl = `https://${resource._meta.ui.domain}/`
   await page.setRequestInterception(true)
   page.on("request", (req) => {
@@ -102,12 +105,29 @@ export async function openFakeHost(browser, { resource, toolResult, context }) {
     if (url === TOP) return req.respond({ status: 200, contentType: "text/html", body: topHtml(frameUrl, context, toolResult) })
     if (url === frameUrl) return req.respond({ status: 200, contentType: "text/html", headers: { "content-security-policy": cspHeader(resource._meta.ui.csp) }, body: proxyHtml(resource.text) })
     if (new URL(url).hostname.endsWith(".claudemcpcontent.com") || new URL(url).hostname === "claude.test") return req.respond({ status: 404, body: "" })
+    if (/^http:\/\/(?:127\.0\.0\.1|localhost):\d+\//.test(url)) return local(req)
     return req.continue()
   })
   await page.goto(TOP, { waitUntil: "load" })
   const appFrame = () => page.frames().find((f) => f.url() === "about:srcdoc")
   const H = (fn, ...args) => page.evaluate(fn, ...args)
   return { page, appFrame, H, errors }
+}
+
+// The relay and the app host run on http://127.0.0.1 here, and the chat is https: Chromium's Local Network Access
+// denied such requests now and then (LocalNetworkAccessPermissionDenied in 80, after other scenarios had run; the
+// disable-features flags, a granted permission and an allow attribute didn't stop it). So the chat's frames reach
+// them through Node, as a public page reaches a public host. CSP is checked before a request is made, and CORS and
+// integrity on the answer, so the page sees what it would.
+async function local(req) {
+  try {
+    const method = req.method()
+    const res = await fetch(req.url(), { method, headers: req.headers(), body: method === "GET" || method === "HEAD" ? undefined : req.postData(), redirect: "manual" })
+    const headers = Object.fromEntries([...res.headers].filter(([k]) => k !== "content-encoding" && k !== "content-length"))
+    await req.respond({ status: res.status, headers, body: Buffer.from(await res.arrayBuffer()) })
+  } catch {
+    await req.abort("failed").catch(() => {})
+  }
 }
 
 /** Host context like claude.ai's on the web (learnings: web, 12 px safe areas, maxHeight 5000). */
