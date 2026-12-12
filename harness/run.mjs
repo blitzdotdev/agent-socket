@@ -34,13 +34,16 @@ const SCENARIOS_DIR = join(__dirname, "scenarios")
 // App mode (70, 71): app hosts on 127.0.0.1:<port>, a manifest cached 3 s,
 // a 1.5 s listen wait, sessions that expire in seconds, and limits low enough
 // to reach.
+// MCP Events (76): streams on, at most 3 open (77 boots a relay with them off
+// and the webhook caps small).
 const BOOT_VARS = {
   DEBUG: "1", HEARTBEAT_TIMEOUT_MS: "15000", RESUME_GRACE_MS: "3000",
   MCP_TASK_SECRET: "harness-only-mcp-task-secret",
-  SESSIONS_PER_IP_DAY: "0", LIVE_SESSIONS_PER_IP: "0", LINK_CALLS_PER_SEC: "0", GLOBAL_SESSIONS_PER_MIN: "0", GLOBAL_CALLS_PER_MIN: "0",
+  SESSIONS_PER_IP_DAY: "0", LIVE_SESSIONS_PER_IP: "0", LINK_CALLS_PER_SEC: "0", GLOBAL_SESSIONS_PER_MIN: "0", GLOBAL_CALLS_PER_MIN: "0", GLOBAL_DELIVERIES_PER_MIN: "0",
   APP_DEV_LOCALHOST: "1", APP_MANIFEST_TTL_MS: "3000", APP_LISTEN_WAIT_MS: "1500", APP_UNOPENED_TTL_MS: "8000", APP_SESSION_TTL_MS: "15000",
   APP_SESSIONS_PER_ADDRESS_HOUR: "40", APP_EVENTS_PER_MIN: "30", APP_EVENTS_MAX: "10", APP_SESSION_MAX_BYTES: "40000",
   APP_PAGE_ORIGINS: "https://pages.other-host.example",
+  EVENTS_STREAM: "1", EVENTS_MAX_STREAMS: "3",
 }
 
 async function bootMainRelay() {

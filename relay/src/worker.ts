@@ -12,7 +12,8 @@
 //   WSS  /v1/_ws?session=<sessionId>          → resume: route to that session's DO, which checks the secret
 //   *    /v1/t/<token>/<path>                 → route to existing session DO (no WS upgrades, body ≤ 1 MiB)
 //   POST /v1/feedback                         → agent feedback about Agent Socket (feedback.ts; under a link: $BASE/_as_feedback)
-//   POST /mcp                                 → the same agent surface as MCP tools (mcp.ts), forwarded to /v1/t/…
+//   POST /mcp                                 → the same agent surface as MCP tools (mcp.ts), forwarded to /v1/t/…;
+//                                                its Events (task.completed) go to /v1/t/<token>/_as_events/…
 //   *    /apps/<host>/…                       → app mode: an app inside an AI chat (apps.ts); /apps/runtime.js is a static asset
 //
 // The WS upgrade mints a random session-id at the edge and routes to
@@ -35,8 +36,9 @@ import { errorResponse } from "./errors"
 import { handleMcp } from "./mcp"
 import { readBodyCapped } from "./body"
 import { saveFeedback } from "./feedback"
+import { EventStreams } from "./event-streams"
 
-export { RelayServer, SessionServer, AppSession, AppHost, LimitsServer }
+export { RelayServer, SessionServer, AppSession, AppHost, LimitsServer, EventStreams }
 
 const MAX_REQUEST_BODY_BYTES = 1024 * 1024
 // GitHub serves the newest release's asset at this URL, so the zip name must stay fixed.
@@ -51,7 +53,7 @@ const worker = {
 
     // MCP tools for agents whose harness blocks web requests; each call is
     // sent back through this same routing as /v1/t/<token>/….
-    if (pathname === "/mcp") return handleMcp(req, (inner) => worker.fetch(inner, env), { taskSecret: env.MCP_TASK_SECRET })
+    if (pathname === "/mcp") return handleMcp(req, (inner) => worker.fetch(inner, env), env)
 
     // Apps inside an AI chat: their MCP endpoint and the page's event stream.
     if (pathname.startsWith("/apps/")) return handleApps(req, env)

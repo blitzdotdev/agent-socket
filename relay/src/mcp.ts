@@ -10,16 +10,19 @@
 //
 // Tools: agents_md {link}, tools_json {link}, call {link, path, …},
 // task_result {link, task_id}, feedback {text, link?}. The link is the key,
-// as over HTTP; there is no other auth.
+// as over HTTP; there is no other auth. On protocol 2026-07-28 also the Events
+// extension's task.completed {link, task_id?}: a link's async calls finishing
+// (events.ts), served by the link's session under /_as_events/, so the link's
+// checks apply.
 
-import { type Content, type Json, type McpServer, pullImages, type Rpc, TASKS_EXT, offersTasks, openTaskId, rpcError, rpcResult, sealTaskId, serveMcp, taskKey, taskShape } from "./mcp-core"
+import type { Env } from "./types"
+import { type Content, type Json, type McpServer, pullImages, RELAY_HOSTS, type Rpc, TASKS_EXT, offersTasks, openTaskId, rpcError, rpcResult, sealTaskId, serveMcp, taskKey, taskShape } from "./mcp-core"
+import { TASK_EVENT, type EventTarget, type EventType, type EventsFailure, answerEvents, busyPoll, failure, linkEventsReply } from "./events"
 
 /** Sends a request through the Worker's normal routing (worker.ts). */
 export type Forward = (req: Request) => Promise<Response>
 
 const SERVER_INFO = { name: "agent-socket", title: "Agent Socket", version: "v1" }
-// Hosts whose links this relay serves, besides the one the request came to.
-const RELAY_HOSTS = new Set(["agentsocket.dev", "www.agentsocket.dev", "aisocket.dev", "www.aisocket.dev"])
 const TOKEN_RE = /^as_[0-9A-HJKMNP-TV-Z]{8}_[A-Za-z0-9_-]{22}$/
 
 const INSTRUCTIONS = `Agent Socket: the user gives you a link like https://agentsocket.dev/v1/t/as_…/agents.md to a browser tab, an app or a terminal. Call agents_md with the link first and follow it, then tools_json to see the tools, then call for each action. Where agents.md says "<method> $BASE<path>", use call with that path. A 202 reply means the call is still running: poll task_result with its task id. A big result comes back as a link to download. The link is a secret: don't put it in files, settings or commits.`
@@ -88,8 +91,8 @@ const TOOLS = [
 
 class ToolError extends Error {}
 
-export async function handleMcp(req: Request, forward: Forward, opts: { taskSecret?: string } = {}): Promise<Response> {
-  const key = await taskKey(opts.taskSecret)
+export async function handleMcp(req: Request, forward: Forward, env: Env): Promise<Response> {
+  const key = await taskKey(env.MCP_TASK_SECRET)
   const origin = new URL(req.url)
   // resource_link exists from protocol 2025-06-18 on; older clients (which send
   // no MCP-Protocol-Version header) get the URL as text only.
@@ -105,6 +108,7 @@ export async function handleMcp(req: Request, forward: Forward, opts: { taskSecr
     instructions: INSTRUCTIONS,
     capabilities: { tools: {}, ...(key ? { extensions: { [TASKS_EXT]: {} } } : {}) },
     answer: (m) => answer(m, origin, forward, key, links, client),
+    events: (m) => answerEvents(m, env, [TASK_EVENT_TYPE], (_name, args) => taskEventTarget(m, args, origin, forward, key), { host: origin.host, ip: client["cf-connecting-ip"] ?? "" }),
   }
   return serveMcp(req, async () => server)
 }
@@ -259,6 +263,60 @@ async function callTool(name: string, args: { [k: string]: Json }, origin: URL, 
     return { resultType: "task", ...linkTaskShape(taskId, ref, "working", { statusMessage: "The app is still working on this call (for example, waiting for the user to approve it)." }) }
   }
   return toResult(res, undefined, ctx.links)
+}
+
+// ── Events: task.completed ──────────────────────────────────────────────
+// The Events way to learn that a call which went async has finished, instead
+// of polling task_result or tasks/get (both stay). One link's tasks, or one of
+// them: only the link that started a task hears about it (relay-do.ts).
+
+const TASK_EVENT_TYPE: EventType = {
+  name: TASK_EVENT,
+  title: "An Agent Socket call finished",
+  description: "A call made through an Agent Socket link that went async (a 202 with a task id, or an MCP task) has finished: its result is ready for task_result (or tasks/get). " +
+    "Arguments: the link, and task_id for one task; without task_id, every task started through the link. A subscription to one task also hears it if it finished just before.",
+  inputSchema: {
+    type: "object",
+    properties: { link: linkProp, task_id: { type: "string", description: "One task: the task id a call returned (task_result's task_id, or the MCP task's taskId)." } },
+    required: ["link"],
+    additionalProperties: false,
+  },
+  payloadSchema: {
+    type: "object",
+    properties: { task_id: { type: "string", description: "The task id the call returned (task_result's task_id)." }, status: { type: "integer", description: "The call's HTTP status." } },
+    required: ["task_id", "status"],
+  },
+}
+
+async function taskEventTarget(m: Rpc, args: { [k: string]: Json }, origin: URL, forward: Forward, key: CryptoKey | null): Promise<EventTarget | EventsFailure> {
+  const extra = Object.keys(args).find((k) => k !== "link" && k !== "task_id")
+  if (extra !== undefined) return failure("InvalidParams", `unknown argument ${JSON.stringify(extra.slice(0, 40))}: ${TASK_EVENT} takes {link, task_id?}`)
+  let base: string
+  try { base = linkBase(args.link, origin) } catch (e) { if (e instanceof ToolError) return failure("InvalidParams", e.message); throw e }
+  const token = base.slice(base.lastIndexOf("/") + 1)
+  let task: string | null = null
+  if (args.task_id !== undefined) {
+    const t = args.task_id
+    // An MCP task's id is sealed; it names its link, which must be this one.
+    const ref = typeof t === "string" && t.startsWith(TASK_PREFIX + ".") && key ? await openLinkTask(t, key) : null
+    if (ref && ref.token === token) task = ref.task
+    else if (typeof t === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(t)) task = t
+    else return failure("InvalidParams", "task_id must be a task id a call through this link returned")
+  }
+  // The MCP request's params go as they are: the session checks them again (its path takes the link alone).
+  const { _meta, ...params } = m.params ?? {}
+  const ask = (op: string) => forward(new Request(`${base}/_as_events/${op}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ params, task }) }))
+  return {
+    poll: async (p) => {
+      const res = await ask("poll")
+      // Polls carry no state: one the link's rate refused just waits.
+      if (res.status === 429) { await res.body?.cancel(); return busyPoll(p, Math.max(1, Number(res.headers.get("retry-after")) || 1)) }
+      return linkEventsReply(res)
+    },
+    subscribe: async () => linkEventsReply(await ask("subscribe")),
+    unsubscribe: async () => linkEventsReply(await ask("unsubscribe")),
+    stream: { kind: "link", origin: origin.origin, token, task },
+  }
 }
 
 // "https://agentsocket.dev/v1/t/<token>[/…]" or a bare token → the link's

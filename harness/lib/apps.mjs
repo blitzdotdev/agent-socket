@@ -71,6 +71,9 @@ export function sandboxOrigin(serverUrl) {
   return `https://${createHash("sha256").update(serverUrl).digest("hex").slice(0, 32)}.claudemcpcontent.com`
 }
 
+// Methods whose Mcp-Name header carries params.name (resources/read: params.uri).
+const NAMED = new Set(["tools/call", "prompts/get", "events/poll", "events/stream", "events/subscribe", "events/unsubscribe"])
+
 /** An MCP client for /apps/<host>/mcp. */
 export function appClient(host) {
   const url = `${RELAY_HTTP}/apps/${host}/mcp`
@@ -86,7 +89,7 @@ export function appClient(host) {
   const legacy = async (method, params = {}) => (await post({ jsonrpc: "2.0", id: nextId++, method, params })).json
   /** One request of 2026-07-28: {status, json}. meta: extra _meta; headers: override the MCP headers. */
   const modern = (method, params = {}, { meta = {}, headers = {} } = {}) => {
-    const name = method === "tools/call" ? params.name : method === "resources/read" ? params.uri : undefined
+    const name = method === "resources/read" ? params.uri : NAMED.has(method) ? params.name : undefined
     const h = { "mcp-protocol-version": MODERN, "mcp-method": method, ...(name !== undefined ? { "mcp-name": name } : {}), ...headers }
     return post({ jsonrpc: "2.0", id: nextId++, method, params: { ...params, _meta: { "io.modelcontextprotocol/protocolVersion": MODERN, ...meta } } }, h)
   }

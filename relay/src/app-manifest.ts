@@ -60,6 +60,25 @@ export function appOrigin(host: string, env: Env): string | null {
   return null
 }
 
+/**
+ * Why `url` can't be an address the relay sends requests to on a client's behalf (Events webhooks), or null.
+ * The same rule as an app host: https, a DNS name (never an IP address), no port, no credentials; with the
+ * harness's dev hosts, also http://127.0.0.1:<port>. Workers can't reach private networks, so a DNS name
+ * that resolves to one fails at delivery rather than reaching it.
+ */
+export function publicUrlProblem(url: unknown, env: Env): string | null {
+  if (typeof url !== "string" || url.length > 2048) return "must be a URL of at most 2048 characters"
+  let u: URL
+  try { u = new URL(url) } catch { return "is not a URL" }
+  if (u.username || u.password) return "must not carry credentials"
+  if (u.hash) return "must not have a #fragment"
+  if (devHosts(env) && u.protocol === "http:" && DEV_HOST_RE.test(u.host)) return null
+  if (u.protocol !== "https:") return "must be https"
+  if (u.port) return "must not name a port"
+  if (!DNS_RE.test(u.hostname)) return "must name a host by its DNS name (not an IP address)"
+  return null
+}
+
 /** A CSP source as the manifest may name one: https://host or https://*.host (dev: also http://127.0.0.1:<port>). */
 function domainOk(d: unknown, dev: boolean): d is string {
   if (typeof d !== "string") return false

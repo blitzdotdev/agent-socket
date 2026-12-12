@@ -39,6 +39,11 @@
 //                  objects only: a SQLite-backed one keeps tasks and other
 //                  stored results in its `results` table, see results())
 // plus partyserver's own "__ps_name" record, which a wipe removes too.
+//
+// SQLite-backed objects also keep the Events extension's task.completed
+// (events.ts): `task_done`, a log of finished tasks by the link that started
+// them (a cursor is its seq), and the link's webhook subscriptions and stream
+// markers (event-hooks.ts), served to /mcp under /v1/t/<token>/_as_events/.
 
 import { Server, type Connection } from "partyserver"
 import type {
@@ -68,7 +73,10 @@ import {
 } from "./tokens"
 import { saveFeedback } from "./feedback"
 import { errorResponse, type ErrorCode } from "./errors"
-import { GLOBAL_KEY, LIMIT_KEY_HEADER, callLease, globalLimits } from "./limits"
+import { CallCounter, LIMIT_KEY_HEADER, busySeconds } from "./limits"
+import { EventSubs, webhookRequest, webhookUrl } from "./event-hooks"
+import type { Json } from "./mcp-core"
+import { type EventLog, type EventsFailure, type LoggedEvent, TASK_EVENT, eventParams, failure, isFailure, pollLog, replayLog } from "./events"
 // Source of truth for the framework's "how to call tools" reference card
 // lives in the SDK so the constant doesn't drift between served bytes and
 // the doc the SDK template emits.
@@ -103,6 +111,8 @@ const DEFAULT_SYNC_TOOL_MS = 30_000
 // within ASYNC_AFTER_MS becomes a task the relay makes; its reply, whenever it
 // comes, is the task's result.
 const ASYNC_AFTER_MS = 5_000
+// task.completed (Events): finished tasks kept in the log at most, and as long as a stored result.
+const MAX_TASK_EVENTS = 1000
 // One stored result (a task's, or one answered as a link): the frame cap.
 const MAX_RESULT_BYTES = MAX_FRAME_BYTES
 // Kept in parts of this size: Cloudflare allows 8 MB per row, but workerd
@@ -153,6 +163,8 @@ interface PendingRequest {
   /** An error the relay answers, or the app's reply. */
   resolve: (r: Response | StoredResult) => void
   timer: ReturnType<typeof setTimeout>
+  /** The link the call came through (its id): a task it becomes is that link's. */
+  linkId: string
 }
 
 /** A result as the relay serves it: the app's reply after toolResult(), or an error. */
@@ -271,16 +283,16 @@ export class RelayServer extends Server<Env> {
   // LINK_CALLS_PER_SEC token buckets by verifierId. Lost when the object is
   // reset, which only ever lets a few more calls through.
   linkBuckets: Map<string, { tokens: number; at: number }> = new Map()
-  // Calls left from the last lease of the relay-wide count (GLOBAL_CALLS_PER_MIN),
-  // and the lease being fetched, shared by every call that needs one meanwhile.
-  callLeaseLeft = 0
-  leaseFetch: Promise<boolean> | null = null
+  // This object's share of the relay-wide count (GLOBAL_CALLS_PER_MIN).
+  readonly calls: CallCounter
   // Null on a key-value-backed object (production's old class while it
   // drains), which keeps the path from before stored results: MAX_SYNC_TOOL_MS
   // and 504, task results in key-value storage up to 64 KiB, no links.
   readonly db: SqlStorage | null
   // The results table exists (results()); false again once storage is wiped.
   resultsReady = false
+  // Events webhooks and stream markers (SQLite-backed objects only). One principal per link: its id.
+  readonly subs: EventSubs | null
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
@@ -291,6 +303,13 @@ export class RelayServer extends Server<Env> {
       db = ctx.storage.sql
     } catch {}
     this.db = db
+    this.calls = new CallCounter(env)
+    this.subs = db ? new EventSubs({
+      sql: db, env, ctx, deliveries: new CallCounter(env, "deliveries"), name: TASK_EVENT,
+      log: (link, task) => this.taskLog(link, task),
+      streamKey: (link) => `link:${this.sessionId}:${link}`,
+      arm: () => this.rearm(),
+    }) : null
     // The runtime answers the SDK's heartbeat itself, even while hibernated.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(HEARTBEAT_PING, HEARTBEAT_PONG))
   }
@@ -485,7 +504,7 @@ export class RelayServer extends Server<Env> {
     const now = Date.now()
     this.meta = { ...this.meta, heldUntil: now + graceMs, detachedAt: now }
     this.write(this.ctx.storage.put("m", this.meta))
-    this.write(this.ctx.storage.setAlarm(this.holdAlarm()))
+    this.setAlarm(this.holdAlarm())
     if (this.debug) console.log(`[DO] app detached sessionId=${this.sessionId} (${code ?? "closed"}${reason ? ` ${reason}` : ""}); holding ${graceMs} ms for resume`)
   }
 
@@ -502,7 +521,7 @@ export class RelayServer extends Server<Env> {
   private markAttached(now: number): void {
     this.meta = { ...this.meta!, heldUntil: null, detachedAt: null }
     this.write(this.ctx.storage.put("m", this.meta))
-    this.write(this.ctx.storage.setAlarm(now + this.heartbeatTimeoutMs()))
+    this.setAlarm(now + this.heartbeatTimeoutMs())
   }
 
   // End the session: close the app socket (if asked), fail in-flight calls,
@@ -518,6 +537,8 @@ export class RelayServer extends Server<Env> {
     }
     this.appWs = null
     this.linkBuckets.clear()
+    // The links' webhooks and streams hear that the session ended, before the wipe takes them.
+    this.subs?.end(null, SESSION_ENDED.error)
     this.meta = null
     this.failPending("App's WebSocket dropped")
     this.reg = null
@@ -527,6 +548,7 @@ export class RelayServer extends Server<Env> {
     this.tasks.clear()
     this.write(this.wipeStorage())
     this.resultsReady = false
+    this.subs?.reset()
     if (this.debug) console.log(`[DO] session ended sessionId=${this.sessionId}`)
   }
 
@@ -559,6 +581,7 @@ export class RelayServer extends Server<Env> {
       for (const { id } of this.results().exec<{ id: string }>("SELECT id FROM results WHERE status IS NULL AND expires <= ?", now).toArray()) this.complete(id, overdue)
       this.results().exec("DELETE FROM result_parts WHERE id IN (SELECT id FROM results WHERE expires <= ?)", now)
       this.results().exec("DELETE FROM results WHERE expires <= ?", now)
+      this.results().exec("DELETE FROM task_done WHERE at <= ? AND seq < (SELECT max(seq) FROM task_done)", now - this.resultKeepMs())
       return
     }
     const now = Date.now()
@@ -606,8 +629,17 @@ export class RelayServer extends Server<Env> {
         bytes INTEGER,                    -- the body's size in bytes
         at INTEGER,                       -- when the result was stored
         read_at INTEGER,
-        expires INTEGER
+        expires INTEGER,
+        link_id TEXT                      -- a task: the link whose call it is (task.completed goes to that link)
       )`)
+      // A table made before link_id: add it (its tasks have none, so they make no task.completed).
+      if (!/\blink_id\b/.test(sql.exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'results'").one().sql)) {
+        sql.exec("ALTER TABLE results ADD COLUMN link_id TEXT")
+      }
+      // task.completed: each finished task of a link, in order. The newest row is never purged, so
+      // max(seq) is always the head and AUTOINCREMENT never hands out a position twice.
+      sql.exec("CREATE TABLE IF NOT EXISTS task_done (seq INTEGER PRIMARY KEY AUTOINCREMENT, link TEXT NOT NULL, task TEXT NOT NULL, status INTEGER NOT NULL, at INTEGER NOT NULL)")
+      sql.exec("CREATE INDEX IF NOT EXISTS task_done_link ON task_done (link, seq)")
       sql.exec("CREATE TABLE IF NOT EXISTS result_parts (id TEXT NOT NULL, n INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (id, n))")
       sql.exec("CREATE INDEX IF NOT EXISTS results_expires ON results (expires)")
       sql.exec("CREATE INDEX IF NOT EXISTS results_at ON results (at)")
@@ -639,14 +671,91 @@ export class RelayServer extends Server<Env> {
     return parseInt(this.env.RESULT_KEEP_MS || String(DEFAULT_RESULT_KEEP_MS), 10)
   }
 
-  // Stores `r` as task `id`'s result.
+  // Stores `r` as task `id`'s result, and tells the link's Events subscribers it finished.
   private complete(id: string, r: StoredResult): void {
     const now = Date.now()
+    const link = this.results().exec<{ link_id: string | null }>("SELECT link_id FROM results WHERE id = ?", id).toArray()[0]?.link_id ?? null
     this.results().exec(
       "UPDATE results SET call = NULL, via = NULL, status = ?, content_type = ?, bytes = ?, at = ?, expires = ? WHERE id = ?",
       r.status, r.contentType, r.body.byteLength, now, now + this.resultKeepMs(), id,
     )
     this.putBody(id, r.body)
+    if (link === null) return
+    const sql = this.results()
+    const seq = sql.exec<{ seq: number }>("INSERT INTO task_done (link, task, status, at) VALUES (?, ?, ?, ?) RETURNING seq", link, id, r.status, now).one().seq
+    sql.exec("DELETE FROM task_done WHERE seq <= ?", seq - MAX_TASK_EVENTS)
+    this.subs!.emit(link, id, { seq, at: now, data: taskEventData(id, r.status) })
+  }
+
+  // ── Events: task.completed (events.ts) ──────────────────────────────
+
+  /**
+   * A link's finished tasks (or one task's) as Events' log. A cursor is a task_done seq, numbered across the
+   * whole session, so the gaps between a link's cursors tell how many tasks its session's other links finished
+   * meanwhile (a count, nothing about them).
+   */
+  private taskLog(link: string, task: string | null): EventLog {
+    const sql = () => this.results()
+    const only = task === null ? "" : " AND task = ?"
+    const extra = task === null ? [] : [task]
+    type Done = { seq: number; task: string; status: number; at: number }
+    const logged = (d: Done): LoggedEvent => ({ seq: d.seq, at: d.at, data: taskEventData(d.task, d.status) })
+    const head = () => sql().exec<{ s: number | null }>("SELECT max(seq) AS s FROM task_done").one().s ?? 0
+    return {
+      head,
+      floor: () => (sql().exec<{ s: number | null }>("SELECT min(seq) AS s FROM task_done").one().s ?? 1) - 1,
+      // One task's "now" is just before it finished, if it has: a subscription made after a fast task
+      // still gets its completion (otherwise there's a race between the call's 202 and the subscription).
+      now: () => task === null ? head() : (sql().exec<{ s: number | null }>("SELECT max(seq) AS s FROM task_done WHERE link = ? AND task = ?", link, task).one().s ?? head() + 1) - 1,
+      read: (after, since, limit, newest) => {
+        const got = sql().exec<Done>(`SELECT seq, task, status, at FROM task_done WHERE link = ? AND seq > ? AND at >= ?${only} ORDER BY seq ${newest ? "DESC" : ""} LIMIT ?`, link, after, since, ...extra, limit).toArray().map(logged)
+        return newest ? got.reverse() : got
+      },
+      olderThan: (after, since) => sql().exec(`SELECT 1 FROM task_done WHERE link = ? AND seq > ? AND at < ?${only} LIMIT 1`, link, after, since, ...extra).toArray().length > 0,
+      get: (seq) => { const d = sql().exec<Done>(`SELECT seq, task, status, at FROM task_done WHERE seq = ? AND link = ?${only}`, seq, link, ...extra).toArray()[0]; return d ? logged(d) : null },
+    }
+  }
+
+  // /v1/t/<token>/_as_events/<poll|subscribe|unsubscribe|stream>, POST {params, task}: what /mcp's events/*
+  // (and the stream object) ask of a link. params are the MCP request's, checked again here (the path is
+  // reachable with the link alone). Answers {result} or {error} (an Events error).
+  private async handleEvents(op: string, body: string, linkId: string, relayHost: string): Promise<Response> {
+    const reply = (r: object | EventsFailure) => Response.json(isFailure(r) ? r : { result: r }, { headers: { "x-content-type-options": "nosniff" } })
+    if (!this.db || !this.subs) return reply(failure("Unsupported", "this link's session is older than task.completed: it ends with the app; a new session has it", { feature: "event", value: TASK_EVENT }))
+    let q: { params?: { [k: string]: unknown }; task?: unknown }
+    try { q = JSON.parse(body) as typeof q } catch { return reply(failure("InvalidParams", "the body must be JSON: {params, task}")) }
+    const p = eventParams(q?.params as never)
+    if (isFailure(p)) return reply(p)
+    if (p.name !== TASK_EVENT) return reply(failure("NotFound", `a link has only ${TASK_EVENT}`, { kind: "event" }))
+    const task = q.task ?? null
+    if (task !== null) {
+      if (typeof task !== "string" || !TASK_ID_RE.test(task)) return reply(failure("InvalidParams", "task_id must be a task id a call through this link returned"))
+      const ours = this.results().exec("SELECT 1 FROM results WHERE id = ? AND task = 1 AND link_id = ? UNION ALL SELECT 1 FROM task_done WHERE task = ? AND link = ? LIMIT 1", task, linkId, task, linkId).toArray().length
+      if (!ours) return reply(failure("InvalidParams", "task_id: no task with this id was started through this link (or it expired)"))
+    }
+    // No purge here: a poll only reads (the alarm and other requests purge).
+    const log = this.taskLog(linkId, task)
+    const args = (q.params?.arguments ?? {}) as Json
+    switch (op) {
+      case "poll":
+        return reply(pollLog(log, TASK_EVENT, p))
+      case "subscribe": {
+        const hook = webhookRequest(q.params?.delivery, q.params?.ttlMs, this.env, relayHost)
+        return reply(isFailure(hook) ? hook : await this.subs.subscribe(linkId, task, args, p, hook))
+      }
+      case "unsubscribe": {
+        const url = webhookUrl(q.params?.delivery, this.env, relayHost)
+        if (isFailure(url)) return reply(url)
+        return reply(await this.subs.unsubscribe(linkId, url, args) ? {} : failure("NotFound", "no such subscription (it expired, or was never made)", { kind: "subscription" }))
+      }
+      case "stream": {
+        const start = replayLog(log, p.cursor, p.maxAgeMs)
+        if (!isFailure(start)) this.subs.markStream(linkId)
+        return reply(start)
+      }
+      default:
+        return errorResponse("not_found", "unknown internal path", 404)
+    }
   }
 
   // `r`, or the error kept in its place: over MAX_RESULT_BYTES, or over the
@@ -677,12 +786,12 @@ export class RelayServer extends Server<Env> {
   // The call becomes a task the agent polls (202); lateReply() stores the
   // app's reply as its result. The call id is kept in the row, so the reply
   // finds its task after a hibernation too.
-  private startRelayTask(callId: string, preferred: boolean, link: boolean): Response {
+  private startRelayTask(callId: string, preferred: boolean, link: boolean, linkId: string): Response {
     if (this.unreadTasks() >= MAX_TASKS_PER_SESSION) {
       return errorResponse("too_many_tasks", `max ${MAX_TASKS_PER_SESSION} pending tasks per session`, 503)
     }
     const taskId = generateVerifier()
-    this.results().exec("INSERT INTO results (id, task, call, link, expires) VALUES (?, 1, ?, ?, ?)", taskId, callId, link ? 1 : 0, Date.now() + this.resultKeepMs())
+    this.results().exec("INSERT INTO results (id, task, call, link, expires, link_id) VALUES (?, 1, ?, ?, ?, ?)", taskId, callId, link ? 1 : 0, Date.now() + this.resultKeepMs(), linkId)
     return taskPending(taskId, { "x-as-task": taskId, ...(preferred ? { "preference-applied": "respond-async" } : {}) })
   }
 
@@ -754,7 +863,7 @@ export class RelayServer extends Server<Env> {
     const now = Date.now()
     this.results().exec("UPDATE results SET read_at = ?, expires = min(expires, ?) WHERE id = ?", now, now + READ_KEEP_MS, id)
     // While the app is away the alarm waits for the hold's end: bring it forward.
-    if (this.meta!.heldUntil !== null) this.write(this.ctx.storage.setAlarm(this.holdAlarm()))
+    if (this.meta!.heldUntil !== null) this.setAlarm(this.holdAlarm())
   }
 
   // While the app is away: the hold's end, or a stored result's expiry if
@@ -780,19 +889,33 @@ export class RelayServer extends Server<Env> {
     return t
   }
 
+  // The one alarm also wakes the object for an Events webhook retry that is due sooner.
+  private setAlarm(at: number): void {
+    this.write(this.ctx.storage.setAlarm(Math.min(at, this.subs?.nextDue() ?? Infinity)))
+  }
+
+  // The alarm again, for what the session is waiting on now (a retry was queued or done).
+  private rearm(): void {
+    if (!this.meta) return
+    if (this.meta.heldUntil !== null) this.setAlarm(this.holdAlarm())
+    else if (this.appWs) this.setAlarm(this.lastSeen(this.appWs) + this.heartbeatTimeoutMs())
+  }
+
   // The one alarm: hold expiry while the app is away, liveness while it's here.
   async onAlarm(): Promise<void> {
     if (this.meta === null) {
       await this.wipeStorage()
       return
     }
+    // Webhook retries that are due; a failure there mustn't stop the session's own checks.
+    await this.subs?.runDue().catch((e) => console.error(`[DO] event retries failed sessionId=${this.sessionId}:`, e))
     if (this.db) this.purgeResults()
     const now = Date.now()
     if (this.meta.heldUntil !== null) {
       if (now >= this.meta.heldUntil) {
         if (this.debug) console.log(`[DO] alarm: hold expired sessionId=${this.sessionId}`)
         this.endSession()
-      } else this.write(this.ctx.storage.setAlarm(this.holdAlarm()))
+      } else this.setAlarm(this.holdAlarm())
       return
     }
     if (!this.appWs) {
@@ -804,7 +927,7 @@ export class RelayServer extends Server<Env> {
     const timeoutMs = this.heartbeatTimeoutMs()
     const last = this.lastSeen(this.appWs)
     if (now - last >= timeoutMs) this.detachApp(4408, "heartbeat timeout")
-    else this.write(this.ctx.storage.setAlarm(last + timeoutMs))
+    else this.setAlarm(last + timeoutMs)
   }
 
   onError(_c: Connection, error: unknown): void {
@@ -1101,35 +1224,11 @@ export class RelayServer extends Server<Env> {
     return Math.max(1, Math.ceil((1 - b.tokens) / rate))
   }
 
-  // One request against the relay-wide count, taken from a lease of a few.
-  // A failing global object lets calls through.
-  private async globalCallOk(): Promise<boolean> {
-    const limit = globalLimits(this.env)?.callsPerMin
-    if (!limit) return true
-    for (;;) {
-      if (this.callLeaseLeft > 0) { this.callLeaseLeft--; return true }
-      // One lease at a time per session: calls arriving together wait for it and share it.
-      this.leaseFetch ??= (async () => {
-        const lease = callLease(limit)
-        try {
-          const ok = await this.env.LIMITS.get(this.env.LIMITS.idFromName(GLOBAL_KEY)).countGlobal("calls", lease, limit)
-          if (ok) this.callLeaseLeft += lease
-          return ok
-        } catch {
-          this.callLeaseLeft += lease
-          return true
-        } finally {
-          this.leaseFetch = null
-        }
-      })()
-      if (!(await this.leaseFetch)) return false
-    }
-  }
-
   private revoke(verifier: string): boolean {
     const id = verifierId(verifier)
     if (!this.tokens.delete(id)) return false
     this.linkBuckets.delete(id)
+    this.subs?.end(id, failure("Forbidden", "this link was revoked").error)
     this.write(this.ctx.storage.delete(`t:${id}`))
     return true
   }
@@ -1191,7 +1290,7 @@ export class RelayServer extends Server<Env> {
           p.resolve(errorResponse("protocol_error", "taskId already in use in this session", 502))
           return
         }
-        this.results().exec("INSERT INTO results (id, task, expires) VALUES (?, 1, ?)", msg.taskId, Date.now() + this.resultKeepMs())
+        this.results().exec("INSERT INTO results (id, task, expires, link_id) VALUES (?, 1, ?, ?)", msg.taskId, Date.now() + this.resultKeepMs(), p.linkId)
       } else {
         this.tasks.set(msg.taskId, { status: 0, body: undefined, completed: false })
         this.write(this.ctx.storage.put(`k:${msg.taskId}`, { status: 0, completed: false } satisfies StoredTask))
@@ -1311,8 +1410,8 @@ export class RelayServer extends Server<Env> {
     if (waitS > 0) {
       return errorResponse("rate_limited", `too many calls on this link; retry in ${waitS} s`, 429, { "retry-after": String(waitS) })
     }
-    if (!(await this.globalCallOk())) {
-      const left = 60 - new Date().getUTCSeconds()
+    if (!(await this.calls.take())) {
+      const left = busySeconds()
       return errorResponse("rate_limited", `the relay is busy: too many agent requests right now; retry in ${left} s`, 429, { "retry-after": String(left) })
     }
 
@@ -1393,7 +1492,7 @@ export class RelayServer extends Server<Env> {
     }
     if (this.db && userPath.startsWith("/_as_results/")) return this.serveStored(userPath.slice("/_as_results/".length), false, base, false)
     if (userPath === "/_as_feedback") return saveFeedback(req, this.env, body, { app: this.reg.appId, linkLabel: link.label })
-    if (userPath.startsWith("/_as_")) {
+    if (userPath.startsWith("/_as_") && !userPath.startsWith("/_as_events/")) {
       return errorResponse("not_found", "unknown internal path", 404)
     }
 
@@ -1414,6 +1513,11 @@ export class RelayServer extends Server<Env> {
     const sfs = req.headers.get("sec-fetch-site")
     if (sfs && sfs !== "none") {
       return errorResponse("csrf_denied", "tool calls not allowed from browser context", 403)
+    }
+
+    // Events (/mcp's task.completed): served while the app is away too, like the task results they're about.
+    if (userPath.startsWith("/_as_events/")) {
+      return req.method === "POST" ? this.handleEvents(userPath.slice("/_as_events/".length), body, linkId, url.host) : errorResponse("not_found", "POST only", 405, { allow: "POST" })
     }
 
     // The app dropped and may resume while the session is held.
@@ -1461,9 +1565,9 @@ export class RelayServer extends Server<Env> {
     const promise = new Promise<Response | StoredResult>((resolve) => {
       const timer = setTimeout(() => {
         this.pending.delete(id)
-        resolve(this.db ? this.startRelayTask(id, respondAsync, wantLink) : errorResponse("tool_timeout", `tool exceeded ${waitMs}ms`, 504))
+        resolve(this.db ? this.startRelayTask(id, respondAsync, wantLink, linkId) : errorResponse("tool_timeout", `tool exceeded ${waitMs}ms`, 504))
       }, waitMs)
-      this.pending.set(id, { resolve, timer })
+      this.pending.set(id, { resolve, timer, linkId })
     })
 
     // Send the tool_call; if send() fails (WS closed mid-flight), reject the
@@ -1705,6 +1809,10 @@ function toolResult(status: number, body: unknown, headers?: Record<string, stri
   }
   return { status, contentType: "application/json; charset=utf-8", body: utf8(body !== undefined ? JSON.stringify(body) : "") }
 }
+
+// task.completed's payload: the id `call` returned (task_result's task_id) and the call's HTTP status.
+const taskEventData = (task: string, status: number): { [k: string]: Json } => ({ task_id: task, status })
+const SESSION_ENDED = failure("Forbidden", "this link's session has ended: ask the user for a new link")
 
 function errorResult(code: ErrorCode, message: string, status: number): StoredResult {
   return { status, contentType: "application/json; charset=utf-8", body: utf8(JSON.stringify({ error: { code, message } })) }

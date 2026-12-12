@@ -23,6 +23,8 @@ const HOUR_MS = 3_600_000
 // Global caps, counted in one LimitsServer named GLOBAL_KEY (unset or 0 = off):
 //   GLOBAL_SESSIONS_PER_MIN  new sessions on the whole relay in a minute
 //   GLOBAL_CALLS_PER_MIN     agent requests on the whole relay in a minute
+//   GLOBAL_DELIVERIES_PER_MIN  MCP Events webhook POSTs on the whole relay in a minute (their
+//                            own count, so deliveries never use up what agents' calls may use)
 // Half the number and the number send an alert (ALERT_WEBHOOK_URL, a Discord
 // webhook); twice the number pauses: refused until the minute ends. Calls are
 // counted in leases (callLease), so the global object sees one request per
@@ -32,12 +34,13 @@ export const GLOBAL_KEY = "global"
 export interface GlobalLimits {
   sessionsPerMin: number
   callsPerMin: number
+  deliveriesPerMin: number
 }
 
 export function globalLimits(env: Env): GlobalLimits | null {
-  const sessionsPerMin = Math.max(0, parseInt(env.GLOBAL_SESSIONS_PER_MIN || "0", 10) || 0)
-  const callsPerMin = Math.max(0, parseInt(env.GLOBAL_CALLS_PER_MIN || "0", 10) || 0)
-  return sessionsPerMin || callsPerMin ? { sessionsPerMin, callsPerMin } : null
+  const num = (v: string | undefined) => Math.max(0, parseInt(v || "0", 10) || 0)
+  const sessionsPerMin = num(env.GLOBAL_SESSIONS_PER_MIN), callsPerMin = num(env.GLOBAL_CALLS_PER_MIN), deliveriesPerMin = num(env.GLOBAL_DELIVERIES_PER_MIN)
+  return sessionsPerMin || callsPerMin || deliveriesPerMin ? { sessionsPerMin, callsPerMin, deliveriesPerMin } : null
 }
 
 /** Calls a session object takes from the global count at a time: 20 at 3,000 a minute, 1 for small caps. */
@@ -45,7 +48,45 @@ export function callLease(callsPerMin: number): number {
   return Math.min(20, Math.max(1, Math.floor(callsPerMin / 150)))
 }
 
-export type GlobalKind = "sessions" | "calls"
+export type GlobalKind = "sessions" | "calls" | "deliveries"
+
+/**
+ * One object's share of a relay-wide count, taken a lease at a time: agent requests (GLOBAL_CALLS_PER_MIN)
+ * or Events webhook POSTs (GLOBAL_DELIVERIES_PER_MIN). A failing global object lets requests through.
+ */
+export class CallCounter {
+  private left = 0
+  // One lease at a time per object: requests arriving together wait for it and share it.
+  private fetching: Promise<boolean> | null = null
+
+  constructor(private readonly env: Env, private readonly kind: "calls" | "deliveries" = "calls") {}
+
+  async take(): Promise<boolean> {
+    const g = globalLimits(this.env)
+    const limit = this.kind === "calls" ? g?.callsPerMin : g?.deliveriesPerMin
+    if (!limit) return true
+    for (;;) {
+      if (this.left > 0) { this.left--; return true }
+      this.fetching ??= (async () => {
+        const lease = callLease(limit)
+        try {
+          const ok = await this.env.LIMITS.get(this.env.LIMITS.idFromName(GLOBAL_KEY)).countGlobal(this.kind, lease, limit)
+          if (ok) this.left += lease
+          return ok
+        } catch {
+          this.left += lease
+          return true
+        } finally {
+          this.fetching = null
+        }
+      })()
+      if (!(await this.fetching)) return false
+    }
+  }
+}
+
+/** Seconds until the global count's minute ends: the Retry-After of a request it refused. */
+export const busySeconds = () => 60 - new Date().getUTCSeconds()
 
 /** Worker → session object only: the address key a new session counts against. */
 export const LIMIT_KEY_HEADER = "x-as-limit-key"
@@ -89,14 +130,14 @@ export async function addressKey(ip: string): Promise<string> {
 export class LimitsServer extends DurableObject<Env> {
   private ready = false
   // The global object's current minute (memory only: an eviction mid-minute only lets a few more through).
-  private window = { minute: 0, sessions: 0, calls: 0 }
+  private window = { minute: 0, sessions: 0, calls: 0, deliveries: 0 }
   private alerted = new Map<string, number>()
 
   /** The global object: counts `n` of `kind`; false while this minute is past twice `limit`. */
   async countGlobal(kind: GlobalKind, n: number, limit: number): Promise<boolean> {
     if (!(limit > 0)) return true
     const minute = Math.floor(Date.now() / 60_000)
-    if (this.window.minute !== minute) this.window = { minute, sessions: 0, calls: 0 }
+    if (this.window.minute !== minute) this.window = { minute, sessions: 0, calls: 0, deliveries: 0 }
     const before = this.window[kind]
     if (before >= 2 * limit) return false
     const after = before + n
@@ -113,7 +154,7 @@ export class LimitsServer extends DurableObject<Env> {
     const now = Date.now()
     if ((this.alerted.get(key) ?? 0) > now - 10 * 60_000) return
     this.alerted.set(key, now)
-    const what = kind === "sessions" ? "new sessions" : "agent requests"
+    const what = kind === "sessions" ? "new sessions" : kind === "calls" ? "agent requests" : "Events webhook deliveries"
     const content = level === "paused"
       ? `⛔ agent-socket relay: ${what} passed ${2 * limit} a minute (twice the cap of ${limit}); refusing more until the minute ends.`
       : `⚠️ agent-socket relay: ${what} reached ${level === "half" ? limit / 2 : limit} a minute (${level === "half" ? "half the" : "the"} cap of ${limit}; it pauses at ${2 * limit}).`
