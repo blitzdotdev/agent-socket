@@ -405,7 +405,7 @@ Every limit below is read from the relay code (`relay/src/relay-do.ts`, `relay/s
 | Tokens per session | 50 live tokens | Mint reply `ok: false`, `too_many_tokens` | 24 |
 | Calls in flight per session | 100 | `429 too_many_inflight` | 23 |
 | Hold before a call becomes a task | 5 s (`Prefer: respond-async`: none). Old class: 30 s (`MAX_SYNC_TOOL_MS`) | `202` with the relay's task; its result comes later. Old class: `504 tool_timeout`, and a later reply is dropped | 28, 72 |
-| Pending async tasks per session | 100 not yet read | `503 too_many_tasks` | 39 |
+| Pending async tasks per session | 100 still running (old class: 100 not yet read); finished results count toward the stored-result limits instead | `503 too_many_tasks` | 39 |
 | Stored result (a task's, or a link's) | 4 MiB (bytes), `content-type` up to 256 characters, status 200-599. Old class: 64 KiB of UTF-8 JSON | A bigger result completes the task with `413 result_too_large` (a link: answered with it); a bad status or content-type drops the `task_complete` and the task stays pending | 39, 67, 72 |
 | Stored results per session | 1,000 and 1 GiB in the last hour (`RESULTS_PER_HOUR`, `RESULT_BYTES_PER_HOUR`); 4 GiB held at once (`RESULT_BYTES_HELD`, under Cloudflare's 10 GB per object) | `429 too_many_results`: a link isn't made; a task gets it as its result | 74 |
 | Stored result life | An hour after its first read, 24 hours after it was stored at most (`RESULT_KEEP_MS`); a task still waiting for its app ends after 24 hours with `504 tool_timeout` as its result (a hung call, or an approval nobody gave). Handing out a result's link counts as its first read | Deleted (by the alarm, also while the app is away); polls and its URL get `404` | 73, 74 |

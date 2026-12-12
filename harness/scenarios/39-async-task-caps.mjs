@@ -6,7 +6,8 @@
 //
 // Covers:
 //   A) invalid taskId shape on a tool_reply{202} → agent gets 502 protocol_error
-//   B) MAX_TASKS_PER_SESSION cap → 101st pending task → 503 too_many_tasks
+//   B) MAX_TASKS_PER_SESSION cap → 101st pending task → 503 too_many_tasks;
+//      finished tasks nobody read don't count (the result limits bound them)
 //   C) task_complete for an unknown taskId → silently dropped (poll stays "pending")
 //   D) task_complete with invalid status code → silently dropped
 //   E) task_complete with a body over 64 KiB → stored (the old 64 KiB cap is
@@ -118,6 +119,18 @@ export default async function () {
   let doneBody
   try { doneBody = JSON.parse(pollDone.body) } catch {}
   a.equal(doneBody, { ok: true }, "completed body matches")
+
+  // ── B0) Finished tasks that nobody reads don't take a place: complete
+  //        MAX_TASKS of them without polling, and the next still starts.
+  for (let i = 0; i < MAX_TASKS; i++) {
+    const r = await httpPost(`/v1/t/${token}/start`, {})
+    if (r.status !== 202) { a.fail(`unexpected status ${r.status} on finished-task call ${i + 1}`); break }
+    // The app's own id for this call (the driver numbers them in order).
+    c.send({ type: "task_complete", taskId: `task-${String(nextTaskN).padStart(4, "0")}`, status: 200, body: { n: i } })
+  }
+  await new Promise((r) => setTimeout(r, 300))
+  const afterDone = await httpPost(`/v1/t/${token}/start`, {})
+  a.equal(afterDone.status, 202, `after ${MAX_TASKS} finished, unread tasks, a new call still becomes a task`)
 
   // ── B) MAX_TASKS cap. We already have ~1 completed task. Fill to MAX
   //       with PENDING tasks (not completed) so we hit the size cap.
