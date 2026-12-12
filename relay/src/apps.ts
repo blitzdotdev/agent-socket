@@ -88,7 +88,8 @@ const appSession = (env: Env, session: string) => env.APP_SESSION.get(env.APP_SE
 // The wake events the session's object sends on a "wait" WebSocket within `ms`: [] when none came, null when the
 // session ended.
 async function waitForWake(stub: ReturnType<typeof appSession>, host: string, after: number, made: number, ms: number): Promise<AppEvent[] | null> {
-  const q = new URLSearchParams({ host, after: String(after), made: String(made) })
+  // until: the listen's deadline, so the session knows it listens after a hibernation (app-session.ts earlyListen).
+  const q = new URLSearchParams({ host, after: String(after), made: String(made), until: String(Date.now() + ms) })
   const res = await stub.fetch(`https://app-session/wait?${q}`, { headers: { upgrade: "websocket" } })
   const ws = res.webSocket
   if (!ws) return []
