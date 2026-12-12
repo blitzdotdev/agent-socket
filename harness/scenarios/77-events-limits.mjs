@@ -45,8 +45,9 @@ export default async function () {
   const secret = newSecret()
   const subscribe = (session, path) => ev(session, "events/subscribe", { delivery: { mode: "webhook", url: hooks.url(path), secret } })
   try {
-    // Everything up to the refused poll falls in one minute (the relay-wide count is per minute).
-    if (new Date().getUTCSeconds() > 25) await sleep((61 - new Date().getUTCSeconds()) * 1000)
+    // Everything up to the retry check after the refused poll (about 35 s) falls in one minute: the
+    // relay-wide counts are per minute, so start in the minute's first seconds.
+    if (new Date().getUTCSeconds() > 5) await sleep((61 - new Date().getUTCSeconds()) * 1000)
 
     // Agent requests: the 3 opens (1-3), A's first page event (4), A's subscribe (5), its 4 page events (6-9), B's and
     // C's subscribes (10, 11), b1, c1 and c2 (12-14), then polls (15-20). Webhook POSTs: A's challenge (1), its events
