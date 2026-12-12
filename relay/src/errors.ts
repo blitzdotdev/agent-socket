@@ -18,6 +18,8 @@ export type ErrorCode =
   | "csrf_denied"
   | "too_many_tasks"
   | "body_too_large"
+  | "result_too_large"
+  | "too_many_results"
 
 export function errorResponse(code: ErrorCode, message: string, status: number, headers?: Record<string, string>): Response {
   return new Response(

@@ -22,7 +22,7 @@ const SERVER_INFO = { name: "agent-socket", title: "Agent Socket", version: "v1"
 const RELAY_HOSTS = new Set(["agentsocket.dev", "www.agentsocket.dev", "aisocket.dev", "www.aisocket.dev"])
 const TOKEN_RE = /^as_[0-9A-HJKMNP-TV-Z]{8}_[A-Za-z0-9_-]{22}$/
 
-const INSTRUCTIONS = `Agent Socket: the user gives you a link like https://agentsocket.dev/v1/t/as_…/agents.md to a browser tab, an app or a terminal. Call agents_md with the link first and follow it, then tools_json to see the tools, then call for each action. Where agents.md says "<method> $BASE<path>", use call with that path. A 202 reply means the call is still running: poll task_result with its task id. The link is a secret: don't put it in files, settings or commits.`
+const INSTRUCTIONS = `Agent Socket: the user gives you a link like https://agentsocket.dev/v1/t/as_…/agents.md to a browser tab, an app or a terminal. Call agents_md with the link first and follow it, then tools_json to see the tools, then call for each action. Where agents.md says "<method> $BASE<path>", use call with that path. A 202 reply means the call is still running: poll task_result with its task id. A big result comes back as a link to download. The link is a secret: don't put it in files, settings or commits.`
 
 const linkProp = { type: "string", description: "The Agent Socket link the user gave you (https://…/v1/t/as_…/agents.md), or just its as_… token." }
 const CALL_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"]
@@ -45,7 +45,7 @@ const TOOLS = [
   {
     name: "call",
     title: "Call a tool behind an Agent Socket link",
-    description: "Call one tool behind an Agent Socket link, the same as `<method> $BASE<path>` over HTTP. The reply is the tool's HTTP status and body; a 202 means it is still running (poll task_result). Screenshots in a reply come back as images.",
+    description: "Call one tool behind an Agent Socket link, the same as `<method> $BASE<path>` over HTTP. The reply is the tool's HTTP status and body; a 202 means it is still running (poll task_result). Screenshots in a reply come back as images; a result over 256 KiB comes back as a link to download.",
     inputSchema: {
       type: "object",
       properties: {
@@ -54,6 +54,8 @@ const TOOLS = [
         method: { type: "string", enum: CALL_METHODS, description: "Defaults to the method tools_json lists for this path, else POST." },
         body: { description: "The request body: an object or array is sent as JSON; a string is sent as text." },
         headers: { type: "object", additionalProperties: { type: "string" }, description: "Extra request headers some tools read, such as x-why. Only content-type and x-… headers are sent." },
+        async: { type: "boolean", description: "true: don't wait for the tool; get a task (a 202) at once. For calls you know are slow. Calls the app hasn't answered in 5 s become one anyway." },
+        result: { type: "string", enum: ["link"], description: "\"link\": the result comes back as a URL to download (e.g. curl -o <file> <url>) instead of in this reply." },
       },
       required: ["link", "path"],
       additionalProperties: false,
@@ -74,16 +76,19 @@ class ToolError extends Error {}
 export async function handleMcp(req: Request, forward: Forward, opts: { taskSecret?: string } = {}): Promise<Response> {
   const key = await taskKey(opts.taskSecret)
   const origin = new URL(req.url)
+  // resource_link exists from protocol 2025-06-18 on; older clients (which send
+  // no MCP-Protocol-Version header) get the URL as text only.
+  const links = (req.headers.get("mcp-protocol-version") ?? "") >= "2025-06-18"
   const server: McpServer = {
     serverInfo: SERVER_INFO,
     instructions: INSTRUCTIONS,
     capabilities: { tools: {}, ...(key ? { extensions: { [TASKS_EXT]: {} } } : {}) },
-    answer: (m) => answer(m, origin, forward, key),
+    answer: (m) => answer(m, origin, forward, key, links),
   }
   return serveMcp(req, async () => server)
 }
 
-async function answer(m: Rpc, origin: URL, forward: Forward, key: CryptoKey | null): Promise<object> {
+async function answer(m: Rpc, origin: URL, forward: Forward, key: CryptoKey | null, links: boolean): Promise<object> {
   const id = m.id ?? null
   switch (m.method) {
     case "tools/list":
@@ -94,7 +99,7 @@ async function answer(m: Rpc, origin: URL, forward: Forward, key: CryptoKey | nu
       if (!TOOLS.some((t) => t.name === name)) return rpcError(id, -32602, `unknown tool: ${String(name)}`)
       if (!args || typeof args !== "object" || Array.isArray(args)) return rpcError(id, -32602, "arguments must be an object")
       try {
-        return rpcResult(id, await callTool(String(name), args, origin, forward, { taskKey: key && offersTasks(m) ? key : null }))
+        return rpcResult(id, await callTool(String(name), args, origin, forward, { taskKey: key && offersTasks(m) ? key : null, links }))
       } catch (e) {
         if (e instanceof ToolError) return rpcResult(id, { content: [{ type: "text", text: e.message }], isError: true })
         throw e
@@ -111,7 +116,7 @@ async function answer(m: Rpc, origin: URL, forward: Forward, key: CryptoKey | nu
       // think it's cancelled while the app may still run it.
       if (m.method === "tasks/cancel") return rpcError(id, -32601, "Agent Socket can't cancel a call in progress: the app decides (the user can refuse or stop it there). The task keeps its status.")
       try {
-        return rpcResult(id, { resultType: "complete", ...await getTask(String(m.params!.taskId), task, origin, forward) })
+        return rpcResult(id, { resultType: "complete", ...await getTask(String(m.params!.taskId), task, origin, forward, links) })
       } catch (e) {
         if (e instanceof TaskGone) return rpcError(id, -32602, e.message)
         throw e
@@ -123,13 +128,13 @@ async function answer(m: Rpc, origin: URL, forward: Forward, key: CryptoKey | nu
 }
 
 // ── MCP tasks for the link door ──────────────────────────────────────────
-// A `call` that the relay started as async (the app answered 202 with a
-// taskId: a shell command waiting for approval, a long render) becomes a task
-// for a client that offers the extension. Its sealed id (mcp-core.ts) carries
-// the link's token, the app's task id and when it started, so it never shows
-// the token. tasks/get asks /_as_tasks/<id> under the link each time, so a
-// stopped session or a revoked link stops it; a finished result stays
-// readable there for an hour after its first read.
+// A `call` that went async (the app answered 202 with a taskId: a shell
+// command waiting for approval; or the relay made a task after 5 s, or at
+// once for `async`) becomes a task for a client that offers the extension.
+// Its sealed id (mcp-core.ts) carries the link's token, the task id and when
+// it started, so it never shows the token. tasks/get asks /_as_tasks/<id>
+// under the link each time, so a stopped session or a revoked link stops it;
+// a finished result stays readable there for an hour after its first read.
 const TASK_PREFIX = "as2"
 const TASK_READ_KEEP_MS = 3_600_000   // the relay keeps a read result this long
 type TaskRef = { token: string; task: string; created: number }
@@ -147,8 +152,9 @@ async function openLinkTask(id: Json | undefined, key: CryptoKey): Promise<TaskR
 const linkTaskShape = (taskId: string, ref: TaskRef, status: "working" | "completed", extra: object = {}) =>
   taskShape(taskId, ref.created, status, status === "working" ? null : Math.max(0, Date.now() - ref.created) + TASK_READ_KEEP_MS, extra)
 
-async function getTask(taskId: string, ref: TaskRef, origin: URL, forward: Forward): Promise<object> {
-  const res = await forward(new Request(`${origin.origin}/v1/t/${ref.token}/_as_tasks/${ref.task}`))
+async function getTask(taskId: string, ref: TaskRef, origin: URL, forward: Forward, links: boolean): Promise<object> {
+  // The body, not an automatic link: an MCP client may have no way to download (a task asked as a link stays one).
+  const res = await forward(new Request(`${origin.origin}/v1/t/${ref.token}/_as_tasks/${ref.task}`, { headers: { prefer: "return=representation" } }))
   // The relay tags its own task answers (x-as-task-state); an app's result can
   // be any status, 202 and 404 included.
   const state = res.headers.get("x-as-task-state")
@@ -158,10 +164,10 @@ async function getTask(taskId: string, ref: TaskRef, origin: URL, forward: Forwa
   if (state === null && res.status === 429) return linkTaskShape(taskId, ref, "working", { statusMessage: "Polling too fast for this link; the call may still be running." })
   // Anything else is the outcome: the app's result, or why there is none (a
   // revoked link, an ended session) as an error result.
-  return linkTaskShape(taskId, ref, "completed", { result: await toResult(res), statusMessage: "The app finished this call." })
+  return linkTaskShape(taskId, ref, "completed", { result: await toResult(res, undefined, links), statusMessage: "The app finished this call." })
 }
 
-async function callTool(name: string, args: { [k: string]: Json }, origin: URL, forward: Forward, ctx: { taskKey?: CryptoKey | null } = {}): Promise<object> {
+async function callTool(name: string, args: { [k: string]: Json }, origin: URL, forward: Forward, ctx: { taskKey?: CryptoKey | null; links?: boolean } = {}): Promise<object> {
   const base = linkBase(args.link, origin)
   const send = (path: string, init: RequestInit = {}) => {
     // The URL parser resolves "..", "." (also as %2e) and turns "\" into "/".
@@ -180,7 +186,7 @@ async function callTool(name: string, args: { [k: string]: Json }, origin: URL, 
   if (name === "task_result") {
     const taskId = args.task_id
     if (typeof taskId !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(taskId)) throw new ToolError("task_id must be the id from the 202 reply")
-    return toResult(await send(`/_as_tasks/${taskId}`), taskId)
+    return toResult(await send(`/_as_tasks/${taskId}`, { headers: { prefer: "return=representation" } }), taskId, ctx.links)
   }
 
   // call
@@ -203,6 +209,10 @@ async function callTool(name: string, args: { [k: string]: Json }, origin: URL, 
       if (typeof v === "string" && (/^x-[a-z0-9-]+$/i.test(k) || k.toLowerCase() === "content-type")) headers.set(k, v)
     }
   }
+  // RFC 7240 preferences, read by the relay (relay-do.ts).
+  // Without result: "link" the body comes inline (return=representation): no automatic link for a client that can't download.
+  const prefer = [args.async === true && "respond-async", args.result === "link" ? "return=link" : "return=representation"].filter(Boolean).join(", ")
+  if (prefer) headers.set("prefer", prefer)
   let body: string | undefined
   if (args.body !== undefined && args.body !== null && method !== "GET") {
     if (typeof args.body === "string") {
@@ -221,7 +231,7 @@ async function callTool(name: string, args: { [k: string]: Json }, origin: URL, 
     const taskId = await sealTaskId(TASK_PREFIX, [ref.token, ref.task, ref.created], ctx.taskKey)
     return { resultType: "task", ...linkTaskShape(taskId, ref, "working", { statusMessage: "The app is still working on this call (for example, waiting for the user to approve it)." }) }
   }
-  return toResult(res)
+  return toResult(res, undefined, ctx.links)
 }
 
 // "https://agentsocket.dev/v1/t/<token>[/…]" or a bare token → the link's
@@ -247,9 +257,20 @@ function linkBase(link: Json | undefined, origin: URL): string {
 // The relay's HTTP reply → MCP tool result. Data-URL images anywhere in a
 // JSON reply (the extension's /screenshot) come back as image content, with a
 // placeholder in the text so the base64 isn't repeated.
-async function toResult(res: Response, taskId?: string): Promise<object> {
+async function toResult(res: Response, taskId?: string, links = false): Promise<object> {
   const type = res.headers.get("content-type") ?? ""
   let text = await res.text()
+  if (res.headers.get("x-as-result") === "link") {
+    // The relay kept the result: a resource_link, and the URL as text for agents that can download it.
+    const link = JSON.parse(text) as { result_url: string; status: number; content_type: string; bytes: number; expires_at: string }
+    return {
+      content: [
+        { type: "text", text: `HTTP ${link.status} — the result (${link.content_type}, ${link.bytes} bytes) is at ${link.result_url} until ${link.expires_at}. Download it from there (e.g. curl -o <file> <url>); it isn't in this reply.` },
+        ...(links ? [{ type: "resource_link" as const, uri: link.result_url, name: "result", mimeType: link.content_type, size: link.bytes }] : []),
+      ] satisfies Content[],
+      isError: link.status >= 400,
+    }
+  }
   const content: Content[] = []
   if (/json/i.test(type)) {
     try {

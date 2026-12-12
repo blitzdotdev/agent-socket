@@ -15,7 +15,10 @@ import { errorResponse } from "./errors"
 import { readBodyCapped } from "./body"
 
 export type Json = null | boolean | number | string | Json[] | { [k: string]: Json }
-export type Content = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string }
+export type Content =
+  | { type: "text"; text: string }
+  | { type: "image"; data: string; mimeType: string }
+  | { type: "resource_link"; uri: string; name: string; mimeType: string; size: number }
 export type Rpc = { jsonrpc?: string; id?: string | number | null; method?: string; params?: { [k: string]: Json } }
 
 export const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]  // the initialize-based ones

@@ -9,18 +9,17 @@
 //   B) MAX_TASKS_PER_SESSION cap → 101st pending task → 503 too_many_tasks
 //   C) task_complete for an unknown taskId → silently dropped (poll stays "pending")
 //   D) task_complete with invalid status code → silently dropped
-//   E) task_complete with oversized body (> MAX_TASK_BODY_BYTES of UTF-8
-//      JSON, so also a multi-byte body under 64 Ki characters) → the task
-//      completes with 413 result_too_large (not dropped: the agent would poll
-//      forever; tasks are stored, and a key-value-backed Durable Object caps a
-//      value at 128 KiB); a content-type over 256 chars → silently dropped
+//   E) task_complete with a body over 64 KiB → stored (the old 64 KiB cap is
+//      only on a key-value-backed object, 72); one over 4 MiB of UTF-8 (a
+//      multi-byte body that fits the 4 Mi-character frame) → the task completes
+//      with 413 result_too_large (not dropped: the agent would poll forever);
+//      a content-type over 256 chars → silently dropped
 //   F) happy-path round-trip still works (sanity)
 
 import { Assert } from "../lib/assert.mjs"
 import { openRawWs, httpGet, httpPost } from "../lib/relay.mjs"
 
 const MAX_TASKS = 100
-const MAX_BODY_BYTES = 64 * 1024
 
 export default async function () {
   const a = new Assert("39-async-task-caps")
@@ -89,23 +88,23 @@ export default async function () {
   const pollAfterBadStatus = await httpGet(`/v1/t/${token}/_as_tasks/${firstTaskId}`)
   a.equal(pollAfterBadStatus.status, 202, "invalid status dropped → task stays pending")
 
-  // ── E) oversized body on task_complete → 413 result_too_large ───────
-  // A body whose JSON serialization exceeds MAX_TASK_BODY_BYTES.
-  const big = "x".repeat(MAX_BODY_BYTES + 100)
+  // ── E) a body over 64 KiB is kept; one over 4 MiB → 413 result_too_large ──
+  const big = "x".repeat(100 * 1024)
   c.send({ type: "task_complete", taskId: firstTaskId, status: 200, body: { blob: big } })
   await new Promise((r) => setTimeout(r, 100))
   const pollAfterBig = await httpGet(`/v1/t/${token}/_as_tasks/${firstTaskId}`)
-  a.ok(pollAfterBig.status === 413 && JSON.parse(pollAfterBig.body).error?.code === "result_too_large", "oversized body → the task answers 413 result_too_large", { pollAfterBig })
+  a.ok(pollAfterBig.status === 200 && JSON.parse(pollAfterBig.body).blob === big, "a 100 KiB result is kept whole", { status: pollAfterBig.status })
   // A result is final: a repeat (the shell and Blender resend answers after a reconnect) changes nothing.
   c.send({ type: "task_complete", taskId: firstTaskId, status: 200, body: { resent: true } })
   await new Promise((r) => setTimeout(r, 100))
   const pollAfterRepeat = await httpGet(`/v1/t/${token}/_as_tasks/${firstTaskId}`)
-  a.ok(pollAfterRepeat.status === 413 && !pollAfterRepeat.body.includes("resent"), "a repeated task_complete for a finished task is ignored", { pollAfterRepeat })
-  // 30 Ki three-byte characters: 90 KiB of UTF-8, under 64 Ki characters.
+  a.ok(pollAfterRepeat.status === 200 && !pollAfterRepeat.body.includes("resent"), "a repeated task_complete for a finished task is ignored", { status: pollAfterRepeat.status })
+  // 1.5 Mi three-byte characters: 4.5 MiB of UTF-8 in a frame of 1.5 Mi characters.
   const t2 = (await httpPost(`/v1/t/${token}/start`, {})).json?.taskId
-  c.send({ type: "task_complete", taskId: t2, status: 200, body: "€".repeat(30 * 1024) })
-  await new Promise((r) => setTimeout(r, 100))
-  a.equal((await httpGet(`/v1/t/${token}/_as_tasks/${t2}`)).status, 413, "body counted in UTF-8 bytes → 413")
+  c.send({ type: "task_complete", taskId: t2, status: 200, body: "€".repeat(1.5 * 1024 * 1024) })
+  await new Promise((r) => setTimeout(r, 300))
+  const pollT2 = await httpGet(`/v1/t/${token}/_as_tasks/${t2}`)
+  a.ok(pollT2.status === 413 && JSON.parse(pollT2.body).error?.code === "result_too_large", "body counted in UTF-8 bytes: over 4 MiB → 413 result_too_large", { pollT2 })
   const t3 = (await httpPost(`/v1/t/${token}/start`, {})).json?.taskId
   c.send({ type: "task_complete", taskId: t3, status: 200, body: "x", headers: { "content-type": `text/plain; x=${"y".repeat(300)}` } })
   await new Promise((r) => setTimeout(r, 100))

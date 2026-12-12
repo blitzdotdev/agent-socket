@@ -35,7 +35,9 @@
 //                  is kept only sealed (AES-256-GCM) under a key derived from the
 //                  resume secret, which the relay holds only while the app's
 //                  socket is open (in its attachment, not in storage).
-//   "k:<taskId>"   StoredTask; body as UTF-8 JSON bytes
+//   "k:<taskId>"   StoredTask; body as UTF-8 JSON bytes (key-value-backed
+//                  objects only: a SQLite-backed one keeps tasks and other
+//                  stored results in its `results` table, see results())
 // plus partyserver's own "__ps_name" record, which a wipe removes too.
 
 import { Server, type Connection } from "partyserver"
@@ -93,6 +95,32 @@ const MAX_TASK_BODY_BYTES = 64 * 1024
 const MAX_TASK_CONTENT_TYPE_CHARS = 256
 const REGISTER_TIMEOUT_MS = 10_000
 const MAX_FRAME_BYTES = 4 * 1024 * 1024
+// Key-value-backed objects only (production's old class while it drains): how
+// long a tool call waits for the app before 504 tool_timeout (MAX_SYNC_TOOL_MS).
+const DEFAULT_SYNC_TOOL_MS = 30_000
+// Stored results, on SQLite-backed objects. A call the app hasn't answered
+// within ASYNC_AFTER_MS becomes a task the relay makes; its reply, whenever it
+// comes, is the task's result.
+const ASYNC_AFTER_MS = 5_000
+// One stored result (a task's, or one answered as a link): the frame cap.
+const MAX_RESULT_BYTES = MAX_FRAME_BYTES
+// Kept in parts of this size: Cloudflare allows 8 MB per row, but workerd
+// builds still in use (local dev) refuse a value over about 2 MB.
+const PART_BYTES = 1024 * 1024
+// A bigger result is answered as a link, so it never fills the agent's context.
+const LINK_OVER_BYTES = 256 * 1024
+// Per session in the last hour (RESULTS_PER_HOUR, RESULT_BYTES_PER_HOUR).
+const DEFAULT_RESULTS_PER_HOUR = 1000
+const DEFAULT_RESULT_BYTES_PER_HOUR = 1024 * 1024 * 1024
+// All stored results a session holds at once (RESULT_BYTES_HELD): Cloudflare
+// stops every write on an object past 10 GB, which would break the session.
+const DEFAULT_RESULT_BYTES_HELD = 4 * 1024 * 1024 * 1024
+// A stored result is deleted this long after it was stored at most
+// (RESULT_KEEP_MS), or READ_KEEP_MS after its first read if that's sooner. A
+// task still waiting for its app this long ends with 504 (a hung call, or an
+// approval nobody gave), so it doesn't hold a place in the cap for good.
+const DEFAULT_RESULT_KEEP_MS = 24 * 3_600_000
+const HOUR_MS = 3_600_000
 const DEFAULT_RESUME_GRACE_MS = 24 * 60 * 60 * 1000
 const DEFAULT_HEARTBEAT_TIMEOUT_MS = 50_000
 // Registration chunk size in UTF-16 code units: at most 64 KiB serialized,
@@ -121,8 +149,27 @@ const TASK_ID_RE = /^[A-Za-z0-9_-]{1,64}$/
 // FRAMEWORK_PREAMBLE + hasFrameworkContract are imported from sdk/src/preamble.
 
 interface PendingRequest {
-  resolve: (r: Response) => void
+  /** An error the relay answers, or the app's reply. */
+  resolve: (r: Response | StoredResult) => void
   timer: ReturnType<typeof setTimeout>
+}
+
+/** A result as the relay serves it: the app's reply after toolResult(), or an error. */
+interface StoredResult {
+  status: number
+  contentType: string
+  body: ArrayBuffer
+}
+
+/** A row of the `results` table (see results()). */
+type ResultRow = {
+  task: number
+  status: number | null
+  content_type: string | null
+  bytes: number | null
+  link: number
+  read_at: number | null
+  expires: number | null
 }
 
 interface Registration {
@@ -227,9 +274,22 @@ export class RelayServer extends Server<Env> {
   // and the lease being fetched, shared by every call that needs one meanwhile.
   callLeaseLeft = 0
   leaseFetch: Promise<boolean> | null = null
+  // Null on a key-value-backed object (production's old class while it
+  // drains), which keeps the path from before stored results: MAX_SYNC_TOOL_MS
+  // and 504, task results in key-value storage up to 64 KiB, no links.
+  readonly db: SqlStorage | null
+  // The results table exists (results()); false again once storage is wiped.
+  resultsReady = false
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
+    let db: SqlStorage | null = null
+    try {
+      // Reading the size throws on a key-value-backed object, and writes nothing.
+      void ctx.storage.sql.databaseSize
+      db = ctx.storage.sql
+    } catch {}
+    this.db = db
     // The runtime answers the SDK's heartbeat itself, even while hibernated.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(HEARTBEAT_PING, HEARTBEAT_PONG))
   }
@@ -424,7 +484,7 @@ export class RelayServer extends Server<Env> {
     const now = Date.now()
     this.meta = { ...this.meta, heldUntil: now + graceMs, detachedAt: now }
     this.write(this.ctx.storage.put("m", this.meta))
-    this.write(this.ctx.storage.setAlarm(this.meta.heldUntil!))
+    this.write(this.ctx.storage.setAlarm(this.holdAlarm()))
     if (this.debug) console.log(`[DO] app detached sessionId=${this.sessionId} (${code ?? "closed"}${reason ? ` ${reason}` : ""}); holding ${graceMs} ms for resume`)
   }
 
@@ -457,14 +517,15 @@ export class RelayServer extends Server<Env> {
     }
     this.appWs = null
     this.linkBuckets.clear()
-    this.failPending("App's WebSocket dropped")
     this.meta = null
+    this.failPending("App's WebSocket dropped")
     this.reg = null
     this.regJson = ""
     this.toolByRoute.clear()
     this.tokens.clear()
     this.tasks.clear()
     this.write(this.wipeStorage())
+    this.resultsReady = false
     if (this.debug) console.log(`[DO] session ended sessionId=${this.sessionId}`)
   }
 
@@ -482,14 +543,23 @@ export class RelayServer extends Server<Env> {
   }
 
   private unreadTasks(): number {
+    if (this.db) return this.results().exec<{ n: number }>("SELECT count(*) AS n FROM results WHERE task = 1 AND read_at IS NULL").one().n
     let n = 0
     for (const t of this.tasks.values()) if (!t.readAt) n++
     return n
   }
 
-  // Drops read results older than READ_KEEP_MS, and the oldest read ones
-  // beyond MAX_TASKS_PER_SESSION.
-  private purgeReadTasks(): void {
+  // Drops expired stored results. Key-value-backed: read results older than
+  // READ_KEEP_MS, and the oldest read ones beyond MAX_TASKS_PER_SESSION.
+  private purgeResults(): void {
+    if (this.db) {
+      const now = Date.now()
+      const overdue = errorResult("tool_timeout", `The app didn't answer within ${Math.round(this.resultKeepMs() / 3_600_000)} h.`, 504)
+      for (const { id } of this.results().exec<{ id: string }>("SELECT id FROM results WHERE status IS NULL AND expires <= ?", now).toArray()) this.complete(id, overdue)
+      this.results().exec("DELETE FROM result_parts WHERE id IN (SELECT id FROM results WHERE expires <= ?)", now)
+      this.results().exec("DELETE FROM results WHERE expires <= ?", now)
+      return
+    }
     const now = Date.now()
     const read = [...this.tasks.entries()].filter(([, t]) => t.readAt).sort((a, b) => a[1].readAt! - b[1].readAt!)
     const drop = read.filter(([, t]) => now - t.readAt! > READ_KEEP_MS).map(([id]) => id)
@@ -508,6 +578,189 @@ export class RelayServer extends Server<Env> {
       p.resolve(errorResponse(code, message, status))
     }
     this.pending.clear()
+    // Relay-made tasks waiting for a reply on this socket won't get one either.
+    if (this.db && this.meta) {
+      const failed = errorResult(code, message, status)
+      for (const { id } of this.results().exec<{ id: string }>("SELECT id FROM results WHERE call IS NOT NULL").toArray()) this.complete(id, failed)
+    }
+  }
+
+  // ── Stored results (SQLite-backed objects) ─────────────────────────
+  //
+  // One row per stored result: a task (the relay's or the app's; pending
+  // while status is null) or a result answered as a link; its bytes in
+  // result_parts. Made at first use, so an object without a session never
+  // gets them; endSession's wipe drops them.
+  private results(): SqlStorage {
+    const sql = this.db!
+    if (!this.resultsReady) {
+      sql.exec(`CREATE TABLE IF NOT EXISTS results (
+        id TEXT PRIMARY KEY,
+        task INTEGER NOT NULL,            -- 1: a task the agent polls; 0: a result kept for a link
+        call TEXT,                        -- a relay-made task: the tool_call whose reply it waits for
+        via TEXT,                         -- … or the app's own task id, once the app answered 202 itself
+        link INTEGER NOT NULL DEFAULT 0,  -- the agent asked for the result as a link
+        status INTEGER,
+        content_type TEXT,
+        bytes INTEGER,                    -- the body's size in bytes
+        at INTEGER,                       -- when the result was stored
+        read_at INTEGER,
+        expires INTEGER
+      )`)
+      sql.exec("CREATE TABLE IF NOT EXISTS result_parts (id TEXT NOT NULL, n INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (id, n))")
+      sql.exec("CREATE INDEX IF NOT EXISTS results_expires ON results (expires)")
+      sql.exec("CREATE INDEX IF NOT EXISTS results_at ON results (at)")
+      sql.exec("CREATE INDEX IF NOT EXISTS results_call ON results (call)")
+      this.resultsReady = true
+    }
+    return sql
+  }
+
+  private putBody(id: string, body: ArrayBuffer): void {
+    const sql = this.results()
+    sql.exec("DELETE FROM result_parts WHERE id = ?", id)
+    for (let n = 0; n * PART_BYTES < body.byteLength; n++) {
+      sql.exec("INSERT INTO result_parts (id, n, data) VALUES (?, ?, ?)", id, n, body.slice(n * PART_BYTES, (n + 1) * PART_BYTES))
+    }
+  }
+
+  private getBody(id: string, bytes: number): ArrayBuffer {
+    const out = new Uint8Array(bytes)
+    let at = 0
+    for (const { data } of this.results().exec<{ data: ArrayBuffer }>("SELECT data FROM result_parts WHERE id = ? ORDER BY n", id)) {
+      out.set(new Uint8Array(data), at)
+      at += data.byteLength
+    }
+    return out.buffer
+  }
+
+  private resultKeepMs(): number {
+    return parseInt(this.env.RESULT_KEEP_MS || String(DEFAULT_RESULT_KEEP_MS), 10)
+  }
+
+  // Stores `r` as task `id`'s result.
+  private complete(id: string, r: StoredResult): void {
+    const now = Date.now()
+    this.results().exec(
+      "UPDATE results SET call = NULL, via = NULL, status = ?, content_type = ?, bytes = ?, at = ?, expires = ? WHERE id = ?",
+      r.status, r.contentType, r.body.byteLength, now, now + this.resultKeepMs(), id,
+    )
+    this.putBody(id, r.body)
+  }
+
+  // `r`, or the error kept in its place: over MAX_RESULT_BYTES, or over the
+  // session's results in the last hour.
+  private storable(r: StoredResult): StoredResult {
+    if (r.contentType.length > MAX_TASK_CONTENT_TYPE_CHARS) {
+      return errorResult("protocol_error", `The app's content-type is over ${MAX_TASK_CONTENT_TYPE_CHARS} characters.`, 502)
+    }
+    if (r.body.byteLength > MAX_RESULT_BYTES) {
+      return errorResult("result_too_large", `The app's result was ${r.body.byteLength} bytes; the relay keeps at most ${MAX_RESULT_BYTES / 1024 / 1024} MiB. Ask for less, or fetch it in parts.`, 413)
+    }
+    const perHour = parseInt(this.env.RESULTS_PER_HOUR || String(DEFAULT_RESULTS_PER_HOUR), 10)
+    const bytesPerHour = parseInt(this.env.RESULT_BYTES_PER_HOUR || String(DEFAULT_RESULT_BYTES_PER_HOUR), 10)
+    const last = this.results().exec<{ n: number; bytes: number }>(
+      "SELECT count(*) AS n, coalesce(sum(bytes), 0) AS bytes FROM results WHERE at > ?", Date.now() - HOUR_MS,
+    ).one()
+    if (last.n >= perHour || last.bytes + r.body.byteLength > bytesPerHour) {
+      return errorResult("too_many_results", `This session has stored its limit of ${perHour} results or ${bytesPerHour / 1024 / 1024} MiB in the last hour; each stops counting an hour after it was stored. Try again later, or ask for less.`, 429)
+    }
+    const heldMax = parseInt(this.env.RESULT_BYTES_HELD || String(DEFAULT_RESULT_BYTES_HELD), 10)
+    const held = this.results().exec<{ bytes: number }>("SELECT coalesce(sum(bytes), 0) AS bytes FROM results").one().bytes
+    if (held + r.body.byteLength > heldMax) {
+      return errorResult("too_many_results", `This session holds its limit of ${heldMax / 1024 / 1024} MiB of stored results. Read them (each is deleted an hour after its first read) or wait for older ones to expire.`, 429)
+    }
+    return r
+  }
+
+  // The call becomes a task the agent polls (202); lateReply() stores the
+  // app's reply as its result. The call id is kept in the row, so the reply
+  // finds its task after a hibernation too.
+  private startRelayTask(callId: string, preferred: boolean, link: boolean): Response {
+    if (this.unreadTasks() >= MAX_TASKS_PER_SESSION) {
+      return errorResponse("too_many_tasks", `max ${MAX_TASKS_PER_SESSION} pending tasks per session`, 503)
+    }
+    const taskId = generateVerifier()
+    this.results().exec("INSERT INTO results (id, task, call, link, expires) VALUES (?, 1, ?, ?, ?)", taskId, callId, link ? 1 : 0, Date.now() + this.resultKeepMs())
+    return taskPending(taskId, { "x-as-task": taskId, ...(preferred ? { "preference-applied": "respond-async" } : {}) })
+  }
+
+  // A tool_reply to a call that became a relay-made task.
+  private lateReply(msg: ToolReplyFrame): void {
+    const task = typeof msg.id === "string" ? this.results().exec<{ id: string }>("SELECT id FROM results WHERE call = ?", msg.id).toArray()[0] : undefined
+    if (!task) {
+      if (this.debug) console.log("[DO] tool_reply with unknown id:", msg.id)
+      return
+    }
+    if (msg.status === 202 && msg.taskId) {
+      // The app went async itself, after the relay did (the shell's and
+      // Blender's own 25 s hold): its task_complete finishes this task.
+      if (typeof msg.taskId === "string" && TASK_ID_RE.test(msg.taskId)) {
+        this.results().exec("UPDATE results SET call = NULL, via = ? WHERE id = ?", msg.taskId, task.id)
+      } else {
+        this.complete(task.id, errorResult("protocol_error", "invalid taskId (use [A-Za-z0-9_-]{1,64})", 502))
+      }
+      return
+    }
+    this.complete(task.id, this.storable(toolResult(msg.status, msg.body, msg.headers)))
+  }
+
+  // A finished result to the agent: as is, or kept and answered as a link
+  // when the agent asked for one or it is over LINK_OVER_BYTES.
+  // `inline` (Prefer: return=representation, which /mcp sends) turns the
+  // automatic link off: a chat that can't download gets the body.
+  private answer(r: StoredResult, base: string, wantLink: boolean, inline: boolean): Response {
+    if (!this.db || !(wantLink || (!inline && r.body.byteLength > LINK_OVER_BYTES))) return resultResponse(r)
+    const kept = this.storable(r)
+    if (kept !== r) return resultResponse(kept)
+    const id = generateVerifier()
+    const now = Date.now()
+    const expires = now + this.resultKeepMs()
+    this.results().exec("INSERT INTO results (id, task, status, content_type, bytes, at, expires) VALUES (?, 0, ?, ?, ?, ?, ?)", id, r.status, r.contentType, r.body.byteLength, now, expires)
+    this.putBody(id, r.body)
+    return linkResponse(base, id, r.status, r.contentType, r.body.byteLength, expires, wantLink ? { "preference-applied": "return=link" } : {})
+  }
+
+  // GET /_as_tasks/<id> (task: true) or /_as_results/<id> on a SQLite-backed object.
+  private serveStored(id: string, task: boolean, base: string, wantLink: boolean, inline = false): Response {
+    this.purgeResults()
+    const row = this.results().exec<ResultRow>("SELECT task, status, content_type, bytes, link, read_at, expires FROM results WHERE id = ?", id).toArray()[0]
+    if (!task) {
+      if (!row || row.status === null) return errorResponse("not_found", "result unknown or expired", 404)
+      this.markRead(id, row)
+      return resultResponse(this.storedOf(id, row))
+    }
+    if (!row?.task) return errorResponse("not_found", "task unknown", 404, { "x-as-task-state": "unknown" })
+    if (row.status === null) return taskPending(id)
+    // Handing out the link is the read: the download window is READ_KEEP_MS from now.
+    if (wantLink || row.link || (!inline && row.bytes! > LINK_OVER_BYTES)) {
+      this.markRead(id, row)
+      const expires = this.results().exec<{ expires: number }>("SELECT expires FROM results WHERE id = ?", id).one().expires
+      return linkResponse(base, id, row.status, row.content_type!, row.bytes!, expires, { "x-as-task-state": "done" })
+    }
+    this.markRead(id, row)
+    return resultResponse(this.storedOf(id, row), { "x-as-task-state": "done" })
+  }
+
+  private storedOf(id: string, row: ResultRow): StoredResult {
+    return { status: row.status!, contentType: row.content_type!, body: this.getBody(id, row.bytes!) }
+  }
+
+  // Delivered: the result stays READ_KEEP_MS more, and a task's slot is freed
+  // for the cap (read results don't count).
+  private markRead(id: string, row: ResultRow): void {
+    if (row.read_at !== null) return
+    const now = Date.now()
+    this.results().exec("UPDATE results SET read_at = ?, expires = min(expires, ?) WHERE id = ?", now, now + READ_KEEP_MS, id)
+    // While the app is away the alarm waits for the hold's end: bring it forward.
+    if (this.meta!.heldUntil !== null) this.write(this.ctx.storage.setAlarm(this.holdAlarm()))
+  }
+
+  // While the app is away: the hold's end, or a stored result's expiry if
+  // sooner (the alarm deletes it).
+  private holdAlarm(): number {
+    const next = this.db ? this.results().exec<{ t: number | null }>("SELECT min(expires) AS t FROM results").one().t : null
+    return Math.min(this.meta!.heldUntil!, next ?? Infinity)
   }
 
   private heartbeatTimeoutMs(): number {
@@ -532,12 +785,13 @@ export class RelayServer extends Server<Env> {
       await this.wipeStorage()
       return
     }
+    if (this.db) this.purgeResults()
     const now = Date.now()
     if (this.meta.heldUntil !== null) {
       if (now >= this.meta.heldUntil) {
         if (this.debug) console.log(`[DO] alarm: hold expired sessionId=${this.sessionId}`)
         this.endSession()
-      } else this.write(this.ctx.storage.setAlarm(this.meta.heldUntil))
+      } else this.write(this.ctx.storage.setAlarm(this.holdAlarm()))
       return
     }
     if (!this.appWs) {
@@ -910,7 +1164,8 @@ export class RelayServer extends Server<Env> {
   private handleToolReply(msg: ToolReplyFrame): void {
     const p = this.pending.get(msg.id)
     if (!p) {
-      if (this.debug) console.log("[DO] tool_reply with unknown id:", msg.id)
+      if (this.db) this.lateReply(msg)
+      else if (this.debug) console.log("[DO] tool_reply with unknown id:", msg.id)
       return
     }
     clearTimeout(p.timer)
@@ -925,13 +1180,21 @@ export class RelayServer extends Server<Env> {
         p.resolve(errorResponse("protocol_error", "invalid taskId (use [A-Za-z0-9_-]{1,64})", 502))
         return
       }
-      this.purgeReadTasks()
+      this.purgeResults()
       if (this.unreadTasks() >= MAX_TASKS_PER_SESSION) {
         p.resolve(errorResponse("too_many_tasks", `max ${MAX_TASKS_PER_SESSION} pending tasks per session`, 503))
         return
       }
-      this.tasks.set(msg.taskId, { status: 0, body: undefined, completed: false })
-      this.write(this.ctx.storage.put(`k:${msg.taskId}`, { status: 0, completed: false } satisfies StoredTask))
+      if (this.db) {
+        if (this.results().exec("SELECT 1 FROM results WHERE id = ?", msg.taskId).toArray().length) {
+          p.resolve(errorResponse("protocol_error", "taskId already in use in this session", 502))
+          return
+        }
+        this.results().exec("INSERT INTO results (id, task, expires) VALUES (?, 1, ?)", msg.taskId, Date.now() + this.resultKeepMs())
+      } else {
+        this.tasks.set(msg.taskId, { status: 0, body: undefined, completed: false })
+        this.write(this.ctx.storage.put(`k:${msg.taskId}`, { status: 0, completed: false } satisfies StoredTask))
+      }
       // x-as-task marks a real async start (the agent polls /_as_tasks/<id>),
       // as opposed to an app's own reply that happens to be a 202 with a taskId.
       p.resolve(new Response(JSON.stringify({ taskId: msg.taskId }), {
@@ -941,7 +1204,7 @@ export class RelayServer extends Server<Env> {
       return
     }
 
-    p.resolve(buildToolResponse(msg.status, msg.body, msg.headers))
+    p.resolve(toolResult(msg.status, msg.body, msg.headers))
   }
 
   private handleTaskComplete(taskId: string, status: number, body: unknown, headers?: Record<string, string>): void {
@@ -951,6 +1214,17 @@ export class RelayServer extends Server<Env> {
     // arbitrary keys, oversized bodies, or invalid status codes.
     if (typeof taskId !== "string" || !TASK_ID_RE.test(taskId)) {
       if (this.debug) console.log("[DO] task_complete dropped: invalid taskId shape")
+      return
+    }
+    if (this.db) {
+      // The app's own task, or a relay-made one it answered 202 for (via).
+      const task = this.results().exec<{ id: string }>("SELECT id FROM results WHERE task = 1 AND status IS NULL AND call IS NULL AND (id = ? OR via = ?)", taskId, taskId).toArray()[0]
+      const contentType = extractContentType(headers)
+      if (!task || !Number.isInteger(status) || status < 200 || status > 599 || (contentType?.length ?? 0) > MAX_TASK_CONTENT_TYPE_CHARS) {
+        if (this.debug) console.log("[DO] task_complete dropped: not pending, or a bad status or content-type:", taskId)
+        return
+      }
+      this.complete(task.id, this.storable(toolResult(status, body, headers)))
       return
     }
     // Only UPDATE an existing pending task — we never create entries here.
@@ -1043,6 +1317,9 @@ export class RelayServer extends Server<Env> {
     // The worker already buffered (and capped) the body, so returning above
     // without reading it is safe; read it only once the token is known good.
     const body = await req.text()
+    // RFC 7240 preferences (SQLite-backed objects): respond-async, return=link.
+    const prefer = new Set((req.headers.get("prefer") ?? "").split(",").map((p) => p.split(";")[0]!.trim().toLowerCase()))
+    const base = `${url.origin}/v1/t/${tokenStr}`
 
     // Reserved meta paths
     if (userPath === "/agents.md") {
@@ -1084,23 +1361,17 @@ export class RelayServer extends Server<Env> {
         },
       })
     }
+    const wantLink = prefer.has("return=link")
+    const inline = prefer.has("return=representation")
     if (userPath.startsWith("/_as_tasks/")) {
       const taskId = userPath.slice("/_as_tasks/".length)
-      this.purgeReadTasks()
+      if (this.db) return this.serveStored(taskId, true, base, wantLink || url.searchParams.get("as") === "link", inline)
+      this.purgeResults()
       const task = this.tasks.get(taskId)
       // x-as-task-state tells the relay's own answers apart from the app's
       // result (which can be any status, 202 and 404 included); /mcp reads it.
       if (!task) return errorResponse("not_found", "task unknown", 404, { "x-as-task-state": "unknown" })
-      if (!task.completed) {
-        return new Response(JSON.stringify({ taskId, completed: false }), {
-          status: 202,
-          headers: {
-            "content-type": "application/json; charset=utf-8",
-            "x-content-type-options": "nosniff",
-            "x-as-task-state": "pending",
-          },
-        })
-      }
+      if (!task.completed) return taskPending(taskId)
       // Honor the content-type the app set when it called task_complete
       // (carried through PendingTask.contentType), same as the sync path.
       const resp = buildToolResponse(
@@ -1118,6 +1389,7 @@ export class RelayServer extends Server<Env> {
       }
       return resp
     }
+    if (this.db && userPath.startsWith("/_as_results/")) return this.serveStored(userPath.slice("/_as_results/".length), false, base, false)
     if (userPath.startsWith("/_as_")) {
       return errorResponse("not_found", "unknown internal path", 404)
     }
@@ -1174,12 +1446,20 @@ export class RelayServer extends Server<Env> {
       if (lk === "content-type" || lk.startsWith("x-")) headers[lk] = v
     }
 
-    const timeoutMs = parseInt(this.env.MAX_SYNC_TOOL_MS || "30000", 10)
-    const promise = new Promise<Response>((resolve) => {
+    // SQLite-backed: an unanswered call becomes a task after ASYNC_AFTER_MS,
+    // or at once with Prefer: respond-async. Key-value-backed: 504 after
+    // MAX_SYNC_TOOL_MS, and a later reply is dropped.
+    const respondAsync = prefer.has("respond-async")
+    if (this.db && respondAsync) {
+      this.purgeResults()
+      if (this.unreadTasks() >= MAX_TASKS_PER_SESSION) return errorResponse("too_many_tasks", `max ${MAX_TASKS_PER_SESSION} pending tasks per session`, 503)
+    }
+    const waitMs = this.db ? (respondAsync ? 0 : ASYNC_AFTER_MS) : parseInt(this.env.MAX_SYNC_TOOL_MS || String(DEFAULT_SYNC_TOOL_MS), 10)
+    const promise = new Promise<Response | StoredResult>((resolve) => {
       const timer = setTimeout(() => {
         this.pending.delete(id)
-        resolve(errorResponse("tool_timeout", `tool exceeded ${timeoutMs}ms`, 504))
-      }, timeoutMs)
+        resolve(this.db ? this.startRelayTask(id, respondAsync, wantLink) : errorResponse("tool_timeout", `tool exceeded ${waitMs}ms`, 504))
+      }, waitMs)
       this.pending.set(id, { resolve, timer })
     })
 
@@ -1202,7 +1482,8 @@ export class RelayServer extends Server<Env> {
       }
     }
 
-    return await promise
+    const out = await promise
+    return out instanceof Response ? out : this.answer(out, base, wantLink, inline)
   }
 
   // ── Debug (DEBUG=1 only; worker.ts forwards /_debug/<op>/<sessionId>) ──
@@ -1232,6 +1513,10 @@ export class RelayServer extends Server<Env> {
         alarm: await this.ctx.storage.getAlarm(),
         tokens: this.tokens.size,
         tasks: this.tasks.size,
+        // Rows of the results table (SQLite-backed), without making it.
+        results: this.db?.exec<{ n: number }>("SELECT count(*) AS n FROM sqlite_master WHERE name = 'results'").one().n
+          ? this.db.exec<{ n: number }>("SELECT count(*) AS n FROM results").one().n
+          : null,
         storageKeys: keys,
       })
     }
@@ -1399,43 +1684,69 @@ const SCRIPT_CAPABLE_TYPES = new Set([
   "text/xml",
 ])
 
-// Never throws: an app reply that can't become a Response (bad status, a
-// header value with a newline) must still resolve the agent's request.
-function buildToolResponse(status: number, body: unknown, headers?: Record<string, string>): Response {
+// The app's reply as the relay serves it. A string body with a content-type
+// is sent as is, but script-capable types are neutralized (XSS on our origin);
+// anything else is JSON.
+function toolResult(status: number, body: unknown, headers?: Record<string, string>): StoredResult {
   if (!Number.isInteger(status) || status < 200 || status > 599) {
-    return errorResponse("protocol_error", "app replied with an invalid status (use 200-599)", 502)
+    return errorResult("protocol_error", "app replied with an invalid status (use 200-599)", 502)
   }
   const contentType = extractContentType(headers)
+  if (contentType && typeof body === "string") {
+    const essence = contentType.split(";")[0]!.trim().toLowerCase()
+    const safeType = SCRIPT_CAPABLE_TYPES.has(essence) || essence.endsWith("+xml")
+      ? "text/plain; charset=utf-8"
+      : contentType
+    return { status, contentType: safeType, body: utf8(body) }
+  }
+  return { status, contentType: "application/json; charset=utf-8", body: utf8(body !== undefined ? JSON.stringify(body) : "") }
+}
+
+function errorResult(code: ErrorCode, message: string, status: number): StoredResult {
+  return { status, contentType: "application/json; charset=utf-8", body: utf8(JSON.stringify({ error: { code, message } })) }
+}
+
+function utf8(s: string): ArrayBuffer {
+  return new TextEncoder().encode(s).buffer as ArrayBuffer
+}
+
+// Never throws: an app reply that can't become a Response (a header value
+// with a newline) must still resolve the agent's request. Always nosniff, so
+// the browser can't sniff a safe type into HTML.
+function resultResponse(r: StoredResult, headers?: Record<string, string>): Response {
   try {
-    // Handler opted into a custom content-type AND gave us a string body — pass
-    // it through, but neutralize script-capable types (XSS on our origin) and
-    // always send nosniff so the browser can't sniff a safe type into HTML.
-    if (contentType && typeof body === "string") {
-      const essence = contentType.split(";")[0]!.trim().toLowerCase()
-      const safeType = SCRIPT_CAPABLE_TYPES.has(essence) || essence.endsWith("+xml")
-        ? "text/plain; charset=utf-8"
-        : contentType
-      return new Response(body, {
-        status,
-        headers: {
-          "content-type": safeType,
-          "x-content-type-options": "nosniff",
-          "content-security-policy": APP_RESPONSE_CSP,
-        },
-      })
-    }
-    return new Response(
-      body !== undefined ? JSON.stringify(body) : "",
-      {
-        status,
-        headers: {
-          "content-type": "application/json; charset=utf-8",
-          "x-content-type-options": "nosniff",
-          "content-security-policy": APP_RESPONSE_CSP,
-        },
+    return new Response(r.body, {
+      status: r.status,
+      headers: {
+        "content-type": r.contentType,
+        "x-content-type-options": "nosniff",
+        "content-security-policy": APP_RESPONSE_CSP,
+        ...headers,
       },
-    )
+    })
   } catch {
     return errorResponse("protocol_error", "app reply is not a valid HTTP response", 502)
   }
+}
+
+function buildToolResponse(status: number, body: unknown, headers?: Record<string, string>): Response {
+  return resultResponse(toolResult(status, body, headers))
+}
+
+// A stored result, answered as its URL. x-as-result tells it apart from an
+// app's reply (/mcp reads it).
+function linkResponse(base: string, id: string, status: number, contentType: string, bytes: number, expires: number, headers: Record<string, string>): Response {
+  return new Response(JSON.stringify({ result_url: `${base}/_as_results/${id}`, status, content_type: contentType, bytes, expires_at: new Date(expires).toISOString() }), {
+    status: 200,
+    headers: { "content-type": "application/json; charset=utf-8", "x-content-type-options": "nosniff", "x-as-result": "link", ...headers },
+  })
+}
+
+// A task still running. x-as-task-state tells the relay's own answers apart
+// from the app's result (which can be any status, 202 included); /mcp reads it.
+function taskPending(taskId: string, headers?: Record<string, string>): Response {
+  return new Response(JSON.stringify({ taskId, completed: false }), {
+    status: 202,
+    headers: { "content-type": "application/json; charset=utf-8", "x-content-type-options": "nosniff", "x-as-task-state": "pending", ...headers },
+  })
 }

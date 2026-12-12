@@ -6,8 +6,15 @@ export interface Env {
   RELAY_OLD?: DurableObjectNamespace<import("./relay-do").RelayServer>
   LIMITS: DurableObjectNamespace<import("./limits").LimitsServer>
   WS_RATE_LIMIT: RateLimit
-  MAX_SYNC_TOOL_MS: string
+  // Key-value-backed objects only (production's old class): the wait before 504 tool_timeout (30000).
+  MAX_SYNC_TOOL_MS?: string
   HEARTBEAT_TIMEOUT_MS: string
+  // Stored results per session in the last hour: count (1000) and bytes (1 GiB).
+  RESULTS_PER_HOUR?: string
+  RESULT_BYTES_PER_HOUR?: string
+  // How long a stored result is kept at most, in ms (24 h).
+  RESULT_KEEP_MS?: string
+  RESULT_BYTES_HELD?: string
   // How long a dropped app's session is held for resume. 0 disables resume.
   RESUME_GRACE_MS?: string
   // Optional limits for a hosted relay; unset or 0 = off (limits.ts, relay-do.ts).

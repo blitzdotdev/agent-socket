@@ -26,7 +26,7 @@ import { RELAY_HTTP, killWs, heartbeatTimeoutMs } from "../lib/relay.mjs"
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const ADDON = path.resolve(HERE, "../../blender/agent_socket")
 const DRIVER = path.resolve(HERE, "../lib/blender-driver.py")
-const HOLD_MS = 1500 // under the harness relay's MAX_SYNC_TOOL_MS (3000)
+const HOLD_MS = 1500 // under the relay's 5 s before it makes a task itself
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 function findBlender() {

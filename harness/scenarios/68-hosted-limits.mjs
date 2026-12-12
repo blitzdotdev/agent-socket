@@ -17,7 +17,7 @@ import { bootRelay } from "../lib/boot.mjs"
 
 const VARS = {
   // Raw sockets send no heartbeat: a long timeout keeps s2 alive until the resume check.
-  DEBUG: "1", MAX_SYNC_TOOL_MS: "3000", HEARTBEAT_TIMEOUT_MS: "300000", RESUME_GRACE_MS: "5000", MCP_TASK_SECRET: "harness-only-mcp-task-secret",
+  DEBUG: "1", HEARTBEAT_TIMEOUT_MS: "300000", RESUME_GRACE_MS: "5000", MCP_TASK_SECRET: "harness-only-mcp-task-secret",
   SESSIONS_PER_IP_DAY: "8", LIVE_SESSIONS_PER_IP: "3", LINK_CALLS_PER_SEC: "2", LINK_CALL_BURST: "4",
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
