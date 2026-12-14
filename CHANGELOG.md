@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **SDK** (`@agent-socket/sdk/mcp-app`, `/apps/runtime.js`): the chat's theme goes on `<html data-as-theme>`, not `data-theme`, and sets `color-scheme` (so `light-dark()` follows it). UI libraries read `data-theme`: the iJewel Playground's panels went half dark in a dark chat. An app that wants the chat's theme reads `data-as-theme` or `color-scheme`.
 - **Relay**: app mode: opening full screen (the side panel in claude.ai) is the app's choice, `display: "fullscreen"` in its manifest; the default is inline (since #22 every card asked for full screen). `/mcp`: a reply in MCP's tool-result shape keeps its `structuredContent`.
 - **SDK** (`@agent-socket/sdk/mcp-app`, `/apps/runtime.js`): the chat's theme goes on `<html data-as-theme>`, not `data-theme`, and sets `color-scheme` (so `light-dark()` follows it). UI libraries read `data-theme`: the iJewel Playground's panels went half dark in a dark chat. An app that wants the chat's theme reads `data-as-theme` or `color-scheme`.
 - **Relay** and **SDK**: apps inside a chat keep going across cards.
