@@ -17,6 +17,7 @@ const tabIcon = $("#tab-icon")
 const tabTitle = $("#tab-title")
 const tabHost = $("#tab-host")
 const connectBtn = $("#connect-btn")
+const connectLive = $("#connect-live")
 const disconnectBtn = $("#disconnect-btn")
 const linkCard = $("#link-card")
 const linkInput = $("#link-input")
@@ -81,6 +82,7 @@ const reloadExt = $("#reload-ext")
 const activity = createActivityStore(chrome.storage.local)
 
 let shownTab = null  // { id, windowId } of the tab the card shows
+let connectingHere = false  // this popup's Connect click is under way
 let tabId = null     // the tab this popup is about (see currentTab)
 let tabUrl = ""      // its address, to pick the AI's pending saves for its site
 
@@ -166,6 +168,16 @@ function setError(msg) {
   errorMsg.textContent = msg || ""
 }
 
+// Connect under way: the button itself says so, with a spinner (none with
+// reduced motion), from the click until the link or an error shows.
+const CONNECT_LABEL = connectBtn.textContent
+function showConnecting(on) {
+  if (connectBtn.classList.contains("busy") === on) return
+  connectBtn.classList.toggle("busy", on)
+  connectBtn.setAttribute("aria-busy", String(on))
+  connectBtn.replaceChildren(...(on ? [el("span", { class: "spinner", "aria-hidden": "true" }), "Connecting…"] : [CONNECT_LABEL]))
+}
+
 function showTab(tab, bound) {
   shownTab = tab ? { id: tab.id, windowId: tab.windowId } : null
   tabLabel.textContent = bound ? "Connected tab" : "This tab"
@@ -187,6 +199,8 @@ async function render() {
   document.body.classList.toggle("stale", stale)
   staleCard.hidden = !stale
   if (stale) return
+  // Until the background has the session, this popup's Connect is "connecting".
+  if (connectingHere && !["connecting", "connected"].includes(snap.status?.status)) snap.status = { status: "connecting" }
   const code = snap.status?.status ?? "idle"
   statusDot.dataset.status = code === "connected" && snap.linkChanged ? "changed" : code === "connected" && snap.lastToolCallAt ? "active" : code
   statusText.textContent = statusLabel(snap)
@@ -194,13 +208,17 @@ async function render() {
   else showTab(tab, false)
   tabUrl = (snap.boundTab ?? tab)?.url ?? ""
   const bound = !!snap.boundTab
+  // A Connect under way (this popup's, or one started before it opened) keeps
+  // its busy button until the link shows; the timer card's Stop now cancels it.
+  const connecting = connectingHere || (bound && code === "connecting" && !snap.url)
   const full = !bound && snap.others.length >= snap.max
-  connectBtn.hidden = bound
-  connectBtn.disabled = full
+  connectBtn.hidden = bound && !connecting
+  connectBtn.disabled = full || connecting
+  showConnecting(connecting)
   renderOthers(snap.others, bound, full ? snap.max : 0)
   stopAll.hidden = snap.others.length + (bound ? 1 : 0) < 2
   stopAll.textContent = `Stop all ${snap.others.length + (bound ? 1 : 0)} tabs`
-  disconnectBtn.hidden = !bound
+  disconnectBtn.hidden = !bound || connecting
   const changed = bound && snap.linkChanged
   changedCard.hidden = !changed
   linkCard.hidden = !(bound && snap.url) || !!changed
@@ -564,26 +582,38 @@ function flashCopied(button = copyBtn) {
 
 connectBtn.addEventListener("click", async () => {
   setError("")
+  // Show it at once: the site access request below resolves at once when
+  // already granted, but the connect itself takes a moment.
+  connectingHere = true
   connectBtn.disabled = true
+  showConnecting(true)
+  statusDot.dataset.status = "connecting"
+  statusText.textContent = connectLive.textContent = "Connecting…"
+  let outcome = ""
   try {
     // Site access is optional and asked for here, on the user's click.
     if (!(await chrome.permissions.request({ origins: ["<all_urls>"] }))) {
-      setError("Agent Socket needs site access to drive the tab.")
+      setError(outcome = "Agent Socket needs site access to drive the tab.")
       return
     }
-    statusText.textContent = "Connecting…"
     tabId = (await currentTab())?.id ?? null
     const res = await send({ type: "connect" })
-    if (!res?.ok) { setError(res?.error ?? "connect failed"); return }
+    connectingHere = false
+    if (!res?.ok) { setError(outcome = res?.error ?? "connect failed"); return }
     await render()
     const copied = await copyLinkToClipboard()
     if (copied) flashCopied()
     copyHint.textContent = (copied ? "Link copied — paste it into your AI. " : "Paste this into your AI. ") +
       "Anyone with it can drive this tab until you stop."
+    outcome = `Connected. ${copyHint.textContent}`
   } catch (e) {
-    setError(e?.message ?? String(e))
+    setError(outcome = e?.message ?? String(e))
   } finally {
+    connectingHere = false
+    showConnecting(false)
     connectBtn.disabled = false
+    connectLive.textContent = outcome
+    await refresh()
   }
 })
 

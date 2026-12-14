@@ -5,7 +5,9 @@
 // tools + its tab's site profile: the registry's (fetched on Connect, generic
 // fallback) plus a local profile the user kept. Tool handlers only ever touch
 // their own session's tab, which shows a toolbar badge and an in-page pill
-// (pill.js) while the session lasts. Each session ends on its own timer
+// (pill.js) while the session lasts. Connect doesn't wait for the registry:
+// the link shows with the base and kept local tools, and the site's profile is
+// added on the same link when it arrives. Each session ends on its own timer
 // (60 min by default) and is locked to the sites the user allowed for it: the
 // tab's origin at Connect, plus any they Allow later. Every tool call and
 // session event goes into a local activity log (lib/activity.js, activity.html).
@@ -38,7 +40,8 @@ function newTabSession(tabId) {
     registryBase: null,    // registry it fetches site profiles from, likewise fixed at Connect
     url: null,
     token: null,
-    registry: null,        // { status, profile?, error?, hostname, base }: registry answer for the loaded tools
+    registry: null,        // { status, profile?, error?, hostname, base }: registry answer for the loaded tools ("loading" until it arrives)
+    registryPending: null, // that "loading" answer while the request is still wanted (see applyLateRegistry)
     source: null,          // where the live tools came from (popup "Tools: …" line)
     toolsKey: null,        // fingerprint of the registered tool set, to skip no-op updates
     toolsHost: null,       // host (with port) whose site tools are loaded
@@ -389,11 +392,29 @@ async function computeToolSet(ts, host, registry) {
 // loaded host after a Keep or delete, or for another `host` + `registry` when
 // the tab moved to another allowed site. Waits up to `waitMs` (the SDK holds
 // an update made while reconnecting until the session is back, then applies
-// it). One at a time per session.
-function refreshLiveTools(ts, waitMs = 5000, host = ts.toolsHost, registry = ts.registry) {
-  const p = ts.toolsChain.then(() => applyTools(ts, waitMs, host, registry))
+// it). One at a time per session; the loaded host and registry answer are
+// read when its turn comes, so an earlier update in the queue isn't undone.
+function refreshLiveTools(ts, waitMs = 5000, host, registry) {
+  return queueTools(ts, () => applyTools(ts, waitMs, host ?? ts.toolsHost, registry ?? ts.registry))
+}
+
+function queueTools(ts, fn) {
+  const p = ts.toolsChain.then(fn)
   ts.toolsChain = p.catch(() => {})
   return p
+}
+
+// The registry's answer for a session that started without it (Connect
+// doesn't wait for the registry). Applied on the same link (tools.json,
+// agents.md, the popup's Tools line) only if the session is still waiting for
+// this very answer: Stop, the tab closing, a new Connect, or the tab moving
+// to another site (swapTools then loads that site's profile) drop it.
+function applyLateRegistry(ts, pending, answer) {
+  void answer.then((a) => queueTools(ts, () => {
+    if (!live(ts) || ts.registryPending !== pending) return { live: false }
+    ts.registryPending = null
+    return applyTools(ts, 5000, ts.toolsHost, { ...a, hostname: pending.hostname, base: pending.base })
+  })).catch((e) => console.warn("[as-ext] registry profile not applied:", e?.message ?? e))
 }
 
 async function applyTools(ts, waitMs, host, registry) {
@@ -518,9 +539,11 @@ async function swapTools(ts) {
   const host = hostOf(tab.url), hostname = hostnameOf(tab.url)
   if (!host || host === ts.toolsHost) return
   const base = ts.registryBase ?? await getRegistryBase()
-  const registry = ts.registry?.hostname === hostname && ts.registry.base === base
-    ? ts.registry
-    : { ...(await fetchSiteProfile(base, hostname)), hostname, base }
+  const same = ts.registry?.hostname === hostname && ts.registry.base === base
+  // Another site: an answer still on its way for the site the tab left is no
+  // longer wanted. (Same hostname, another port: it still is, for this host.)
+  if (!same) ts.registryPending = null
+  const registry = same ? ts.registry : { ...(await fetchSiteProfile(base, hostname)), hostname, base }
   if (s !== ts.session) return
   logEvent("tools_swapped", { host, tab: ts.tabId })
   await refreshLiveTools(ts, 5000, host, registry)
@@ -773,17 +796,22 @@ async function doConnect(ts, saved) {
   const host = !originAllowed(tab.url, lock(ts)) && ts.toolsHost ? ts.toolsHost : hostOf(tab.url)
   ts.status = { status: ts.resumeRetry ? "reconnect-failed" : "connecting" }
 
+  // The registry decides the shared tools, but Connect doesn't wait for it:
+  // the session starts with the base and kept local tools, and the site's
+  // profile is added on the same link when it arrives (applyLateRegistry). A
+  // resumed session reuses the answer it was started with (same tools as
+  // before the restart). If the registry is down, the session keeps base +
+  // local tools.
+  const hostname = hostnameOf(`http://${host}`)
+  const registryBase = ts.registryBase
+  const savedAnswer = saved?.registry && saved.registry.hostname === hostname && saved.registry.base === registryBase
+    && saved.registry.status !== "loading" ? saved.registry : null
+  const answer = savedAnswer ? null : fetchSiteProfile(registryBase, hostname)
+  const registry = savedAnswer ?? { status: "loading", hostname, base: registryBase }
+
   const reconnectBackoff = exponentialBackoff()
-  let s, registry, toolSet
+  let s, toolSet
   try {
-    // The registry decides the shared tools. A resumed session reuses the
-    // answer it was started with (same tools as before the restart); if the
-    // registry is down, connect anyway with base + local tools.
-    const hostname = hostnameOf(`http://${host}`)
-    const registryBase = ts.registryBase
-    registry = saved?.registry && saved.registry.hostname === hostname && saved.registry.base === registryBase
-      ? saved.registry
-      : { ...(await fetchSiteProfile(registryBase, hostname)), hostname, base: registryBase }
     if (!live(ts)) throw new Error("connect cancelled")
     toolSet = await computeToolSet(ts, host, registry)
     const { tools, agentsMd } = toolSet
@@ -868,6 +896,7 @@ async function doConnect(ts, saved) {
     ts.url = link.url
     ts.token = link.token
     ts.registry = registry
+    ts.registryPending = answer ? registry : null
     ts.source = toolSet.source
     ts.toolsKey = toolSet.key
     ts.toolsHost = host
@@ -890,6 +919,7 @@ async function doConnect(ts, saved) {
   await saveSession(ts)
   ts.status = { status: "connected", sessionId: ts.session.sessionId }
   await showIndicator(ts)
+  if (answer) applyLateRegistry(ts, registry, answer)
   // A Keep or delete, or the tab moving to another site, while we were
   // connecting: pick it up (no-op otherwise).
   void refreshLiveTools(ts).catch(() => {})

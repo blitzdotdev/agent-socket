@@ -141,15 +141,18 @@ connection events (drops, close codes, resumes), kept in memory only.
 
 **Site-specific tools** come from two places:
 
-- **The registry** ([`registry/`](../registry), default `https://registry.agentsocket.dev`, configurable in the popup's Settings). On Connect the extension fetches `GET /v1/sites/<hostname>` and registers its tools and notes; if the site has none it uses the generic profile (`*`). The fetch has a 3 s budget: if the registry is unreachable the tab connects with the built-in tools and the popup says so. Hostnames that can't be in the registry (IPs, `localhost`, `.local`/`.lan`/`.internal` names) are never sent; those tabs get the generic profile. Starter profiles live in [`registry/seed/`](../registry/seed).
+- **The registry** ([`registry/`](../registry), default `https://registry.agentsocket.dev`, configurable in the popup's Settings). On Connect the extension fetches `GET /v1/sites/<hostname>` and adds its tools and notes; if the site has none it uses the generic profile (`*`). Connect doesn't wait for it: the link shows at once with the built-in tools (and a kept local profile), and the profile is added on the same link (`tools.json`, agents.md, the popup's Tools line) when it arrives, usually within a second; until then agents.md says it is loading. A profile that arrives after Stop, or after the tab moved to another site (whose own profile is then loaded), is dropped. A resumed session keeps the answer it started with. If the registry doesn't answer within 3 s, the session keeps the built-in tools and the popup says the registry was unreachable. Hostnames that can't be in the registry (IPs, `localhost`, `.local`/`.lan`/`.internal` names) are never sent; those tabs get the generic profile. Starter profiles live in [`registry/seed/`](../registry/seed).
 - **Local profiles** the AI saved with `/save_site_profile`. A session can only save for the sites it may act on (its allowed sites, or with "other sites" on, the tab's current site); any other host gets 403 `host_not_allowed`. A save is *pending*: the popup of a tab on that site shows "AI saved N tools for <host>", which tab it was saved from, **Keep** / **Discard** and a Review of the code. Only kept profiles load (stored in `chrome.storage.local` `kept_profiles[host]`, matched on `host:port` then hostname). A kept tool replaces a registry tool with the same method + path. Keeping (or deleting) a profile for the connected tab's host updates the live session through `session.updateTools()`, so the new tools show up in `tools.json` on the same URL. Profiles saved by older versions (`site_profiles`) are moved to pending on upgrade.
 
 ## The agent flow
 
 1. User clicks the toolbar icon → popup opens.
-2. User clicks **Connect this tab** → Chrome asks once for site access
+2. User clicks **Connect this tab** (the button says "Connecting…" until the
+   link shows) → Chrome asks once for site access
    (an optional permission, not granted at install) → background opens the
-   WS, registers the tools (base + site profile), mints a paste link.
+   WS, registers the tools (base + kept local profile), mints a paste link;
+   the site's registry profile, fetched meanwhile, joins the same link when
+   it arrives.
 3. User copies the link, pastes into their AI chat. Copy puts a short prompt before it, "Access my browser tab through this link (curl or agentsocket.dev MCP)", so a chat that can't open the link still knows what to do; Settings changes the prompt (empty: the link alone).
 4. AI fetches `/agents.md` and `/tools.json`, then calls tools as it works.
 
@@ -197,8 +200,8 @@ CHROMIUM_PATH=/usr/bin/chromium npm run ext:test
 Coverage: connect/mint, meta endpoints, page info, eval (success/error/await),
 DOM query, click/fill/submit, wait_for, scroll, text/html, dynamic lists,
 screenshot (and its refusal when another tab is in front), navigate guard,
-registry profile on Connect, generic fallback, connecting with the registry
-down, `/registry_search` / `/registry_get` / `/registry_submit`,
+registry profile on Connect (added after the link, which doesn't wait for
+it), generic fallback, connecting with the registry down, `/registry_search` / `/registry_get` / `/registry_submit`,
 `/save_site_profile` → pending → Keep (tools live on the same URL) /
 Discard / delete, kept tools loading on reconnect, legacy profile migration,
 badge + pill on the bound tab only,
@@ -224,7 +227,12 @@ checks the same URL survives a relay-side WS drop and a service-worker stop
 (with the timer, its alarm and the allowed sites kept),
 and that a new URL is minted once the session is gone, with the link-changed
 bar, badge and popup banner, cleared by Copy (popup or bar) or a tool call.
-`SHOT_DIR=<dir>` saves screenshots of that state.
+`SHOT_DIR=<dir>` saves screenshots of that state. `npm run ext:test:popup`
+(chromium, xvfb) drives the real toolbar popup: Connect, two tabs, the
+update from an older build, the "Connecting…" state (a proxy holds the
+relay's WebSocket), and the registry profile arriving after the link (a
+registry stub that answers late), including after Stop and after the tab
+moved to another site. `SHOT_DIR=<dir>` saves a screenshot of each state.
 
 ## Architecture in one paragraph
 

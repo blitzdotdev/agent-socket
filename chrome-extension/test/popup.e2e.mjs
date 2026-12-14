@@ -18,12 +18,20 @@
 //      button finishes the update, after which Connect works. Reloading
 //      clears chrome.storage.session, so the new worker can't end the old
 //      one's session: Reload must end it first, or its link keeps answering.
+//   5. Connect feels fast: the button says "Connecting…" with a spinner at
+//      once and keeps saying it until the link shows (a relay slowed by a
+//      proxy makes that state last); with reduced motion it doesn't spin. The
+//      link shows while the registry is still answering (a stub that answers
+//      after 2.5 s) and the site's tools land on the same link after; a late
+//      answer is dropped after Stop, and when the tab moved to another site
+//      meanwhile it doesn't replace that site's tools.
 //
 // SHOT_DIR=<dir> saves a screenshot of every popup state.
 // Run: npm run ext:test:popup   (needs git history for OLD_REF)
 
 import { execFileSync, spawn } from "node:child_process"
 import http from "node:http"
+import net from "node:net"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -37,6 +45,14 @@ const CHROMIUM = process.env.CHROMIUM_PATH ?? "/usr/bin/chromium"
 const RELAY_PORT = parseInt(process.env.RELAY_PORT ?? "8798", 10)
 const RELAY_BASE = `http://127.0.0.1:${RELAY_PORT}`
 const STATIC_PORT = parseInt(process.env.STATIC_PORT ?? "8799", 10)
+// A proxy in front of the relay that holds WebSocket upgrades for a while.
+const SLOW_RELAY_PORT = parseInt(process.env.SLOW_RELAY_PORT ?? String(STATIC_PORT + 2), 10)
+const SLOW_RELAY_BASE = `http://127.0.0.1:${SLOW_RELAY_PORT}`
+const REGISTRY_BASE = `http://127.0.0.1:${STATIC_PORT}/registry`
+// Registry-looking names for the test pages (Chromium maps them to 127.0.0.1).
+const SLOW_HOST = "slow-site.test"
+const FAST_HOST = "fast-site.test"
+const REGISTRY_SLOW_MS = 2500
 const OLD_REF = process.env.OLD_REF ?? "86bafd1"
 const SHOT_DIR = process.env.SHOT_DIR ?? ""
 const LINK_RE = /^http:\/\/127\.0\.0\.1:\d+\/v1\/t\/as_[0-9A-Za-z]{8}_[\w-]+\/agents\.md$/
@@ -78,15 +94,72 @@ async function waitForRelay(deadline = Date.now() + 60000) {
   }
   throw new Error("relay never became ready")
 }
+// ── mock registry (GET /v1/sites/:host, like registry/src/api.ts) ──────
+// `delays[host]`: answer that host after so many ms. `log`: each request,
+// with when it was answered.
+const registry = {
+  delays: {},
+  log: [],
+  sites: {
+    [SLOW_HOST]: { host: SLOW_HOST, version: 1, updated: "2026-12-01 00:00:00", notes: "SLOW SITE NOTES", tools: [{ method: "POST", path: "/slow_tool", description: "Slow site's tool.", code: "return 'slow'" }] },
+    [FAST_HOST]: { host: FAST_HOST, version: 1, updated: "2026-12-01 00:00:00", notes: "FAST SITE NOTES", tools: [{ method: "POST", path: "/fast_tool", description: "Fast site's tool.", code: "return 'fast'" }] },
+    "*": { host: "*", version: 1, updated: "2026-12-01 00:00:00", notes: "GENERIC NOTES", tools: [] },
+  },
+}
+function registryHandler(req, res, url) {
+  const host = decodeURIComponent(url.pathname.match(/^\/registry\/v1\/sites\/([^/]+)$/)?.[1] ?? "")
+  const entry = { host, at: Date.now(), answeredAt: null }
+  registry.log.push(entry)
+  setTimeout(() => {
+    const profile = registry.sites[host]
+    res.writeHead(profile ? 200 : 404, { "content-type": "application/json", "access-control-allow-origin": "*" })
+    res.end(JSON.stringify(profile ? { ...profile, requested_host: host } : { error: { code: "not_found" } }))
+    entry.answeredAt = Date.now()
+  }, registry.delays[host] ?? 0)
+}
+const answered = (host) => registry.log.some((e) => e.host === host && e.answeredAt)
+
+// The relay behind a proxy that holds each WebSocket upgrade `slowRelay.ms`
+// before passing it on; plain HTTP goes straight through.
+const slowRelay = { ms: 0 }
+function startSlowRelay() {
+  const server = http.createServer((req, res) => {
+    const up = http.request({ host: "127.0.0.1", port: RELAY_PORT, method: req.method, path: req.url, headers: req.headers }, (r) => {
+      res.writeHead(r.statusCode, r.headers)
+      r.pipe(res)
+    })
+    up.on("error", () => res.destroy())
+    req.pipe(up)
+  })
+  server.on("upgrade", (req, socket, head) => {
+    socket.on("error", () => {})
+    setTimeout(() => {
+      const up = net.connect(RELAY_PORT, "127.0.0.1", () => {
+        let raw = `${req.method} ${req.url} HTTP/1.1\r\n`
+        for (let i = 0; i < req.rawHeaders.length; i += 2) raw += `${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}\r\n`
+        up.write(raw + "\r\n")
+        if (head?.length) up.write(head)
+        up.pipe(socket)
+        socket.pipe(up)
+      })
+      up.on("error", () => socket.destroy())
+      socket.on("close", () => up.destroy())
+    }, slowRelay.ms)
+  })
+  return new Promise((r) => server.listen(SLOW_RELAY_PORT, "127.0.0.1", () => r(() => new Promise((c) => { server.close(c); server.closeAllConnections() }))))
+}
+
 function startStatic() {
   const server = http.createServer((req, res) => {
-    const name = new URL(req.url, "http://x").searchParams.get("p") ?? "page"
+    const url = new URL(req.url, "http://x")
+    if (url.pathname.startsWith("/registry/")) return registryHandler(req, res, url)
+    const name = url.searchParams.get("p") ?? "page"
     res.writeHead(200, { "content-type": "text/html" })
     res.end(`<!DOCTYPE html><title>Page ${name}</title><h1>${name}</h1>`)
   })
   return new Promise((r) => server.listen(STATIC_PORT, "127.0.0.1", () => r(() => new Promise((c) => server.close(c)))))
 }
-const pageUrl = (name) => `http://127.0.0.1:${STATIC_PORT}/?p=${name}`
+const pageUrl = (name, host = "127.0.0.1") => `http://${host}:${STATIC_PORT}/?p=${name}`
 
 // The extension at OLD_REF, from git.
 function oldBuild() {
@@ -109,7 +182,8 @@ async function launch(extDir) {
     args: ["--no-sandbox", "--disable-dev-shm-usage", "--no-first-run", "--no-default-browser-check",
       "--disable-features=Translate,InterestFeedContentSuggestions",
       `--disable-extensions-except=${extDir}`, `--load-extension=${extDir}`,
-      `--user-data-dir=${fs.mkdtempSync(path.join(os.tmpdir(), "as-ext-popup-prof-"))}`, "--window-size=1280,900"],
+      `--user-data-dir=${fs.mkdtempSync(path.join(os.tmpdir(), "as-ext-popup-prof-"))}`, "--window-size=1280,900",
+      `--host-resolver-rules=MAP ${SLOW_HOST} 127.0.0.1, MAP ${FAST_HOST} 127.0.0.1`],
   })
   // Developer mode, as for anyone who loads the folder unpacked; without it
   // Chrome disables a reloaded command-line extension.
@@ -121,7 +195,7 @@ async function launch(extDir) {
   const extId = new URL(t.url()).host
   const env = { browser, extId, worker: null, pages: [] }
   await useWorker(env, t)
-  await env.worker.evaluate((base) => chrome.storage.local.set({ relay_base: base }), RELAY_BASE)
+  await env.worker.evaluate((relay, reg) => chrome.storage.local.set({ relay_base: relay, registry_base: reg }), RELAY_BASE, REGISTRY_BASE)
   return env
 }
 
@@ -140,9 +214,9 @@ async function newWorker(env, old) {
   await waker.close()
 }
 
-async function openTab(env, name) {
+async function openTab(env, name, host) {
   const p = await env.browser.newPage()
-  await p.goto(pageUrl(name), { waitUntil: "load" })
+  await p.goto(pageUrl(name, host), { waitUntil: "load" })
   await p.bringToFront()
   for (const o of await env.browser.pages()) if (o.url() === "about:blank") await o.close()
   return p
@@ -189,6 +263,26 @@ const view = (popup) => popup.page.evaluate(() => {
   }
 })
 
+// The Connect button and what goes with it.
+const connectState = (popup) => popup.page.evaluate(() => {
+  const shown = (n) => !!n && !!n.getClientRects().length
+  const b = document.querySelector("#connect-btn")
+  const spinner = b.querySelector(".spinner")
+  const source = document.querySelector("#tools-source")
+  return {
+    shown: shown(b), text: b.textContent.trim(), busy: b.getAttribute("aria-busy"), disabled: b.disabled,
+    spinner: shown(spinner), spin: spinner ? getComputedStyle(spinner).animationName : null,
+    status: document.querySelector("#status-text").textContent.trim(),
+    announced: document.querySelector("#connect-live")?.textContent.trim() ?? null,
+    stop: shown(document.querySelector("#disconnect-btn")),
+    link: shown(document.querySelector("#link-card")) ? document.querySelector("#link-input").value : null,
+    source: shown(source) ? source.textContent.trim() : null,
+  }
+})
+const linkShown = (popup) => waitFor(async () => { const s = await connectState(popup); return s.link ? s : null }, 15000, "the link")
+const toolPaths = async (link) => (await (await fetch(link.replace(/agents\.md$/, "tools.json"))).json()).tools.map((t) => t.path)
+const agentsMd = async (link) => (await fetch(link)).text()
+
 function noErrors(popup) {
   if (popup.errors.length) throw new Error(`popup script errors: ${popup.errors.join(" | ")}`)
 }
@@ -205,6 +299,7 @@ async function connectInPopup(popup) {
 // ── main ──────────────────────────────────────────────────────────────
 const stopRelay = startRelay()
 const stopStatic = await startStatic()
+const stopSlowRelay = await startSlowRelay()
 const envs = []
 try {
   await waitForRelay()
@@ -292,6 +387,140 @@ try {
     noErrors(a); noErrors(b)
     if (va.link !== linkA || vb.link !== linkB) throw new Error(`A: ${va.link} B: ${vb.link}`)
   })
+
+  // 5: Connect feels fast.
+  slowRelay.ms = 2500
+  await env.worker.evaluate((base) => chrome.storage.local.set({ relay_base: base }), SLOW_RELAY_BASE)
+  await openTab(env, "C")
+  await step("Connect: \"Connecting…\" and a spinner at once, kept until the link shows", async () => {
+    const p = await openPopup(env)
+    const t0 = Date.now()
+    await p.page.click("#connect-btn")
+    const first = await connectState(p)
+    const firstMs = Date.now() - t0
+    await p.shot("11-connecting")
+    await sleep(1500)  // past the popup's once-a-second refresh
+    const later = await connectState(p)
+    await p.shot("12-connecting-after-a-refresh")
+    const done = await linkShown(p)
+    const linkMs = Date.now() - t0
+    await p.shot("13-connected")
+    await p.close()
+    noErrors(p)
+    console.log(`       busy ${firstMs} ms after the click; link after ${linkMs} ms (WebSocket held ${slowRelay.ms} ms)`)
+    const busy = (s) => s.shown && s.text === "Connecting…" && s.busy === "true" && s.disabled && s.spinner && s.spin !== "none" && s.status === "Connecting…"
+    if (!busy(first)) throw new Error(`right after the click: ${JSON.stringify(first)}`)
+    if (first.announced !== "Connecting…") throw new Error(`not announced: ${JSON.stringify(first)}`)
+    if (!busy(later) || later.stop) throw new Error(`after a refresh: ${JSON.stringify(later)}`)
+    if (done.shown || done.busy === "true" || done.text !== "Connect this tab" || !done.stop) throw new Error(`with the link: ${JSON.stringify(done)}`)
+    if (!/^Connected/.test(done.announced ?? "")) throw new Error(`with the link, announced: ${done.announced}`)
+  })
+
+  await openTab(env, "D")
+  await step("reduced motion: \"Connecting…\" without a spinning indicator", async () => {
+    const p = await openPopup(env)
+    await p.page.emulateMediaFeatures([{ name: "prefers-reduced-motion", value: "reduce" }])
+    await p.page.click("#connect-btn")
+    const s = await connectState(p)
+    await p.shot("14-connecting-reduced-motion")
+    await linkShown(p)
+    await p.close()
+    noErrors(p)
+    if (s.text !== "Connecting…" || s.busy !== "true" || !s.disabled || s.spinner) throw new Error(JSON.stringify(s))
+  })
+  slowRelay.ms = 0
+  await env.worker.evaluate((base) => chrome.storage.local.set({ relay_base: base }), RELAY_BASE)
+
+  // The worker's own warnings, to see a late registry answer go wrong.
+  const workerLog = []
+  env.worker.on("console", (m) => workerLog.push(`${m.type()}: ${m.text()}`))
+
+  registry.delays[SLOW_HOST] = REGISTRY_SLOW_MS
+  await openTab(env, "S", SLOW_HOST)
+  await step("the link shows while the registry is still answering; the site's tools land after", async () => {
+    registry.log.length = 0
+    const p = await openPopup(env)
+    const t0 = Date.now()
+    await p.page.click("#connect-btn")
+    const v = await linkShown(p)
+    const linkMs = Date.now() - t0
+    const before = !answered(SLOW_HOST)
+    const early = { tools: await toolPaths(v.link), md: await agentsMd(v.link), source: v.source }
+    await p.shot("15-connected-registry-loading")
+    await waitFor(async () => (await toolPaths(v.link)).includes("/slow_tool"), 10000, "the site's tools in tools.json")
+    const toolsAt = Date.now()
+    const landed = await waitFor(async () => { const s = await connectState(p); return /from registry/.test(s.source ?? "") ? s : null }, 5000, "the Tools line to name the profile")
+    const md = await agentsMd(v.link)
+    await p.shot("16-registry-profile-landed")
+    await p.close()
+    noErrors(p)
+    const answeredAt = registry.log.find((e) => e.host === SLOW_HOST)?.answeredAt
+    console.log(`       link after ${linkMs} ms; registry answered after ${answeredAt - t0} ms; its tools in tools.json by ${toolsAt - t0} ms`)
+    if (!before || linkMs > 1500) throw new Error(`link after ${linkMs} ms, registry answered by then: ${!before}`)
+    if (early.tools.includes("/slow_tool") || !early.tools.includes("/page_info")) throw new Error(`tools at first: ${early.tools}`)
+    if (!/still loading/.test(early.md) || /SLOW SITE NOTES/.test(early.md)) throw new Error("agents.md at first doesn't say the profile is loading")
+    if (early.source !== "Tools: registry profile loading…") throw new Error(`Tools line at first: ${early.source}`)
+    if (landed.source !== `Tools: ${SLOW_HOST} v1 from registry` || landed.link !== v.link) throw new Error(JSON.stringify(landed))
+    if (!md.includes("SLOW SITE NOTES") || /still loading/.test(md)) throw new Error("agents.md wasn't updated")
+  })
+
+  await openTab(env, "T", SLOW_HOST)
+  await step("Stop while the profile is loading: its answer is dropped", async () => {
+    registry.log.length = 0
+    workerLog.length = 0
+    const p = await openPopup(env)
+    await p.page.click("#connect-btn")
+    const v = await linkShown(p)
+    if (answered(SLOW_HOST)) throw new Error("the registry answered before Stop")
+    await p.page.click("#disconnect-btn")
+    await waitFor(async () => (await connectState(p)).shown, 5000, "Connect after Stop")
+    await waitFor(() => answered(SLOW_HOST), 5000, "the registry's answer")
+    await sleep(1000)
+    const s = await connectState(p)
+    await p.shot("17-stopped-before-the-profile")
+    await p.close()
+    noErrors(p)
+    const tabId = await env.worker.evaluate(async (u) => (await chrome.tabs.query({})).find((t) => t.url === u)?.id, pageUrl("T", SLOW_HOST))
+    const badge = await env.worker.evaluate((id) => chrome.action.getBadgeText({ tabId: id }), tabId)
+    const st = (await fetch(v.link)).status
+    if (!s.shown || s.stop || s.link || s.status !== "Not connected" || s.source) throw new Error(JSON.stringify(s))
+    if (badge || st === 200) throw new Error(`badge "${badge}", link → ${st}`)
+    const warned = workerLog.filter((l) => l.includes("[as-ext]"))
+    if (warned.length) throw new Error(`worker: ${warned.join(" | ")}`)
+  })
+
+  // The tab goes to another site before the first one's profile arrives.
+  registry.delays[SLOW_HOST] = 4000
+  await env.worker.evaluate(() => chrome.storage.local.set({ default_any_site: true }))
+  const tabN = await openTab(env, "N", SLOW_HOST)
+  await step("the tab moves to another site first: the late answer doesn't replace its tools", async () => {
+    registry.log.length = 0
+    workerLog.length = 0
+    const p = await openPopup(env)
+    await p.page.click("#connect-btn")
+    const v = await linkShown(p)
+    await p.close()
+    if (answered(SLOW_HOST)) throw new Error("the registry answered before the tab moved")
+    await tabN.goto(pageUrl("N2", FAST_HOST), { waitUntil: "load" })
+    await waitFor(async () => (await toolPaths(v.link)).includes("/fast_tool"), 8000, "the new site's tools")
+    if (answered(SLOW_HOST)) throw new Error("the first site's answer came before the swap, so this proves nothing")
+    await waitFor(() => answered(SLOW_HOST), 6000, "the first site's answer")
+    await sleep(1500)
+    const tools = await toolPaths(v.link)
+    const md = await agentsMd(v.link)
+    const q = await openPopup(env)
+    const s = await connectState(q)
+    await q.shot("18-moved-site-late-answer-dropped")
+    await q.close()
+    noErrors(q)
+    if (!tools.includes("/fast_tool") || tools.includes("/slow_tool")) throw new Error(`tools: ${tools}`)
+    if (!md.includes("FAST SITE NOTES") || md.includes("SLOW SITE NOTES")) throw new Error("agents.md is the first site's")
+    if (s.source !== `Tools: ${FAST_HOST} v1 from registry` || s.link !== v.link) throw new Error(JSON.stringify(s))
+    const warned = workerLog.filter((l) => l.includes("[as-ext]"))
+    if (warned.length) throw new Error(`worker: ${warned.join(" | ")}`)
+  })
+  await env.worker.evaluate(() => chrome.storage.local.set({ default_any_site: false }))
+
   await env.browser.close()
   envs.pop()
 
@@ -350,6 +579,7 @@ try {
   console.log(`  FAIL setup\n       ${e?.stack ?? e}`)
 } finally {
   for (const e of envs) await e.browser.close().catch(() => {})
+  await stopSlowRelay()
   await stopStatic()
   await stopRelay()
 }
