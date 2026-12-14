@@ -269,7 +269,7 @@ Errors, by the spec's codes: `InvalidParams` (`-32602`: bad arguments, a cursor 
 
 ## App surface (WebSocket)
 
-Connect to `wss://agentsocket.dev/v1/_ws`. Every frame is a JSON text message with a `type`. Request frames carry an `id` (any string), and the reply carries the same `id`. Non-JSON frames and unknown types are ignored.
+Connect to `wss://agentsocket.dev/v1/_ws`. A new session's `101` carries `Server-Timing` with how long each step before it took, in ms: `ratelimit`, `address` and `global` (when those limits are on) and `session` (starting the session's object). Every frame is a JSON text message with a `type`. Request frames carry an `id` (any string), and the reply carries the same `id`. Non-JSON frames and unknown types are ignored.
 
 ### register
 

@@ -3,7 +3,8 @@
 // the curl response should match.
 
 import { Assert } from "../lib/assert.mjs"
-import { openRawWs, httpPost } from "../lib/relay.mjs"
+import WebSocket from "ws"
+import { RELAY_WS, openRawWs, httpPost } from "../lib/relay.mjs"
 
 export default async function () {
   const a = new Assert("12-roundtrip-raw")
@@ -49,6 +50,13 @@ export default async function () {
   a.ok(r.json && r.json.echoed === true, "response body has echoed: true", { body: r.json })
   a.equal(r.json.hello, "world", "request body round-tripped")
   a.equal(r.json.path, "/echo", "path forwarded correctly")
+  // The upgrade's 101 says how long the steps before the session took.
+  const timing = await new Promise((resolve, reject) => {
+    const w = new WebSocket(`${RELAY_WS}/v1/_ws`)
+    w.once("upgrade", (res) => { resolve(res.headers["server-timing"]); w.close() })
+    w.once("error", reject)
+  })
+  a.ok(/^ratelimit;dur=\d+, session;dur=\d+$/.test(timing ?? ""), "the upgrade's 101 carries Server-Timing (ratelimit, session; address and global when those limits are on)", { timing })
   a.ok(seenLink?.label === "echo-test" && typeof seenLink.mintedAt === "number", "the tool_call names the link it came through (label, mintedAt)", { seenLink })
 
   c.close()
