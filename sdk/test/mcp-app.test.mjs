@@ -9,7 +9,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import vm from "node:vm"
-import { pageToolName, pageTools, listedTool, normalizeResult, callResult } from "../dist/mcp-app-tools.js"
+import { pageToolName, pageTools, listedTool, normalizeResult, callResult, mcpContent } from "../dist/mcp-app-tools.js"
 
 const tool = (path, method) => ({ path, method, description: `${method ?? "POST"} ${path}`, handler: () => ({}) })
 
@@ -146,4 +146,20 @@ test("the runtime bundle sets window.AgentSocket.connect in a classic script", (
   vm.runInNewContext(code, sandbox)
   assert.equal(typeof sandbox.AgentSocket?.connect, "function")
   assert.equal(sandbox.AgentSocket.pageToolName("/a/b.c"), "a_b_c")
+})
+
+test("a body in MCP's tool-result shape goes to the agent as it is", () => {
+  const png = "iVBORw0KGgo="
+  const body = { content: [{ type: "text", text: "a\n\"b\"" }, { type: "image", data: png, mimeType: "image/png" }] }
+  assert.deepEqual(callResult(200, body), { content: body.content, isError: false })
+  assert.deepEqual(callResult(422, body).content[0], { type: "text", text: "Error 422" })
+  assert.equal(callResult(422, body).isError, true)
+  assert.equal(callResult(200, { ...body, isError: true }).isError, true)
+  // Not that shape: JSON as before.
+  assert.equal(mcpContent({ content: [] }), null)
+  assert.equal(mcpContent({ content: [{ type: "audio", data: "x", mimeType: "audio/wav" }] }), null)
+  assert.equal(mcpContent({ content: [{ type: "image", data: "not base64!", mimeType: "image/png" }] }), null)
+  assert.equal(mcpContent({ content: "text" }), null)
+  assert.equal(mcpContent([{ type: "text", text: "x" }]), null)
+  assert.equal(callResult(200, { content: "text" }).content[0].text, '{"content":"text"}')
 })

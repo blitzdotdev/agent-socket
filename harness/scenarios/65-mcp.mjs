@@ -30,6 +30,7 @@ export default async function () {
       { path: "/slow", description: "Answers later.", handler: () => { pending = "t-" + Math.random().toString(36).slice(2, 10); return { status: 202, taskId: pending } } },
       { path: "/queued", description: "Its own final reply is a 202 that mentions a taskId.", handler: () => ({ status: 202, body: { taskId: "job-42", queued: true } }) },
       { path: "/shot", description: "A screenshot.", handler: () => ({ data_url: `data:image/png;base64,${PNG}`, format: "png" }) },
+      { path: "/native", description: "Answers in MCP's tool-result shape.", handler: () => ({ content: [{ type: "text", text: "line one\nline \"two\"" }, { type: "image", data: PNG, mimeType: "image/png" }] }) },
     ],
     baseUrl: RELAY_HTTP,
     autoReconnect: false,
@@ -200,6 +201,9 @@ export default async function () {
     const shot = await tool("call", { link: link.url, path: "/shot" })
     a.ok(shot.images.length === 1 && shot.images[0].mimeType === "image/png" && shot.images[0].data === PNG && shot.text.includes("[image 1, attached]") && !shot.text.includes(PNG),
       "a data-URL screenshot comes back as image content, not base64 text", { text: shot.text, images: shot.images.length })
+    const native = await tool("call", { link: link.url, path: "/native" })
+    a.ok(native.text === 'HTTP 200\nline one\nline "two"' && native.images.length === 1 && native.images[0].data === PNG && !native.isError,
+      "a reply in MCP's tool-result shape: its text as text (not JSON), its image as an image", { text: native.text, images: native.images.length })
 
     // Errors come back as tool errors.
     const missing = await tool("call", { link: link.url, path: "/nope", body: {} })

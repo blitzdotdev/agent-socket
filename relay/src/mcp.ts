@@ -22,7 +22,7 @@
 // see the link tools as before. With APPS=only the link tools are gone.
 
 import type { Env } from "./types"
-import { type Content, type Json, type McpServer, pullImages, RELAY_HOSTS, type Rpc, TASKS_EXT, UI_EXT, UI_MIME, declaresUi, offersTasks, openTaskId, rpcError, rpcResult, sealTaskId, serveMcp, taskKey, taskShape } from "./mcp-core"
+import { type Content, type Json, type McpServer, mcpContent, pullImages, RELAY_HOSTS, type Rpc, TASKS_EXT, UI_EXT, UI_MIME, declaresUi, offersTasks, openTaskId, rpcError, rpcResult, sealTaskId, serveMcp, taskKey, taskShape } from "./mcp-core"
 import { TASK_EVENT, type EventTarget, type EventType, type EventsFailure, answerEvents, busyPoll, failure, linkEventsReply } from "./events"
 import { type AppDoor, appDoor, isAppRequest } from "./apps"
 
@@ -32,7 +32,7 @@ export type Forward = (req: Request) => Promise<Response>
 const SERVER_INFO = { name: "agent-socket", title: "Agent Socket", version: "v1" }
 const TOKEN_RE = /^as_[0-9A-HJKMNP-TV-Z]{8}_[A-Za-z0-9_-]{22}$/
 
-const APP_INSTRUCTIONS = `Apps open inside this chat: when the person asks for one, call its open_<name> tool, ask them to click Open on its card, call <name>_listen with the session, and end your turn: the listen call wakes you when the app is open. Then use the app through the page's own tools.`
+const APP_INSTRUCTIONS = `Apps open inside this chat: when the person asks for one, call its open_<name> tool, ask them to click Open on its card, call <name>_listen with the session, and end your turn: the listen call wakes you when the app is open. Then use the app through the page's own tools. The card stays where it was opened in the chat; if the person can't find it, calling open_<name> again shows a fresh card at the end.`
 
 const NO_APPS_HERE = `This server's apps open inside chats that show MCP Apps (io.modelcontextprotocol/ui). This client doesn't declare that, so there is nothing here for it.`
 
@@ -401,9 +401,18 @@ async function toResult(res: Response, taskId?: string, links = false): Promise<
   const content: Content[] = []
   if (/json/i.test(type)) {
     try {
-      const images: Content[] = []
-      const json = pullImages(JSON.parse(text) as Json, images)
-      if (images.length) { text = JSON.stringify(json); content.push(...images) }
+      const parsed = JSON.parse(text) as Json
+      const native = mcpContent(parsed)
+      if (native) {
+        // The app answered in MCP's tool-result shape: its content as it is, after the status line.
+        const first = native[0]?.type === "text" ? (native.shift() as { text: string }).text : ""
+        text = first
+        content.push(...native)
+      } else {
+        const images: Content[] = []
+        const json = pullImages(parsed, images)
+        if (images.length) { text = JSON.stringify(json); content.push(...images) }
+      }
     } catch { /* not JSON after all: keep the text */ }
   }
   let lead = `HTTP ${res.status}`

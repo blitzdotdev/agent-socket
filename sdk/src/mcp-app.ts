@@ -24,6 +24,11 @@
 // - tells the host one computed height inline (the card, or the inline app)
 //   and nothing in fullscreen (a measured height grows with the frame), padded
 //   by the host's safe areas.
+// - keeps the app's work across cards when the app gives save() and restore():
+//   app.save(), each page tool call that changed something and a teardown store
+//   what save() returns in the page's Cache Storage (every card of the app
+//   shares the page's origin). A later card offers Continue, which boots the
+//   app and hands that back to restore().
 
 import { connect as connectLink } from "./session.js"
 import type { ConnectOptions, Session } from "./types.js"
@@ -53,6 +58,17 @@ export interface AppOptions extends ConnectOptions {
   el?: HTMLElement
   /** Inside a host: the inline app's height when the host refuses fullscreen. Default 600 (520 on a phone). */
   inlineHeight?: number
+  /**
+   * Inside a host: what to keep of the app's work, so a later card can continue it: a Blob, an ArrayBuffer, a
+   * typed array, a string or any JSON value. Called by app.save(), after page tool calls (a second after the
+   * last one) and before a teardown.
+   */
+  save?: () => unknown | Promise<unknown>
+  /**
+   * Inside a host: puts kept work back (what save() returned: a Blob for binary data, the string or the JSON
+   * value otherwise). Runs after boot() when the person clicks Continue on a card.
+   */
+  restore?: (state: unknown) => void | Promise<void>
 }
 
 export interface AppResult { status?: number; body?: unknown }
@@ -64,6 +80,8 @@ interface AppDoor {
   tell(kind: "action" | "message", text: string, data?: unknown): Promise<void>
   /** Replaces what the agent reads about the app on its next turn (ui/update-model-context). Inside a host only. */
   updateModelContext(text: string): Promise<void>
+  /** Keeps the app's work now (AppOptions.save), for Continue on a later card. Inside a host only; false when nothing was kept. */
+  save(): Promise<boolean>
 }
 export interface LinkApp extends AppDoor { door: "link"; session: Session }
 export interface McpApp extends AppDoor {
@@ -80,6 +98,7 @@ const LATE = Symbol("late")
 const LISTEN_REFRESH_MS = 30_000
 const WAKE_KINDS = new Set(["opened", "action", "message", "result"])
 const MAX_EVENT_TEXT = 4000  // the relay's cap on an event's text
+const SAVE_AFTER_CALL_MS = 1000
 
 /** Opens the app through the door the page is in. */
 export async function connect(opts: AppOptions): Promise<App> {
@@ -94,6 +113,7 @@ export async function connect(opts: AppOptions): Promise<App> {
     completeTask: (taskId, result) => session.completeTask(taskId, result),
     tell: async () => {},
     updateModelContext: async () => {},
+    save: async () => false,
   }
 }
 
@@ -204,6 +224,13 @@ html, body { margin: 0; }
 .as-chip.as-ok { color: light-dark(#1d7a3a, #6fd08c); } .as-chip.as-bad { color: light-dark(#b42318, #ff8a80); }
 .as-open { flex: none; font: 600 14px var(--as-font); padding: 9px 18px; border-radius: 10px; border: 0; cursor: pointer; background: var(--as-accent); color: #fff; }
 .as-open:disabled { opacity: .6; cursor: default; }
+.as-continue { flex: none; font: 600 14px var(--as-font); padding: 8px 14px; border-radius: 10px; cursor: pointer; background: transparent; color: var(--as-accent);
+  border: 1.5px solid var(--as-accent); display: none; }
+.as-continue:disabled { opacity: .6; cursor: default; }
+:root.as-can-continue .as-continue { display: block; }
+/* The card in the side panel (opened there by the host): in the middle. */
+:root.as-mode-full.as-mode-card #as-root { justify-content: center; }
+:root.as-mode-full.as-mode-card .as-card { margin: 0 auto; max-width: 560px; width: 100%; box-sizing: border-box; border-radius: 16px; }
 `
 
 class McpAppDoor implements McpApp {
@@ -218,6 +245,9 @@ class McpAppDoor implements McpApp {
   private listening: boolean | null = null
   private lastHeight = 0
   private laidOut = false
+  private saved: SavedInfo | null = null
+  private restored = ""
+  private saveTimer: ReturnType<typeof setTimeout> | undefined
   private root!: HTMLElement
   private el = (cls: string) => this.root.querySelector(`.${cls}`) as HTMLElement
 
@@ -248,9 +278,11 @@ class McpAppDoor implements McpApp {
     this.root = document.createElement("div")
     this.root.id = "as-root"
     this.root.innerHTML = `<div class="as-card"><div class="as-icon"></div><div class="as-text"><div class="as-title"></div><div class="as-sub"></div>` +
-      `<div class="as-chips"><span class="as-chip as-state"></span><span class="as-chip as-listen"></span></div></div><button class="as-open" type="button">Open</button></div><div class="as-app"></div>`
+      `<div class="as-chips"><span class="as-chip as-state"></span><span class="as-chip as-listen"></span></div></div>` +
+      `<button class="as-continue" type="button">Continue</button><button class="as-open" type="button">Open</button></div><div class="as-app"></div>`
     document.body.appendChild(this.root)
-    this.el("as-open").onclick = () => void this.open()
+    this.el("as-open").onclick = () => void this.open(false)
+    this.el("as-continue").onclick = () => void this.open(true)
     this.cardInfo()
   }
 
@@ -270,7 +302,14 @@ class McpAppDoor implements McpApp {
     const state = { card: this.session ? "not open" : "starting", opening: "opening…", booting: "starting…", open: "open", failed: "failed" }[this.phase]
     this.chip("as-state", state, this.phase === "open" ? "as-ok" : this.phase === "failed" ? "as-bad" : "")
     this.chip("as-listen", this.listening === null ? "AI: ?" : this.listening ? "AI listening" : "AI not listening", this.listening ? "as-ok" : "")
-    ;(this.el("as-open") as HTMLButtonElement).disabled = !this.session || this.phase === "opening" || this.phase === "booting"
+    const busy = !this.session || this.phase === "opening" || this.phase === "booting"
+    ;(this.el("as-open") as HTMLButtonElement).disabled = busy
+    const cont = this.el("as-continue") as HTMLButtonElement
+    cont.disabled = busy
+    const canContinue = !!this.saved && !!this.opts.restore && (this.phase === "card" || this.phase === "failed")
+    document.documentElement.classList.toggle("as-can-continue", canContinue)
+    cont.title = this.saved ? `Continue the work kept ${ago(this.saved.at)}` : ""
+    this.el("as-open").textContent = canContinue ? "Open new" : "Open"
     this.size()
   }
   private chip(cls: string, text: string, state: string): void {
@@ -290,7 +329,9 @@ class McpAppDoor implements McpApp {
     this.laidOut = true
     const r = document.documentElement
     r.classList.toggle("as-mode-full", this.isFull())
-    r.classList.toggle("as-mode-card", !this.isFull() && !this.inlineApp)
+    // The card: inline unless the app runs inline, and in fullscreen until the app boots (the host opened the side panel itself).
+    const started = this.phase === "booting" || this.phase === "open"
+    r.classList.toggle("as-mode-card", !this.inlineApp && (!this.isFull() || !started))
     const inset = this.ctx.safeAreaInsets ?? {}
     for (const side of ["top", "right", "bottom", "left"] as const) r.style.setProperty(`--as-safe-${side}`, `${Number(inset[side]) || 0}px`)
     this.size()
@@ -338,7 +379,7 @@ class McpAppDoor implements McpApp {
     } catch { /* the host keeps its mode */ }
   }
 
-  private async open(): Promise<void> {
+  private async open(cont: boolean): Promise<void> {
     if (this.phase === "open") { await this.requestMode("fullscreen"); return }
     if (this.phase !== "card" && this.phase !== "failed") return
     // Before the open tool's result arrives the app would start without its options and session.
@@ -353,6 +394,12 @@ class McpAppDoor implements McpApp {
     this.cardInfo()
     try {
       await this.opts.boot(this.el("as-app"), this.from.options ?? {})
+      if (cont && this.opts.restore) {
+        const kept = await readSaved(this.opts.appId)
+        this.restored = !kept ? "The kept work was gone, so it started fresh." : await Promise.resolve(this.opts.restore(kept.state)).then(
+          () => `It continues the work kept ${ago(kept.info.at)}.`,
+          (e) => `It could not continue the kept work (${String((e as { message?: string })?.message ?? e).slice(0, 200)}), so it started fresh.`)
+      }
     } catch (e) {
       this.phase = "failed"
       this.failure = String((e as { message?: string })?.message ?? e).slice(0, 300)
@@ -370,7 +417,7 @@ class McpAppDoor implements McpApp {
     this.layout()
     // The page's tools work from now on: the host may list them again.
     this.h.host.notify("notifications/tools/list_changed")
-    void this.post("opened", `The person opened ${this.title}. Use it through the page's own tools (in claude.ai: list_widget_tools, then call_widget_tool): ${this.tools.map((t) => t.name).join(", ")}.`)
+    void this.post("opened", `The person opened ${this.title}.${this.restored ? ` ${this.restored}` : ""} Use it through the page's own tools (in claude.ai: list_widget_tools, then call_widget_tool): ${this.tools.map((t) => t.name).join(", ")}.`)
   }
 
   // ── Messages from the host ──
@@ -386,6 +433,7 @@ class McpAppDoor implements McpApp {
         this.session = sc.session
         this.from = sc
         this.cardInfo()
+        if (this.opts.save && this.opts.restore) void readSavedInfo(this.opts.appId).then((i) => { this.saved = i; this.cardInfo() })
         // The agent usually listens within seconds of the card appearing: look
         // again soon (read only), then every LISTEN_REFRESH_MS.
         void this.refreshListening()
@@ -407,7 +455,7 @@ class McpAppDoor implements McpApp {
         host.reply(m.id, {})
         return
       case "ui/resource-teardown":
-        void Promise.resolve().then(() => this.opts.teardown?.()).catch(() => {}).then(() => host.reply(m.id, {}))
+        void this.save().catch(() => false).then(() => this.opts.teardown?.()).catch(() => {}).then(() => host.reply(m.id, {}))
         return
       default:
         host.error(m.id, -32601, `method not found: ${m.method}`)
@@ -449,6 +497,7 @@ class McpAppDoor implements McpApp {
     if (r.status === 202 && r.taskId) {
       return host.reply(m.id, { content: [{ type: "text", text: `Started: task ${r.taskId} is running. Its outcome comes as a result event (${this.listenTool} wakes you with it).` }], structuredContent: { taskId: r.taskId } })
     }
+    if (r.status < 400) this.saveSoon()
     let result
     try { result = callResult(r.status, r.body) } catch (e) {
       // A BigInt, a cycle or a throwing toJSON(): the handler finished, so answer with why.
@@ -470,6 +519,22 @@ class McpAppDoor implements McpApp {
 
   tell(kind: "action" | "message", text: string, data?: unknown): Promise<void> {
     return this.post(kind, text, data)
+  }
+
+  async save(): Promise<boolean> {
+    clearTimeout(this.saveTimer)
+    if (!this.opts.save || this.phase !== "open") return false
+    const state = await this.opts.save()
+    if (state === undefined) return false
+    const ok = await writeSaved(this.opts.appId, state, this.session)
+    if (ok) this.saved = { at: Date.now(), session: this.session }
+    return ok
+  }
+
+  private saveSoon(): void {
+    if (!this.opts.save) return
+    clearTimeout(this.saveTimer)
+    this.saveTimer = setTimeout(() => void this.save().catch(() => {}), SAVE_AFTER_CALL_MS)
   }
 
   async updateModelContext(text: string): Promise<void> {
@@ -497,7 +562,9 @@ class McpAppDoor implements McpApp {
       } catch { /* the relay is out of reach: the message below still goes */ }
     }
     if (heard || !WAKE_KINDS.has(kind) || !this.caps.message || text === undefined) return
-    const full = `[${this.title}${this.session ? ` ${this.session}` : ""}] ${text}${data !== undefined ? ` ${JSON.stringify(data).slice(0, 2000)}` : ""}`
+    // Images (data URLs) would land in the person's message box as base64: a placeholder instead.
+    const shown = data === undefined ? "" : ` ${JSON.stringify(data, (_k, v) => typeof v === "string" && v.startsWith("data:") ? "[image]" : v).slice(0, 2000)}`
+    const full = `[${this.title}${this.session ? ` ${this.session}` : ""}] ${text}${shown}`
     // The spec's content is one block; a host that wants a list gets one on the second try.
     const send = (content: unknown) => this.h.host.request("ui/message", { role: "user", content }, 120_000)
     await send({ type: "text", text: full }).catch(() => send([{ type: "text", text: full }])).catch(() => {})
@@ -516,4 +583,58 @@ class McpAppDoor implements McpApp {
       if (res.ok) this.setListening(!!((await res.json()) as { listening?: boolean }).listening)
     } catch { /* keep what the card shows */ }
   }
+}
+
+// ── Kept work: the page's Cache Storage, one entry per app ──────────────────
+// Cache Storage (not OPFS) because it is in every browser's frame, iOS's
+// included, and it keeps a Blob as it is. Every card of an app shares the
+// page's origin, so a new card finds what an earlier one kept.
+
+interface SavedInfo { at: number; session: string | null }
+const SAVE_CACHE = "agent-socket-apps"
+const saveKey = (appId: string) => new Request(`${location.origin}/__agent-socket/${encodeURIComponent(appId)}/state`)
+
+async function writeSaved(appId: string, state: unknown, session: string | null): Promise<boolean> {
+  if (typeof caches === "undefined") return false
+  let body: Blob
+  let kind: string
+  if (state instanceof Blob) { body = state; kind = "blob" }
+  else if (state instanceof ArrayBuffer || ArrayBuffer.isView(state)) { body = new Blob([state as BlobPart]); kind = "blob" }
+  else if (typeof state === "string") { body = new Blob([state], { type: "text/plain" }); kind = "text" }
+  else { body = new Blob([JSON.stringify(state)], { type: "application/json" }); kind = "json" }
+  try {
+    const cache = await caches.open(SAVE_CACHE)
+    await cache.put(saveKey(appId), new Response(body, { headers: {
+      "content-type": body.type || "application/octet-stream", "x-as-kind": kind, "x-as-at": String(Date.now()), "x-as-session": session ?? "",
+    } }))
+    return true
+  } catch { return false }
+}
+
+async function savedResponse(appId: string): Promise<Response | null> {
+  if (typeof caches === "undefined") return null
+  try { return (await (await caches.open(SAVE_CACHE)).match(saveKey(appId))) ?? null } catch { return null }
+}
+
+const infoOf = (r: Response): SavedInfo => ({ at: Number(r.headers.get("x-as-at")) || 0, session: r.headers.get("x-as-session") || null })
+
+async function readSavedInfo(appId: string): Promise<SavedInfo | null> {
+  const r = await savedResponse(appId)
+  return r ? infoOf(r) : null
+}
+
+async function readSaved(appId: string): Promise<{ info: SavedInfo; state: unknown } | null> {
+  const r = await savedResponse(appId)
+  if (!r) return null
+  const kind = r.headers.get("x-as-kind")
+  const state = kind === "json" ? await r.json() : kind === "text" ? await r.text() : await r.blob()
+  return { info: infoOf(r), state }
+}
+
+function ago(at: number): string {
+  const s = Math.max(0, Math.round((Date.now() - at) / 1000))
+  if (s < 60) return "just now"
+  if (s < 3600) return `${Math.round(s / 60)} min ago`
+  if (s < 86400) return `${Math.round(s / 3600)} h ago`
+  return `on ${new Date(at).toLocaleDateString()}`
 }
