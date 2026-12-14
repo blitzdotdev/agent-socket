@@ -400,6 +400,7 @@ async function toResult(res: Response, taskId?: string, links = false): Promise<
   }
   const content: Content[] = []
   let nativeError = false
+  let structured: Json | undefined
   if (/json/i.test(type)) {
     try {
       const parsed = JSON.parse(text) as Json
@@ -407,6 +408,9 @@ async function toResult(res: Response, taskId?: string, links = false): Promise<
       if (native) {
         // The app answered in MCP's tool-result shape: its content as it is, after the status line, and its isError.
         nativeError = (parsed as { isError?: Json }).isError === true
+        // Its structuredContent too (an object, per MCP), so the shape isn't cut down on the way.
+        const sc = (parsed as { structuredContent?: Json }).structuredContent
+        if (sc && typeof sc === "object" && !Array.isArray(sc)) structured = sc
         const first = native[0]?.type === "text" ? (native.shift() as { text: string }).text : ""
         text = first
         content.push(...native)
@@ -427,5 +431,5 @@ async function toResult(res: Response, taskId?: string, links = false): Promise<
     if (pending) lead += ` — still running. Call task_result with task_id "${taskId ?? body?.taskId}" in a few seconds.`
   }
   content.unshift({ type: "text", text: `${lead}\n${text}` })
-  return { content, isError: res.status >= 400 || nativeError }
+  return { content, isError: res.status >= 400 || nativeError, ...(structured !== undefined ? { structuredContent: structured } : {}) }
 }

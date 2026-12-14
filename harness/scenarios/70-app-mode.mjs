@@ -64,6 +64,7 @@ export default async function () {
     a.ok(content.text.includes(`window.AgentSocketLoader = { relay: ${JSON.stringify(relayOrigin)} }`) && content.text.indexOf("AgentSocketLoader") < content.text.indexOf("/apps/runtime.js"), "the loader marks itself before the runtime loads (the SDK takes the MCP App door only there)")
     a.ok(content.text.includes(`<script src="${relayOrigin}/apps/runtime.js"`) && content.text.includes(`<script src="${counter.origin}/app.js"`) &&
       content.text.indexOf("/apps/runtime.js") < content.text.indexOf("/app.js"), "the loader loads the relay's runtime, then the app's script from its own host", { text: content.text })
+    a.ok(ui && !("preferredDisplayMode" in ui), "without display in the manifest the card opens inline (no preferredDisplayMode)", { ui })
     a.equal(ui?.domain, new URL(sandboxOrigin(c.url)).host, "_meta.ui.domain = first 32 hex of SHA-256(the connector URL).claudemcpcontent.com")
     a.ok(JSON.stringify(ui?.csp?.connectDomains) === JSON.stringify(["https://api.example.com", relayOrigin]) &&
       JSON.stringify(ui?.csp?.resourceDomains) === JSON.stringify(["https://cdn.example.com", counter.origin, relayOrigin]),
@@ -86,6 +87,7 @@ export default async function () {
       ["an icon that isn't SVG", goodManifest({ card: { title: "x", icon: "<img src=x>" } }), /inline SVG/],
       ["no open.inputSchema", goodManifest({ open: { description: "x" } }), /inputSchema/],
       ["a bad CSP domain", goodManifest({ csp: { connectDomains: ["http://api.example.com"] } }), /is not https/],
+      ["a bad display", goodManifest({ display: "sidebar" }), /display must be "inline" or "fullscreen"/],
       ["not JSON", "{nope", /is not JSON/],
       ["a 404", { status: 404 }, /answered HTTP 404/],
       ["a redirect", { status: 302, headers: { location: "https://example.com/" } }, /redirects are not followed/],

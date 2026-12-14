@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Relay**: app mode: opening full screen (the side panel in claude.ai) is the app's choice, `display: "fullscreen"` in its manifest; the default is inline (since #22 every card asked for full screen). `/mcp`: a reply in MCP's tool-result shape keeps its `structuredContent`.
 - **Relay** and **SDK**: apps inside a chat keep going across cards.
   - A page tool can answer in MCP's tool-result shape (`{content: [{type: "text", text}, {type: "image", data, mimeType}]}`). The agent gets that text as text and the images as images, through the page (`@agent-socket/sdk/mcp-app`), `/mcp`'s `call` and a later result event. Before, the text arrived inside JSON, with its line breaks escaped.
   - `save()` and `restore(state)` in `connect()`: the SDK keeps what `save()` returns in the page's Cache Storage after tool calls, before a teardown and on `app.save()`. A later card of the same app offers **Continue** (next to **Open new**), which boots the app and calls `restore()`; the opened event tells the agent.

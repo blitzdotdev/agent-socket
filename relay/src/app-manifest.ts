@@ -44,6 +44,8 @@ export interface Manifest {
   script: string
   csp: { connectDomains: string[]; resourceDomains: string[] }
   open: { name: string; description: string; inputSchema: object }
+  /** "fullscreen": the card asks the host to open it in a large view (claude.ai: the side panel). Default inline. */
+  display: "inline" | "fullscreen"
 }
 
 // A host as it appears in /apps/<host>/: a lowercase DNS name with a dot and
@@ -115,7 +117,7 @@ function str(v: unknown, where: string, min: number, max: number): string {
 export function validateManifest(raw: unknown, origin: string, dev: boolean): Manifest {
   if (!isObj(raw)) fail("the manifest must be a JSON object")
   const m = raw as { [k: string]: unknown }
-  onlyKeys(m, ["name", "title", "agentsMd", "card", "script", "csp", "open"], "manifest")
+  onlyKeys(m, ["name", "title", "agentsMd", "card", "script", "csp", "open", "display"], "manifest")
   const name = str(m.name, "name", 1, 32)
   if (!/^[a-z][a-z0-9_]*$/.test(name)) fail("name must match [a-z][a-z0-9_]* (it names the tools open_<name> and <name>_listen)")
   const title = str(m.title, "title", 1, 64)
@@ -162,7 +164,10 @@ export function validateManifest(raw: unknown, origin: string, dev: boolean): Ma
   const description = str(o.description, "open.description", 1, 2000)
   if (!isObj(o.inputSchema) || (o.inputSchema as { type?: unknown }).type !== "object") fail("open.inputSchema must be a JSON Schema object with type \"object\"")
 
-  return { name, title, agentsMd, card, script: script.href, csp, open: { name: openName, description, inputSchema: o.inputSchema as object } }
+  if (m.display !== undefined && m.display !== "inline" && m.display !== "fullscreen") fail('display must be "inline" or "fullscreen"')
+  const display = m.display === "fullscreen" ? "fullscreen" : "inline"
+
+  return { name, title, agentsMd, card, script: script.href, csp, open: { name: openName, description, inputSchema: o.inputSchema as object }, display }
 }
 
 /** Fetches and checks the manifest of the app at origin; throws with a message for the developer. */
