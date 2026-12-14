@@ -131,13 +131,15 @@ export default async function () {
 
     // ── A third card: Open new starts fresh ──
     const opened3 = await c.call("open_keeper", {})
-    const chat3 = await openFakeHost(browser, { resource, toolResult: opened3, context: webContext() })
+    const chat3 = await openFakeHost(browser, { resource, toolResult: opened3, context: webContext({ theme: "dark" }) })
     await until(async () => !!chat3.appFrame() && await chat3.appFrame().$(".as-continue").then(Boolean), "the third card", 10_000)
     const f3 = chat3.appFrame()
     await until(() => f3.evaluate(() => document.querySelector(".as-continue").offsetHeight > 0 && !document.querySelector(".as-open").disabled), "the third card ready", 10_000)
     await f3.click(".as-open")
     await until(() => f3.evaluate(() => document.querySelector(".as-app").textContent === "total 0"), "a fresh app", 10_000)
     a.pass("Open new boots the app fresh")
+    const theme = await f3.evaluate(() => ({ own: document.documentElement.getAttribute("data-as-theme"), generic: document.documentElement.getAttribute("data-theme"), scheme: getComputedStyle(document.documentElement).colorScheme }))
+    a.ok(theme.own === "dark" && theme.generic === null && theme.scheme === "dark", "a dark chat: data-as-theme and color-scheme dark, no data-theme for the app's UI library to pick up", { theme })
     await chat3.H(() => window.H.call("tools/call", { name: "add", arguments: { n: 7 } }))
     const td3 = await chat3.H(() => window.H.call("ui/resource-teardown", {}))  // before the save a second after the call
     a.ok(td3.result && !td3.error, "the third card's teardown is answered")
