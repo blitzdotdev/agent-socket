@@ -52,14 +52,14 @@ export default async function () {
   const a = new Assert("81-app-continuity")
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "as-keeper-"))
   fs.writeFileSync(path.join(dir, "app.js"), APP)
-  const site = await serveApp({ dir, manifest: goodManifest({ name: "keeper", title: "Keeper", card: { title: "Keeper" }, csp: { connectDomains: [], resourceDomains: [] }, open: { description: "Open it.", inputSchema: { type: "object" } } }) })
+  const site = await serveApp({ dir, manifest: goodManifest({ name: "keeper", title: "Keeper", card: { title: "Keeper" }, csp: { connectDomains: [], resourceDomains: [] }, open: { description: "Open it.", inputSchema: { type: "object" } }, display: "fullscreen" }) })
   const c = appClient(site.host)
   const browser = await puppeteer.launch({ executablePath: CHROMIUM_PATH, headless: true, args: CHROME_ARGS })
   try {
     const instructions = (await c.legacy("initialize", { protocolVersion: "2025-11-25", capabilities: {} }))?.result?.instructions ?? ""
     a.ok(/calling open_keeper again shows a fresh card at the end/.test(instructions), "the instructions say how to show the card again", { instructions })
     const resource = (await c.modern("resources/read", { uri: "ui://keeper/app" })).json.result.contents[0]
-    a.equal(resource._meta.ui.preferredDisplayMode, "fullscreen", "the resource asks to open in the side panel")
+    a.equal(resource._meta.ui.preferredDisplayMode, "fullscreen", "display: \"fullscreen\" in the manifest: the resource asks to open in the side panel")
 
     // ── The first card: the host opened it in the side panel ──
     const opened = await c.call("open_keeper", {})

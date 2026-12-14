@@ -237,7 +237,7 @@ async function answer(m: Rpc, app: App): Promise<object> {
         resourceDomains: [...new Set([...man.csp.resourceDomains, scriptOrigin, relay])],
       }
       const src = app.pinned ? `${relay}/apps/${app.host}/script.js` : man.script
-      return rpcResult(id, { contents: [{ uri: app.uri, mimeType: UI_MIME, text: loaderHtml(man, relay, src), _meta: { ui: { csp, domain: await sandboxHost(app.serverUrl), prefersBorder: true, preferredDisplayMode: "fullscreen" } } }] })
+      return rpcResult(id, { contents: [{ uri: app.uri, mimeType: UI_MIME, text: loaderHtml(man, relay, src), _meta: { ui: { csp, domain: await sandboxHost(app.serverUrl), prefersBorder: true, ...(man.display === "fullscreen" ? { preferredDisplayMode: "fullscreen" } : {}) } } }] })
     }
     case "tools/call": {
       const name = m.params?.name
