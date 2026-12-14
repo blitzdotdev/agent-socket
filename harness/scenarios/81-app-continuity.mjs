@@ -103,7 +103,7 @@ export default async function () {
     await until(() => chat.H(() => window.H.messages.some((m) => /Task k2 finished/.test(m.content?.text))), "the 202 result's ui/message", 10_000)
     const msg2 = (await chat.H(() => window.H.messages)).find((m) => /Task k2 finished/.test(m.content?.text))?.content?.text ?? ""
     a.ok(msg2.includes("shot done") && msg2.includes('"[image]"') && !msg2.includes(PNG), "a native image in a ui/message fallback is a placeholder too", { msg2 })
-    await chat.page.close()
+    // The first card stays open: a second card continues, and the first one going away later must not overwrite that.
 
     // ── A second card: Continue ──
     const opened2 = await c.call("open_keeper", {})
@@ -119,6 +119,14 @@ export default async function () {
     a.pass("Continue booted the app and restored the kept work (total 200)")
     await until(async () => { got = (await c.modern("tasks/get", { taskId: t2.taskId })).json?.result; return got?.status === "completed" }, "the opened event", 10_000)
     a.ok(/opened: The person opened Keeper\. It continues the work kept/.test(textOf(got.result)), "the opened event tells the agent the work continued", { text: textOf(got.result) })
+    await chat2.H(() => window.H.call("tools/call", { name: "add", arguments: { n: 1 } }))
+    await sleep(1600)
+    const kept2 = () => f2.evaluate(async () => (await (await caches.open("agent-socket-apps")).match("https://agent-socket.invalid/apps/keeper/state"))?.json())
+    a.equal(await kept2(), { total: 201 }, "the second card kept its own change (total 201)")
+    const td = await chat.H(() => window.H.call("ui/resource-teardown", {}))
+    a.ok(td.result && !td.error, "the first card's teardown is answered")
+    a.equal(await kept2(), { total: 201 }, "the first card going away kept nothing over the second card's newer work")
+    await chat.page.close()
     await chat2.page.close()
 
     // ── A third card: Open new starts fresh ──

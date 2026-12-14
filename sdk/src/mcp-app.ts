@@ -249,6 +249,8 @@ class McpAppDoor implements McpApp {
   private restored = ""
   private saveTimer: ReturnType<typeof setTimeout> | undefined
   private saving: Promise<boolean> = Promise.resolve(false)
+  // The revision of the kept work this card last wrote or continued from (null: neither yet).
+  private rev: string | null = null
   private root!: HTMLElement
   private el = (cls: string) => this.root.querySelector(`.${cls}`) as HTMLElement
 
@@ -398,7 +400,7 @@ class McpAppDoor implements McpApp {
       if (cont && this.opts.restore) {
         const kept = await readSaved(this.opts.appId)
         this.restored = !kept ? "The kept work was gone, so it started fresh." : await Promise.resolve(this.opts.restore(kept.state)).then(
-          () => `It continues the work kept ${ago(kept.info.at)}.`,
+          () => { this.rev = kept.info.rev; return `It continues the work kept ${ago(kept.info.at)}.` },
           (e) => `It could not continue the kept work (${String((e as { message?: string })?.message ?? e).slice(0, 200)}), so it started fresh.`)
       }
     } catch (e) {
@@ -456,7 +458,7 @@ class McpAppDoor implements McpApp {
         host.reply(m.id, {})
         return
       case "ui/resource-teardown":
-        void this.save().catch(() => false).then(() => this.opts.teardown?.()).catch(() => {}).then(() => host.reply(m.id, {}))
+        void this.queueSave(true).catch(() => false).then(() => this.opts.teardown?.()).catch(() => {}).then(() => host.reply(m.id, {}))
         return
       default:
         host.error(m.id, -32601, `method not found: ${m.method}`)
@@ -525,21 +527,31 @@ class McpAppDoor implements McpApp {
     return this.post(kind, text, data)
   }
 
-  save(): Promise<boolean> {
+  save(): Promise<boolean> { return this.queueSave(false) }
+
+  private queueSave(onTeardown: boolean): Promise<boolean> {
     clearTimeout(this.saveTimer)
     // One save at a time, in order: an older save() that resolves late must not overwrite a newer one's state.
-    const run = this.saving.then(() => this.saveNow())
+    const run = this.saving.then(() => this.saveNow(onTeardown))
     this.saving = run.catch(() => false)
     return run
   }
 
-  private async saveNow(): Promise<boolean> {
+  private async saveNow(onTeardown: boolean): Promise<boolean> {
     if (!this.opts.save || this.phase !== "open") return false
+    // A card going away keeps nothing over what another card kept since this one last wrote or continued: its
+    // state is older (the person continued elsewhere). Saves after its own changes still write.
+    if (onTeardown) {
+      const now = await readSavedInfo(this.opts.appId)
+      if (now && now.rev !== this.rev) return false
+    }
     const state = await this.opts.save()
     if (state === undefined) return false
-    const ok = await writeSaved(this.opts.appId, state, this.session)
-    if (ok) this.saved = { at: Date.now(), session: this.session }
-    return ok
+    const rev = await writeSaved(this.opts.appId, state, this.session)
+    if (!rev) return false
+    this.rev = rev
+    this.saved = { at: Date.now(), session: this.session, rev }
+    return true
   }
 
   private saveSoon(): void {
@@ -605,26 +617,29 @@ class McpAppDoor implements McpApp {
 // included, and it keeps a Blob as it is. Every card of an app shares the
 // page's origin, so a new card finds what an earlier one kept.
 
-interface SavedInfo { at: number; session: string | null }
+// rev: a new id per write, so a card can tell whether another card kept something since it last wrote or continued.
+interface SavedInfo { at: number; session: string | null; rev: string }
 const SAVE_CACHE = "agent-socket-apps"
 // A fixed URL: the cache is the page origin's already, and a srcdoc frame's location.origin is "null".
 const saveKey = (appId: string) => new Request(`https://agent-socket.invalid/apps/${encodeURIComponent(appId)}/state`)
 
-async function writeSaved(appId: string, state: unknown, session: string | null): Promise<boolean> {
-  if (typeof caches === "undefined") return false
+/** Keeps state for the app; its revision, or null when it couldn't. */
+async function writeSaved(appId: string, state: unknown, session: string | null): Promise<string | null> {
+  if (typeof caches === "undefined") return null
   let body: Blob
   let kind: string
   if (state instanceof Blob) { body = state; kind = "blob" }
   else if (state instanceof ArrayBuffer || ArrayBuffer.isView(state)) { body = new Blob([state as BlobPart]); kind = "blob" }
   else if (typeof state === "string") { body = new Blob([state], { type: "text/plain" }); kind = "text" }
   else { body = new Blob([JSON.stringify(state)], { type: "application/json" }); kind = "json" }
+  const rev = Math.random().toString(36).slice(2, 12) + Date.now().toString(36)
   try {
     const cache = await caches.open(SAVE_CACHE)
     await cache.put(saveKey(appId), new Response(body, { headers: {
-      "content-type": body.type || "application/octet-stream", "x-as-kind": kind, "x-as-at": String(Date.now()), "x-as-session": session ?? "",
+      "content-type": body.type || "application/octet-stream", "x-as-kind": kind, "x-as-at": String(Date.now()), "x-as-session": session ?? "", "x-as-rev": rev,
     } }))
-    return true
-  } catch { return false }
+    return rev
+  } catch { return null }
 }
 
 async function savedResponse(appId: string): Promise<Response | null> {
@@ -632,7 +647,7 @@ async function savedResponse(appId: string): Promise<Response | null> {
   try { return (await (await caches.open(SAVE_CACHE)).match(saveKey(appId))) ?? null } catch { return null }
 }
 
-const infoOf = (r: Response): SavedInfo => ({ at: Number(r.headers.get("x-as-at")) || 0, session: r.headers.get("x-as-session") || null })
+const infoOf = (r: Response): SavedInfo => ({ at: Number(r.headers.get("x-as-at")) || 0, session: r.headers.get("x-as-session") || null, rev: r.headers.get("x-as-rev") || "" })
 
 async function readSavedInfo(appId: string): Promise<SavedInfo | null> {
   const r = await savedResponse(appId)
