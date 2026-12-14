@@ -18,12 +18,16 @@
 //      button finishes the update, after which Connect works. Reloading
 //      clears chrome.storage.session, so the new worker can't end the old
 //      one's session: Reload must end it first, or its link keeps answering.
+//   5. Connect feels fast: the button says "Connecting…" with a spinner at
+//      once and keeps saying it until the link shows (a relay slowed by a
+//      proxy makes that state last); with reduced motion it doesn't spin.
 //
 // SHOT_DIR=<dir> saves a screenshot of every popup state.
 // Run: npm run ext:test:popup   (needs git history for OLD_REF)
 
 import { execFileSync, spawn } from "node:child_process"
 import http from "node:http"
+import net from "node:net"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -37,6 +41,9 @@ const CHROMIUM = process.env.CHROMIUM_PATH ?? "/usr/bin/chromium"
 const RELAY_PORT = parseInt(process.env.RELAY_PORT ?? "8798", 10)
 const RELAY_BASE = `http://127.0.0.1:${RELAY_PORT}`
 const STATIC_PORT = parseInt(process.env.STATIC_PORT ?? "8799", 10)
+// A proxy in front of the relay that holds WebSocket upgrades for a while.
+const SLOW_RELAY_PORT = parseInt(process.env.SLOW_RELAY_PORT ?? String(STATIC_PORT + 2), 10)
+const SLOW_RELAY_BASE = `http://127.0.0.1:${SLOW_RELAY_PORT}`
 const OLD_REF = process.env.OLD_REF ?? "86bafd1"
 const SHOT_DIR = process.env.SHOT_DIR ?? ""
 const LINK_RE = /^http:\/\/127\.0\.0\.1:\d+\/v1\/t\/as_[0-9A-Za-z]{8}_[\w-]+\/agents\.md$/
@@ -78,6 +85,37 @@ async function waitForRelay(deadline = Date.now() + 60000) {
   }
   throw new Error("relay never became ready")
 }
+
+// The relay behind a proxy that holds each WebSocket upgrade `slowRelay.ms`
+// before passing it on; plain HTTP goes straight through.
+const slowRelay = { ms: 0 }
+function startSlowRelay() {
+  const server = http.createServer((req, res) => {
+    const up = http.request({ host: "127.0.0.1", port: RELAY_PORT, method: req.method, path: req.url, headers: req.headers }, (r) => {
+      res.writeHead(r.statusCode, r.headers)
+      r.pipe(res)
+    })
+    up.on("error", () => res.destroy())
+    req.pipe(up)
+  })
+  server.on("upgrade", (req, socket, head) => {
+    socket.on("error", () => {})
+    setTimeout(() => {
+      const up = net.connect(RELAY_PORT, "127.0.0.1", () => {
+        let raw = `${req.method} ${req.url} HTTP/1.1\r\n`
+        for (let i = 0; i < req.rawHeaders.length; i += 2) raw += `${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}\r\n`
+        up.write(raw + "\r\n")
+        if (head?.length) up.write(head)
+        up.pipe(socket)
+        socket.pipe(up)
+      })
+      up.on("error", () => socket.destroy())
+      socket.on("close", () => up.destroy())
+    }, slowRelay.ms)
+  })
+  return new Promise((r) => server.listen(SLOW_RELAY_PORT, "127.0.0.1", () => r(() => new Promise((c) => { server.close(c); server.closeAllConnections() }))))
+}
+
 function startStatic() {
   const server = http.createServer((req, res) => {
     const name = new URL(req.url, "http://x").searchParams.get("p") ?? "page"
@@ -189,6 +227,22 @@ const view = (popup) => popup.page.evaluate(() => {
   }
 })
 
+// The Connect button and what goes with it.
+const connectState = (popup) => popup.page.evaluate(() => {
+  const shown = (n) => !!n && !!n.getClientRects().length
+  const b = document.querySelector("#connect-btn")
+  const spinner = b.querySelector(".spinner")
+  return {
+    shown: shown(b), text: b.textContent.trim(), busy: b.getAttribute("aria-busy"), disabled: b.disabled,
+    spinner: shown(spinner), spin: spinner ? getComputedStyle(spinner).animationName : null,
+    status: document.querySelector("#status-text").textContent.trim(),
+    announced: document.querySelector("#connect-live")?.textContent.trim() ?? null,
+    stop: shown(document.querySelector("#disconnect-btn")),
+    link: shown(document.querySelector("#link-card")) ? document.querySelector("#link-input").value : null,
+  }
+})
+const linkShown = (popup) => waitFor(async () => { const s = await connectState(popup); return s.link ? s : null }, 15000, "the link")
+
 function noErrors(popup) {
   if (popup.errors.length) throw new Error(`popup script errors: ${popup.errors.join(" | ")}`)
 }
@@ -205,6 +259,7 @@ async function connectInPopup(popup) {
 // ── main ──────────────────────────────────────────────────────────────
 const stopRelay = startRelay()
 const stopStatic = await startStatic()
+const stopSlowRelay = await startSlowRelay()
 const envs = []
 try {
   await waitForRelay()
@@ -292,6 +347,50 @@ try {
     noErrors(a); noErrors(b)
     if (va.link !== linkA || vb.link !== linkB) throw new Error(`A: ${va.link} B: ${vb.link}`)
   })
+
+  // 5: Connect feels fast.
+  slowRelay.ms = 2500
+  await env.worker.evaluate((base) => chrome.storage.local.set({ relay_base: base }), SLOW_RELAY_BASE)
+  await openTab(env, "C")
+  await step("Connect: \"Connecting…\" and a spinner at once, kept until the link shows", async () => {
+    const p = await openPopup(env)
+    const t0 = Date.now()
+    await p.page.click("#connect-btn")
+    const first = await connectState(p)
+    const firstMs = Date.now() - t0
+    await p.shot("11-connecting")
+    await sleep(1500)  // past the popup's once-a-second refresh
+    const later = await connectState(p)
+    await p.shot("12-connecting-after-a-refresh")
+    const done = await linkShown(p)
+    const linkMs = Date.now() - t0
+    await p.shot("13-connected")
+    await p.close()
+    noErrors(p)
+    console.log(`       busy ${firstMs} ms after the click; link after ${linkMs} ms (WebSocket held ${slowRelay.ms} ms)`)
+    const busy = (s) => s.shown && s.text === "Connecting…" && s.busy === "true" && s.disabled && s.spinner && s.spin !== "none" && s.status === "Connecting…"
+    if (!busy(first)) throw new Error(`right after the click: ${JSON.stringify(first)}`)
+    if (first.announced !== "Connecting…") throw new Error(`not announced: ${JSON.stringify(first)}`)
+    if (!busy(later) || later.stop) throw new Error(`after a refresh: ${JSON.stringify(later)}`)
+    if (done.shown || done.busy === "true" || done.text !== "Connect this tab" || !done.stop) throw new Error(`with the link: ${JSON.stringify(done)}`)
+    if (!/^Connected/.test(done.announced ?? "")) throw new Error(`with the link, announced: ${done.announced}`)
+  })
+
+  await openTab(env, "D")
+  await step("reduced motion: \"Connecting…\" without a spinning indicator", async () => {
+    const p = await openPopup(env)
+    await p.page.emulateMediaFeatures([{ name: "prefers-reduced-motion", value: "reduce" }])
+    await p.page.click("#connect-btn")
+    const s = await connectState(p)
+    await p.shot("14-connecting-reduced-motion")
+    await linkShown(p)
+    await p.close()
+    noErrors(p)
+    if (s.text !== "Connecting…" || s.busy !== "true" || !s.disabled || s.spinner) throw new Error(JSON.stringify(s))
+  })
+  slowRelay.ms = 0
+  await env.worker.evaluate((base) => chrome.storage.local.set({ relay_base: base }), RELAY_BASE)
+
   await env.browser.close()
   envs.pop()
 
@@ -350,6 +449,7 @@ try {
   console.log(`  FAIL setup\n       ${e?.stack ?? e}`)
 } finally {
   for (const e of envs) await e.browser.close().catch(() => {})
+  await stopSlowRelay()
   await stopStatic()
   await stopRelay()
 }
