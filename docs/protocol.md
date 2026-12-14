@@ -169,6 +169,7 @@ The app serves it at `https://<host>/.well-known/agent-socket-app.json`. The per
 | `script` | yes | The page's script: a path on `<host>` (`/app.js`), or an https URL on `<host>` or on a host in `csp.resourceDomains`. Loaded as a classic script after the relay's runtime. |
 | `csp` | no | `{connectDomains?, resourceDomains?}`: up to 32 origins each, `https://host` or `https://*.host`. The hosts the page may fetch from and load from. |
 | `open` | yes | `{name?, description, inputSchema}`: the open tool. `name` defaults to `open_<name>`; `inputSchema` is a JSON Schema with `type: "object"`; the options the agent passes reach the page's `boot`. |
+| `display` | no | `"inline"` (the default) or `"fullscreen"`: the card asks the host to open it in a large view (`_meta.ui.preferredDisplayMode`; claude.ai: the side panel). For apps that need room, like an editor. |
 
 Any other key, at any level, is refused.
 

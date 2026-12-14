@@ -31,7 +31,7 @@ export default async function () {
       { path: "/queued", description: "Its own final reply is a 202 that mentions a taskId.", handler: () => ({ status: 202, body: { taskId: "job-42", queued: true } }) },
       { path: "/shot", description: "A screenshot.", handler: () => ({ data_url: `data:image/png;base64,${PNG}`, format: "png" }) },
       { path: "/native-error", description: "A failure in MCP's tool-result shape, with HTTP 200.", handler: () => ({ content: [{ type: "text", text: "it broke" }], isError: true }) },
-      { path: "/native", description: "Answers in MCP's tool-result shape.", handler: () => ({ content: [{ type: "text", text: "line one\nline \"two\"" }, { type: "image", data: PNG, mimeType: "image/png" }] }) },
+      { path: "/native", description: "Answers in MCP's tool-result shape.", handler: () => ({ content: [{ type: "text", text: "line one\nline \"two\"" }, { type: "image", data: PNG, mimeType: "image/png" }], structuredContent: { lines: 2 } }) },
     ],
     baseUrl: RELAY_HTTP,
     autoReconnect: false,
@@ -205,6 +205,7 @@ export default async function () {
     const native = await tool("call", { link: link.url, path: "/native" })
     a.ok(native.text === 'HTTP 200\nline one\nline "two"' && native.images.length === 1 && native.images[0].data === PNG && !native.isError,
       "a reply in MCP's tool-result shape: its text as text (not JSON), its image as an image", { text: native.text, images: native.images.length })
+    a.equal(native.structuredContent, { lines: 2 }, "…and its structuredContent is kept")
     const nativeErr = await tool("call", { link: link.url, path: "/native-error" })
     a.ok(nativeErr.isError === true && nativeErr.text === "HTTP 200\nit broke", "a native reply's isError: true is kept", { r: nativeErr })
 
