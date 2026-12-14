@@ -91,6 +91,11 @@ const worker = {
         return errorResponse("protocol_error", "expected ws upgrade", 400)
       }
       const ip = req.headers.get("cf-connecting-ip") ?? ""
+      // Server-Timing on the 101: how long each step before the session took
+      // (the clock moves only across I/O in Workers, which is what we time).
+      const timing: string[] = []
+      let mark = Date.now()
+      const step = (name: string) => { const now = Date.now(); timing.push(`${name};dur=${now - mark}`); mark = now }
       if (!(await env.WS_RATE_LIMIT.limit({ key: ip })).success) {
         return errorResponse("rate_limited", "too many connections from this address", 429)
       }
@@ -112,6 +117,7 @@ const worker = {
         const ns = env.RELAY_OLD && !(await env.RELAY.get(env.RELAY.idFromName(sessionId)).hasSession()) ? env.RELAY_OLD : env.RELAY
         return ns.get(ns.idFromName(sessionId)).fetch(stripLimitKey(req))
       }
+      step("ratelimit")
       const session = env.RELAY.get(env.RELAY.idFromName(sessionId))
       // A new session counts against its address first, then against the
       // relay-wide minute, so a source its address limits refuse can't use up
@@ -130,6 +136,7 @@ const worker = {
           key = null
         }
         if (verdict && !verdict.ok) return refuseSocket(4429, verdict.reason)
+        step("address")
       }
       const global = globalLimits(env)
       if (global?.sessionsPerMin) {
@@ -144,11 +151,20 @@ const worker = {
           if (key) await env.LIMITS.get(env.LIMITS.idFromName(key)).forgetSession(sessionId).catch(() => {})
           return refuseSocket(4429, "the relay is busy: too many new sessions right now; try again in a minute")
         }
+        step("global")
       }
-      if (!key) return session.fetch(stripLimitKey(req))
-      const headers = new Headers(req.headers)
-      headers.set(LIMIT_KEY_HEADER, key)
-      return session.fetch(new Request(req, { headers }))
+      let inner = stripLimitKey(req)
+      if (key) {
+        const headers = new Headers(req.headers)
+        headers.set(LIMIT_KEY_HEADER, key)
+        inner = new Request(req, { headers })
+      }
+      const res = await session.fetch(inner)
+      step("session")
+      if (res.status !== 101 || !res.webSocket) return res
+      const out = new Headers(res.headers)
+      out.set("server-timing", timing.join(", "))
+      return new Response(null, { status: 101, webSocket: res.webSocket, headers: out })
     }
 
     // ── Agent HTTPS to a token-scoped path ────────────────────────
