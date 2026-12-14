@@ -204,7 +204,7 @@ interface FromTool { session?: string; options?: Record<string, unknown>; app?: 
 const CSS = `
 :root { color-scheme: light dark; --as-bg: light-dark(#ffffff, #1f1f1e); --as-bg2: light-dark(#f2f1ec, #2b2b29); --as-fg: light-dark(#1b1b1a, #f5f4ee);
   --as-fg2: light-dark(#5c5c58, #a8a79f); --as-accent: light-dark(#c2410c, #f08a4b); --as-font: system-ui, -apple-system, "Segoe UI", sans-serif; }
-:root[data-theme=light] { color-scheme: light; } :root[data-theme=dark] { color-scheme: dark; }
+:root[data-as-theme=light] { color-scheme: light; } :root[data-as-theme=dark] { color-scheme: dark; }
 html, body { margin: 0; }
 #as-root { box-sizing: border-box; display: flex; flex-direction: column; height: var(--as-h, 100vh); font: 13px/1.4 var(--as-font); color: var(--as-fg);
   padding: var(--as-safe-top, 0) var(--as-safe-right, 0) var(--as-safe-bottom, 0) var(--as-safe-left, 0); }
@@ -366,7 +366,9 @@ class McpAppDoor implements McpApp {
   private applyContext(c: HostContext | undefined): void {
     if (!c) return
     this.ctx = { ...this.ctx, ...c }
-    if (c.theme === "light" || c.theme === "dark") document.documentElement.setAttribute("data-theme", c.theme)
+    // Its own attribute: UI libraries (daisyUI, HeroUI and others) read data-theme, and an app styled for one theme would
+    // switch half-way to the chat's. The chat's theme reaches the app as color-scheme (light-dark() follows it).
+    if (c.theme === "light" || c.theme === "dark") document.documentElement.setAttribute("data-as-theme", c.theme)
     if ("displayMode" in c || "availableDisplayModes" in c || "containerDimensions" in c || "safeAreaInsets" in c) {
       this.layout()
     }

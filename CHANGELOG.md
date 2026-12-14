@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **Relay**: app mode: opening full screen (the side panel in claude.ai) is the app's choice, `display: "fullscreen"` in its manifest; the default is inline (since #22 every card asked for full screen). `/mcp`: a reply in MCP's tool-result shape keeps its `structuredContent`.
+- **SDK** (`@agent-socket/sdk/mcp-app`, `/apps/runtime.js`): the chat's theme goes on `<html data-as-theme>`, not `data-theme`, and sets `color-scheme` (so `light-dark()` follows it). UI libraries read `data-theme`: the iJewel Playground's panels went half dark in a dark chat. An app that wants the chat's theme reads `data-as-theme` or `color-scheme`.
 - **Relay** and **SDK**: apps inside a chat keep going across cards.
   - A page tool can answer in MCP's tool-result shape (`{content: [{type: "text", text}, {type: "image", data, mimeType}]}`). The agent gets that text as text and the images as images, through the page (`@agent-socket/sdk/mcp-app`), `/mcp`'s `call` and a later result event. Before, the text arrived inside JSON, with its line breaks escaped.
   - `save()` and `restore(state)` in `connect()`: the SDK keeps what `save()` returns in the page's Cache Storage after tool calls, before a teardown and on `app.save()`. A later card of the same app offers **Continue** (next to **Open new**), which boots the app and calls `restore()`; the opened event tells the agent.
