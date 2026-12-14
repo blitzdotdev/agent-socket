@@ -86,6 +86,7 @@ test("sourceLabel", () => {
   assert.equal(sourceLabel({ registry: { status: "generic" }, local: null }), "generic profile (none for this site)")
   assert.equal(sourceLabel({ registry: { status: "unreachable" }, local: { count: 1 } }), "base only (registry unreachable) · 1 local")
   assert.equal(sourceLabel({ registry: { status: "none" } }), "base only")
+  assert.equal(sourceLabel({ registry: { status: "loading" }, local: { count: 2 } }), "registry profile loading… · 2 local")
   assert.equal(sourceLabel(null), "")
 })
 
@@ -106,6 +107,10 @@ test("buildAgentsMd: notes, sources, workflow, and the 64 KB cap", () => {
   assert.ok(md.includes("If your harness blocks these calls") && md.includes("/mcp"), "harness-block advice points to the MCP tools")
   assert.ok(!md.includes("Accept edits"), "harness-block advice doesn't steer the user out of a permission check")
   assert.match(buildAgentsMd({ host: "x.com", registry: { status: "unreachable" }, local: null, tools }), /registry was unreachable/)
+  // Connect doesn't wait for the registry: until its answer lands, say so, not "no profile".
+  const loading = buildAgentsMd({ host: "x.com", registry: { status: "loading" }, local: { host: "x.com", notes: "", tools: [{}, {}] }, tools })
+  assert.match(loading, /profile for this site is still loading[\s\S]*re-fetch `tools\.json`[\s\S]*Loaded so far: a profile saved on this computer for \*\*x\.com\*\* \(2 tools/)
+  assert.ok(!/No site profile is loaded/.test(loading))
   assert.match(buildAgentsMd({ host: "x.com", registry: { status: "generic", profile: { host: "*", version: 1, notes: "GEN" } }, local: null, tools }), /generic profile[\s\S]*## Site notes \(generic\)\n\nGEN/)
   const big = buildAgentsMd({
     host: "x.com",

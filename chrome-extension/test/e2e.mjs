@@ -287,6 +287,18 @@ async function main() {
 
     console.log("\n[test] running…\n")
 
+    // Connect doesn't wait for the registry: the site's profile lands on the
+    // same link moments later. The tab's snapshot once it has.
+    async function profileLanded(tabId, ms = 8000) {
+      const end = Date.now() + ms
+      for (;;) {
+        const snap = await sendToSW(popupPage, { type: "snapshot", ...(tabId == null ? {} : { tabId }) })
+        if (snap.source && snap.source.registry.status !== "loading") return snap
+        if (Date.now() > end) throw new Error(`registry profile not applied: ${JSON.stringify(snap.source)}`)
+        await new Promise((r) => setTimeout(r, 100))
+      }
+    }
+
     // ── 1. Connect ─────────────────────────────────────────────────
     const connectInfo = await step("popup → SW: connect + mint token", async () => {
       const r = await sendToSW(popupPage, { type: "connect" })
@@ -295,12 +307,14 @@ async function main() {
       return r
     })
 
-    await step("Connect fetched the site's registry profile (hostname only)", async () => {
+    await step("Connect fetched the site's registry profile (hostname only), without waiting for it", async () => {
+      if (connectInfo.source?.registry?.status !== "loading") throw new Error(`connect waited for the registry: ${JSON.stringify(connectInfo.source)}`)
+      const { source } = await profileLanded()
       const gets = registry.requests.filter((q) => q.method === "GET" && q.path.startsWith("/v1/sites/"))
       if (gets.map((q) => q.path).join(",") !== `/v1/sites/${SITE_HOST}`) throw new Error(`registry requests: ${gets.map((q) => q.path)}`)
-      const src = connectInfo.source?.registry
-      if (src?.status !== "ok" || src.host !== SITE_HOST || src.version !== 2) throw new Error(JSON.stringify(connectInfo.source))
-      if (connectInfo.source.local !== null) throw new Error("unexpected local profile")
+      const src = source.registry
+      if (src?.status !== "ok" || src.host !== SITE_HOST || src.version !== 2) throw new Error(JSON.stringify(source))
+      if (source.local !== null) throw new Error("unexpected local profile")
     })
     console.log(`       url:        ${connectInfo.url}`)
     console.log(`       host bound: ${connectInfo.host}`)
@@ -604,7 +618,7 @@ async function main() {
     await step("reconnect loads the kept profile at Connect", async () => {
       await sendToSW(popupPage, { type: "disconnect" })
       const r = await sendToSW(popupPage, { type: "connect" })
-      if (!r.ok || r.source?.local?.count !== 3 || r.source.registry.status !== "ok") throw new Error(JSON.stringify(r))
+      if (!r.ok || r.source?.local?.count !== 3 || (await profileLanded()).source.registry.status !== "ok") throw new Error(JSON.stringify(r))
       activeTokenBase = r.url.replace(/\/agents\.md.*$/, "")
       const paths = await toolPaths(activeTokenBase)
       if (!paths.includes("/get_counter") || !paths.includes("/inc_n")) throw new Error(`tools: ${paths}`)
@@ -626,7 +640,7 @@ async function main() {
       const tabId = await popupPage.evaluate(async () => (await chrome.tabs.query({})).find((t) => t.url?.endsWith("?generic"))?.id)
       registry.requests.length = 0
       const r = await sendToSW(popupPage, { type: "connect", tabId })
-      if (!r.ok || r.source?.registry?.status !== "generic") throw new Error(JSON.stringify(r))
+      if (!r.ok || (await profileLanded(tabId)).source.registry.status !== "generic") throw new Error(JSON.stringify(r))
       if (registry.requests.map((q) => q.path).join() !== `/v1/sites/${GENERIC_SITE_HOST},/v1/sites/*`) throw new Error(registry.requests.map((q) => q.path).join())
       const base = r.url.replace(/\/agents\.md.*$/, "")
       const md = await (await fetch(`${base}/agents.md`)).text()
@@ -646,8 +660,9 @@ async function main() {
         const t0 = Date.now()
         const r = await sendToSW(popupPage, { type: "connect" })
         const took = Date.now() - t0
-        if (!r.ok || r.source?.registry?.status !== "unreachable") throw new Error(JSON.stringify(r))
-        if (took > 8000) throw new Error(`connect took ${took} ms`)
+        // The link doesn't wait out the registry's 3 s budget.
+        if (!r.ok || took > 2500) throw new Error(`connect took ${took} ms: ${JSON.stringify(r)}`)
+        if ((await profileLanded()).source.registry.status !== "unreachable") throw new Error("not marked unreachable")
         const base = r.url.replace(/\/agents\.md.*$/, "")
         if (!sameSet(await toolPaths(base), BASE_PATHS)) throw new Error(`tools: ${await toolPaths(base)}`)
         if (!/registry was unreachable/.test(await (await fetch(`${base}/agents.md`)).text())) throw new Error("agents.md doesn't say so")
@@ -663,7 +678,7 @@ async function main() {
       // Fresh session with the registry back, for the steps below.
       await sendToSW(popupPage, { type: "disconnect" })
       const fresh = await sendToSW(popupPage, { type: "connect" })
-      if (fresh.source?.registry?.status !== "ok") throw new Error(JSON.stringify(fresh))
+      if ((await profileLanded()).source.registry.status !== "ok") throw new Error(JSON.stringify(fresh))
       activeTokenBase = fresh.url.replace(/\/agents\.md.*$/, "")
     })
 

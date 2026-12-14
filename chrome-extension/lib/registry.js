@@ -7,7 +7,8 @@
 import { GENERIC_HOST, isRegistryLookupHost, normalizeRegistryHost, validateProfile } from "./profiles.js"
 
 export const DEFAULT_REGISTRY_BASE = "https://registry.agentsocket.dev"
-// Connect waits at most this long for the registry, then goes on without it.
+// A registry answer later than this counts as unreachable. (Connect doesn't
+// wait for it: the profile is added to the session when it arrives.)
 export const REGISTRY_TIMEOUT_MS = 3000
 
 const trimBase = (base) => String(base || DEFAULT_REGISTRY_BASE).replace(/\/+$/, "")

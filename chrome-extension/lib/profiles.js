@@ -201,6 +201,7 @@ export function sourceLabel(source) {
   if (r.status === "ok") parts.push(`${r.host} v${r.version} from registry`)
   else if (r.status === "generic") parts.push("generic profile (none for this site)")
   else if (r.status === "unreachable") parts.push("base only (registry unreachable)")
+  else if (r.status === "loading") parts.push("registry profile loading…")
   else parts.push("base only")
   if (source.local?.count) parts.push(`${source.local.count} local`)
   return parts.join(" · ")
@@ -224,7 +225,9 @@ export function buildAgentsMd({ host, registry, local, tools }) {
   if (local) loaded.push(`a profile saved on this computer for **${local.host}** (${local.tools?.length ?? 0} tools, approved by the user)`)
   const status = registry?.status === "unreachable"
     ? "The tool registry was unreachable when this session started, so only the built-in tools are loaded" + (local ? " plus the user's local profile." : ".")
-    : loaded.length ? `Loaded: ${loaded.join("; ")}.` : "No site profile is loaded; only the built-in tools."
+    : registry?.status === "loading"
+      ? "The tool registry's profile for this site is still loading: its tools and notes are added to `tools.json` and this file on this same URL in a few seconds, so re-fetch `tools.json` before you look for site-specific tools." + (loaded.length ? ` Loaded so far: ${loaded.join("; ")}.` : "")
+      : loaded.length ? `Loaded: ${loaded.join("; ")}.` : "No site profile is loaded; only the built-in tools."
 
   const toolLines = tools.map((t) => `- \`${t.method ?? "POST"} ${t.path}\` — ${oneLine(t.description, 200)}`).join("\n")
   const notes = []
