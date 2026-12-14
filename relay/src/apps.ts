@@ -41,7 +41,7 @@ import { busySeconds } from "./limits"
 import { APP_EVENT, type EventTarget, type EventType, type EventsFailure, answerEvents, failure } from "./events"
 import {
   type Content, type Json, type McpServer, type Rpc, TASKS_EXT, UI_EXT, UI_MIME,
-  offersTasks, openTaskId, pullImages, rpcError, rpcResult, sealTaskId, serveMcp, taskKey, taskShape,
+  offersTasks, mcpContent, openTaskId, pullImages, rpcError, rpcResult, sealTaskId, serveMcp, taskKey, taskShape,
 } from "./mcp-core"
 
 export { AppHost }
@@ -149,7 +149,7 @@ async function appMcp(req: Request, env: Env, host: string, serverUrl: string): 
     const { man } = app
     const server: McpServer = {
       serverInfo: { name: `agent-socket-app-${man.name}`, title: man.title, version: "v1" },
-      instructions: `${man.title} is an app that opens inside this chat. When the person asks for it, call ${man.open.name}, ask them to click Open on its card, call ${app.listen} with the session, and end your turn: the listen call wakes you when the app is open. Then use the app through the page's own tools (list_widget_tools, call_widget_tool).`,
+      instructions: `${man.title} is an app that opens inside this chat. When the person asks for it, call ${man.open.name}, ask them to click Open on its card, call ${app.listen} with the session, and end your turn: the listen call wakes you when the app is open. Then use the app through the page's own tools (list_widget_tools, call_widget_tool). The card stays where it was opened in the chat; if the person can't find it, calling ${man.open.name} again shows a fresh card at the end.`,
       capabilities: { tools: {}, resources: {}, extensions: { [UI_EXT]: { mimeTypes: [UI_MIME] }, [TASKS_EXT]: {} } },
       answer: (msg) => answer(msg, app),
       events: (msg) => answerEvents(msg, env, [appEventType(man.title, man.open.name, app.listen)], (_name, args) => appEventTarget(app, args, ip), { host: new URL(req.url).host, ip }),
@@ -237,7 +237,7 @@ async function answer(m: Rpc, app: App): Promise<object> {
         resourceDomains: [...new Set([...man.csp.resourceDomains, scriptOrigin, relay])],
       }
       const src = app.pinned ? `${relay}/apps/${app.host}/script.js` : man.script
-      return rpcResult(id, { contents: [{ uri: app.uri, mimeType: UI_MIME, text: loaderHtml(man, relay, src), _meta: { ui: { csp, domain: await sandboxHost(app.serverUrl), prefersBorder: true } } }] })
+      return rpcResult(id, { contents: [{ uri: app.uri, mimeType: UI_MIME, text: loaderHtml(man, relay, src), _meta: { ui: { csp, domain: await sandboxHost(app.serverUrl), prefersBorder: true, preferredDisplayMode: "fullscreen" } } }] })
     }
     case "tools/call": {
       const name = m.params?.name
@@ -285,6 +285,7 @@ async function openTool(app: App, options: object): Promise<object> {
       `${man.title} is open as a card in the chat (session ${session}); it starts when the person clicks Open on the card. ` +
       `Ask the person to click Open, then call ${app.listen} {"session": "${session}"} and end your turn: it wakes you when the app is open, with no second message from the person. ` +
       `Then use the app through the page's own tools: list_widget_tools, then call_widget_tool. After each answer, call ${app.listen} again to hear what the person does in the app. ` +
+      `The card stays where it was opened in the chat; if the person can't find it later, calling ${man.open.name} again shows a fresh card at the end. ` +
       `If this chat shows no card, the app can't run here.\n\nAbout ${man.title} (from the app):\n${md}`)],
     structuredContent: { session, options, app: { name: man.name, title: man.title }, card: man.card, events: `${app.relay}/apps/${host}/s/${session}` },
   }
@@ -324,7 +325,16 @@ function eventsResult(app: App, session: string, events: AppEvent[]): object {
   const images: Content[] = []
   const lines = events.map((e) => {
     const d = JSON.parse(e.data) as { text?: Json; data?: Json }
-    const extra = d.data === undefined ? "" : " " + JSON.stringify(pullImages(d.data, images)).slice(0, 4000)
+    let extra = d.data === undefined ? "" : " " + JSON.stringify(pullImages(d.data, images)).slice(0, 4000)
+    // A result whose body is in MCP's tool-result shape (a page tool that went long): its text as text, its images as images.
+    const body = d.data && typeof d.data === "object" && !Array.isArray(d.data) ? (d.data as { [k: string]: Json }).body : undefined
+    const native = body === undefined ? null : mcpContent(body)
+    if (native) {
+      const status = (d.data as { [k: string]: Json }).status
+      const texts = native.flatMap((c) => c.type === "text" ? [c.text] : [])
+      images.push(...native.filter((c) => c.type === "image"))
+      extra = `${typeof status === "number" ? ` (status ${status})` : ""}\n${texts.join("\n").slice(0, 4000)}`
+    }
     return `- ${hms(e.at)} ${e.kind}: ${typeof d.text === "string" ? d.text : ""}${extra}`
   })
   return {

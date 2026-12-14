@@ -47,11 +47,34 @@ export { normalizeResult } from "./result.js"
 
 export type Content = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string }
 
+const IMAGE_TYPES = /^image\/(?:png|jpeg|webp|gif)$/
+
 /**
- * A finished call as an MCP tool result: the body as text (JSON unless it is
- * a string), data-URL images in it as image content, isError from 400 up.
+ * A body in MCP's tool-result shape, {content: [{type: "text", text}, {type: "image", data, mimeType}, …]},
+ * as its content, or null for any other body. Such a body reaches the agent as it is: its text as text, not
+ * inside JSON, and its images as images. Other keys (isError, structuredContent) are allowed and ignored.
+ */
+export function mcpContent(body: unknown): Content[] | null {
+  const c = (body as { content?: unknown } | null)?.content
+  if (!body || typeof body !== "object" || Array.isArray(body) || !Array.isArray(c) || !c.length) return null
+  const ok = c.every((x: any) => x && typeof x === "object" && (
+    (x.type === "text" && typeof x.text === "string") ||
+    (x.type === "image" && typeof x.data === "string" && typeof x.mimeType === "string" && IMAGE_TYPES.test(x.mimeType) && /^[A-Za-z0-9+/=]*$/.test(x.data))))
+  return ok ? c.map((x: any) => x.type === "text" ? { type: "text", text: x.text } : { type: "image", data: x.data, mimeType: x.mimeType }) : null
+}
+
+/**
+ * A finished call as an MCP tool result: a body in MCP's tool-result shape as
+ * it is (mcpContent), any other body as text (JSON unless it is a string) with
+ * data-URL images in it as image content; isError from 400 up.
  */
 export function callResult(status: number, body: unknown): { content: Content[]; isError: boolean } {
+  const native = mcpContent(body)
+  if (native) {
+    const isError = status >= 400 || (body as { isError?: unknown }).isError === true
+    if (status >= 400) native.unshift({ type: "text", text: `Error ${status}` })
+    return { content: native, isError }
+  }
   const images: Content[] = []
   let text: string
   if (body === undefined || body === null) text = ""

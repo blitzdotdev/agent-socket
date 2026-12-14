@@ -316,6 +316,23 @@ export function taskShape(taskId: string, created: number, status: TaskStatus, t
   }
 }
 
+// A reply in MCP's tool-result shape, {content: [{type: "text", text}, {type: "image", data, mimeType}, …]}:
+// its content, given to the agent as it is (text as text, not inside JSON). Null for any other value. The SDK
+// has the same check (sdk/src/mcp-app-tools.ts mcpContent).
+export function mcpContent(v: Json): Content[] | null {
+  const c = v && typeof v === "object" && !Array.isArray(v) ? (v as { content?: Json }).content : undefined
+  if (!Array.isArray(c) || !c.length) return null
+  const out: Content[] = []
+  for (const x of c) {
+    const o = x && typeof x === "object" && !Array.isArray(x) ? x as { [k: string]: Json } : null
+    if (o?.type === "text" && typeof o.text === "string") out.push({ type: "text", text: o.text })
+    else if (o?.type === "image" && typeof o.data === "string" && typeof o.mimeType === "string" &&
+      /^image\/(?:png|jpeg|webp|gif)$/.test(o.mimeType) && /^[A-Za-z0-9+/=]*$/.test(o.data)) out.push({ type: "image", data: o.data, mimeType: o.mimeType })
+    else return null
+  }
+  return out
+}
+
 // Data-URL images anywhere in a JSON value (a screenshot) → image content,
 // with a placeholder in their place so the base64 isn't repeated as text.
 export function pullImages(v: Json, out: Content[]): Json {
