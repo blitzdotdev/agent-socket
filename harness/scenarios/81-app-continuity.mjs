@@ -138,6 +138,11 @@ export default async function () {
     await f3.click(".as-open")
     await until(() => f3.evaluate(() => document.querySelector(".as-app").textContent === "total 0"), "a fresh app", 10_000)
     a.pass("Open new boots the app fresh")
+    await chat3.H(() => window.H.call("tools/call", { name: "add", arguments: { n: 7 } }))
+    const td3 = await chat3.H(() => window.H.call("ui/resource-teardown", {}))  // before the save a second after the call
+    a.ok(td3.result && !td3.error, "the third card's teardown is answered")
+    const kept3 = await f3.evaluate(async () => (await (await caches.open("agent-socket-apps")).match("https://agent-socket.invalid/apps/keeper/state"))?.json())
+    a.equal(kept3, { total: 7 }, "Open new over earlier kept work: its teardown keeps its own change (nobody wrote since it opened)")
     a.ok(!chat3.errors.some((e) => /Content Security Policy|Refused to/.test(e)), "nothing was blocked by the resource's CSP", { errors: chat3.errors })
     await chat3.page.close()
   } finally {

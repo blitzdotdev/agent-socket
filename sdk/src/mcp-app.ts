@@ -397,6 +397,9 @@ class McpAppDoor implements McpApp {
     this.cardInfo()
     try {
       await this.opts.boot(this.el("as-app"), this.from.options ?? {})
+      // What is kept now is what this card starts from: a later teardown may write over it, not over what another
+      // card keeps after this (Continue sets it to the revision it restored).
+      if (this.opts.save) this.rev = (await readSavedInfo(this.opts.appId))?.rev ?? null
       if (cont && this.opts.restore) {
         const kept = await readSaved(this.opts.appId)
         this.restored = !kept ? "The kept work was gone, so it started fresh." : await Promise.resolve(this.opts.restore(kept.state)).then(
