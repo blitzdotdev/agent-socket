@@ -327,7 +327,8 @@ async function main() {
     async function callTool(p, body, method = "POST") {
       const r = await fetch(`${activeTokenBase}${p}`, {
         method,
-        headers: { "content-type": "application/json" },
+        // Results over 256 KiB (a screenshot) come back inline, not as a result_url (docs/protocol.md, Results as links).
+        headers: { "content-type": "application/json", prefer: "return=representation" },
         body: body == null ? undefined : JSON.stringify(body),
       })
       const text = await r.text()
