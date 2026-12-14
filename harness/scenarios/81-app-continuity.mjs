@@ -33,6 +33,7 @@ const APP = `(async () => {
   const app = await AgentSocket.connect({ baseUrl: "https://agentsocket.dev", appId: "keeper", agentsMd: "# Keeper",
     tools: [
       { path: "/add", description: "Adds n.", handler: ({ body }) => { total += JSON.parse(body).n; show(); return native("total " + total + "\\nadded " + JSON.parse(body).n) } },
+      { path: "/shot_later", description: "An image, later.", handler: () => { setTimeout(() => app.completeTask("k2", { body: native("shot done") }), 200); return { status: 202, taskId: "k2" } } },
       { path: "/later", description: "Adds 1, later.", handler: () => { setTimeout(() => { total += 1; show(); app.completeTask("k1", { body: native("later done") }) }, 300); return { status: 202, taskId: "k1" } } },
     ],
     boot: (e) => { el = e; show() },
@@ -98,6 +99,10 @@ export default async function () {
     await until(() => chat.H(() => window.H.messages.some((m) => /pressed the button/.test(m.content?.text))), "the action's ui/message", 10_000)
     const msg = (await chat.H(() => window.H.messages)).find((m) => /pressed the button/.test(m.content?.text))?.content?.text ?? ""
     a.ok(/pressed the button/.test(msg) && msg.includes('"shot":"[image]"') && !msg.includes(PNG), "a ui/message fallback carries a placeholder, not the image's base64", { msg })
+    await chat.H(() => window.H.call("tools/call", { name: "shot_later", arguments: {} }))
+    await until(() => chat.H(() => window.H.messages.some((m) => /Task k2 finished/.test(m.content?.text))), "the 202 result's ui/message", 10_000)
+    const msg2 = (await chat.H(() => window.H.messages)).find((m) => /Task k2 finished/.test(m.content?.text))?.content?.text ?? ""
+    a.ok(msg2.includes("shot done") && msg2.includes('"[image]"') && !msg2.includes(PNG), "a native image in a ui/message fallback is a placeholder too", { msg2 })
     await chat.page.close()
 
     // ── A second card: Continue ──

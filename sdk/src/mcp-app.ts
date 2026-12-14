@@ -573,8 +573,12 @@ class McpAppDoor implements McpApp {
       } catch { /* the relay is out of reach: the message below still goes */ }
     }
     if (heard || !WAKE_KINDS.has(kind) || !this.caps.message || text === undefined) return
-    // Images (data URLs) would land in the person's message box as base64: a placeholder instead.
-    const shown = data === undefined ? "" : ` ${JSON.stringify(data, (_k, v) => typeof v === "string" && v.startsWith("data:") ? "[image]" : v).slice(0, 2000)}`
+    // Images (data URLs, or image blocks of MCP's tool-result shape) would land in the person's message box as
+    // base64: a placeholder instead.
+    const noImages = (_k: string, v: unknown) =>
+      typeof v === "string" && v.startsWith("data:") ? "[image]"
+      : v && typeof v === "object" && (v as { type?: unknown }).type === "image" && typeof (v as { data?: unknown }).data === "string" ? "[image]" : v
+    const shown = data === undefined ? "" : ` ${JSON.stringify(data, noImages).slice(0, 2000)}`
     const full = `[${this.title}${this.session ? ` ${this.session}` : ""}] ${text}${shown}`
     // The spec's content is one block; a host that wants a list gets one on the second try.
     const send = (content: unknown) => this.h.host.request("ui/message", { role: "user", content }, 120_000)
