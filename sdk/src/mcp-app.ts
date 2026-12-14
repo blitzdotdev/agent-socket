@@ -592,7 +592,8 @@ class McpAppDoor implements McpApp {
 
 interface SavedInfo { at: number; session: string | null }
 const SAVE_CACHE = "agent-socket-apps"
-const saveKey = (appId: string) => new Request(`${location.origin}/__agent-socket/${encodeURIComponent(appId)}/state`)
+// A fixed URL: the cache is the page origin's already, and a srcdoc frame's location.origin is "null".
+const saveKey = (appId: string) => new Request(`https://agent-socket.invalid/apps/${encodeURIComponent(appId)}/state`)
 
 async function writeSaved(appId: string, state: unknown, session: string | null): Promise<boolean> {
   if (typeof caches === "undefined") return false
