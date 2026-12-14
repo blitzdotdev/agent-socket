@@ -27,18 +27,21 @@ const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwA
 const APP = `(async () => {
   let total = 0
   let el = null
+  const delays = []
   const show = () => { if (el) el.textContent = "total " + total }
   const native = (text) => ({ content: [{ type: "text", text }, { type: "image", data: "${PNG}", mimeType: "image/png" }] })
   const app = await AgentSocket.connect({ baseUrl: "https://agentsocket.dev", appId: "keeper", agentsMd: "# Keeper",
     tools: [
       { path: "/add", description: "Adds n.", handler: ({ body }) => { total += JSON.parse(body).n; show(); return native("total " + total + "\\nadded " + JSON.parse(body).n) } },
-      { path: "/later", description: "Answers later.", handler: () => { setTimeout(() => app.completeTask("k1", { body: native("later done") }), 300); return { status: 202, taskId: "k1" } } },
+      { path: "/later", description: "Adds 1, later.", handler: () => { setTimeout(() => { total += 1; show(); app.completeTask("k1", { body: native("later done") }) }, 300); return { status: 202, taskId: "k1" } } },
     ],
     boot: (e) => { el = e; show() },
-    save: () => ({ total }),
+    save: async () => { const v = total; const d = delays.shift() ?? 0; if (d) await new Promise((r) => setTimeout(r, d)); return { total: v } },
     restore: (s) => { total = s.total; show() },
   })
   window.keeperTell = (t) => app.tell("action", t, { shot: "data:image/png;base64,${PNG}" })
+  // Two saves whose save() resolve in reverse order: the later one's state must be what is kept.
+  window.keeperSaveRace = async () => { delays.push(400, 0); total = 100; const a = app.save(); total = 200; const b = app.save(); await Promise.all([a, b]); total = 0 }
 })()`
 
 export default async function () {
@@ -77,6 +80,7 @@ export default async function () {
 
     const session = opened.structuredContent.session
     const t = await c.call("keeper_listen", { session }, { tasks: true })
+    await sleep(1600) // add's own save is done: only the 202's completion can keep what it changes
     await chat.H(() => window.H.call("tools/call", { name: "later", arguments: {} }))
     let got = null
     await until(async () => { got = (await c.modern("tasks/get", { taskId: t.taskId })).json?.result; return got?.status === "completed" }, "the result event", 10_000)
@@ -84,8 +88,12 @@ export default async function () {
     a.ok(/result: Task k1 finished \(status 200\)\nlater done/.test(text) && !text.includes(PNG) && got.result.content.some((x) => x.type === "image" && x.data === PNG),
       "a later result in MCP's shape: its text as text and its image as an image in the wake", { text })
 
-    // Kept a second after the call; nobody listens now, so the action goes by ui/message, without the base64.
+    // Kept a second after the 202 finished too; nobody listens now, so the action goes by ui/message, without the base64.
     await sleep(1600)
+    const kept = () => f.evaluate(async () => (await (await caches.open("agent-socket-apps")).match("https://agent-socket.invalid/apps/keeper/state"))?.json())
+    a.equal(await kept(), { total: 6 }, "kept after the 202 call finished: total 6")
+    await f.evaluate(() => window.keeperSaveRace())
+    a.equal(await kept(), { total: 200 }, "two saves resolving in reverse order: the later one's state is kept")
     await f.evaluate(() => window.keeperTell("pressed the button"))
     await until(() => chat.H(() => window.H.messages.some((m) => /pressed the button/.test(m.content?.text))), "the action's ui/message", 10_000)
     const msg = (await chat.H(() => window.H.messages)).find((m) => /pressed the button/.test(m.content?.text))?.content?.text ?? ""
@@ -102,8 +110,8 @@ export default async function () {
     a.ok(c2.label === "Open new" && /Continue the work kept/.test(c2.title), "the second card offers Continue next to Open new", { c2 })
     const t2 = await c.call("keeper_listen", { session: opened2.structuredContent.session }, { tasks: true })
     await f2.click(".as-continue")
-    await until(() => f2.evaluate(() => document.querySelector(".as-app").textContent === "total 5"), "the kept work restored", 10_000)
-    a.pass("Continue booted the app and restored the kept work (total 5)")
+    await until(() => f2.evaluate(() => document.querySelector(".as-app").textContent === "total 200"), "the kept work restored", 10_000)
+    a.pass("Continue booted the app and restored the kept work (total 200)")
     await until(async () => { got = (await c.modern("tasks/get", { taskId: t2.taskId })).json?.result; return got?.status === "completed" }, "the opened event", 10_000)
     a.ok(/opened: The person opened Keeper\. It continues the work kept/.test(textOf(got.result)), "the opened event tells the agent the work continued", { text: textOf(got.result) })
     await chat2.page.close()

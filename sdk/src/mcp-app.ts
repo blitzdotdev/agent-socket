@@ -248,6 +248,7 @@ class McpAppDoor implements McpApp {
   private saved: SavedInfo | null = null
   private restored = ""
   private saveTimer: ReturnType<typeof setTimeout> | undefined
+  private saving: Promise<boolean> = Promise.resolve(false)
   private root!: HTMLElement
   private el = (cls: string) => this.root.querySelector(`.${cls}`) as HTMLElement
 
@@ -507,6 +508,7 @@ class McpAppDoor implements McpApp {
   }
 
   private finish(text: string, status: number, body: unknown): void {
+    if (status < 400) this.saveSoon()
     void this.post("result", text, { status, body })
   }
 
@@ -514,6 +516,8 @@ class McpAppDoor implements McpApp {
 
   completeTask(taskId: string, result: AppResult = {}): void {
     const status = result.status ?? 200
+    // Work that finished later changed the app too: keep it.
+    if (status < 400) this.saveSoon()
     void this.post("result", `Task ${taskId} ${status >= 400 ? "failed" : "finished"}`, { taskId, status, body: result.body ?? null })
   }
 
@@ -521,8 +525,15 @@ class McpAppDoor implements McpApp {
     return this.post(kind, text, data)
   }
 
-  async save(): Promise<boolean> {
+  save(): Promise<boolean> {
     clearTimeout(this.saveTimer)
+    // One save at a time, in order: an older save() that resolves late must not overwrite a newer one's state.
+    const run = this.saving.then(() => this.saveNow())
+    this.saving = run.catch(() => false)
+    return run
+  }
+
+  private async saveNow(): Promise<boolean> {
     if (!this.opts.save || this.phase !== "open") return false
     const state = await this.opts.save()
     if (state === undefined) return false

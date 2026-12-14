@@ -399,12 +399,14 @@ async function toResult(res: Response, taskId?: string, links = false): Promise<
     }
   }
   const content: Content[] = []
+  let nativeError = false
   if (/json/i.test(type)) {
     try {
       const parsed = JSON.parse(text) as Json
       const native = mcpContent(parsed)
       if (native) {
-        // The app answered in MCP's tool-result shape: its content as it is, after the status line.
+        // The app answered in MCP's tool-result shape: its content as it is, after the status line, and its isError.
+        nativeError = (parsed as { isError?: Json }).isError === true
         const first = native[0]?.type === "text" ? (native.shift() as { text: string }).text : ""
         text = first
         content.push(...native)
@@ -425,5 +427,5 @@ async function toResult(res: Response, taskId?: string, links = false): Promise<
     if (pending) lead += ` — still running. Call task_result with task_id "${taskId ?? body?.taskId}" in a few seconds.`
   }
   content.unshift({ type: "text", text: `${lead}\n${text}` })
-  return { content, isError: res.status >= 400 }
+  return { content, isError: res.status >= 400 || nativeError }
 }
