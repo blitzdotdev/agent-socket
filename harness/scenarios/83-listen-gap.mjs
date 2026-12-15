@@ -1,4 +1,4 @@
-// 82-listen-gap — events that come while the agent isn't listening.
+// 83-listen-gap — events that come while the agent isn't listening.
 //
 // A listen ends with the first wake event (that's what wakes the agent); until
 // the agent listens again, nobody listens. An event in that gap is kept for the
@@ -33,7 +33,7 @@ async function told(host, session, seq) {
 export default async function () {
   const skip = await needsDebug()
   if (skip) return skip
-  const a = new Assert("82-listen-gap")
+  const a = new Assert("83-listen-gap")
 
   // ── The relay ──
   const site = await serveApp({ manifest: goodManifest() })
