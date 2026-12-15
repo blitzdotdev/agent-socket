@@ -47,7 +47,7 @@ Opens the WebSocket, registers, and resolves once the relay accepts. If this fir
 | `onDisconnect` | `({ reason, code?, attempt, reconnect, giveUp }) => void`. Called on a drop and after each failed attempt. `code` is the WebSocket close code when a socket closed. Default: `exponentialBackoff()`, or `giveUp()` when `autoReconnect` is false. |
 | `onReconnect` | `({ sessionId, resumed }) => void`. Called after every successful reconnect. |
 | `onSessionChanged` | `({ priorSessionId, sessionId, tokensRemapped, reason, closeCode?, offlineMs }) => void`. Called after a reconnect when links changed. `tokensRemapped` maps old URL to new URL; `reason` says why (see [Reconnects](#reconnects)). |
-| `resume` | `{ sessionId, secret }` of an earlier session, to keep its links after a restart. See [Surviving a restart](#surviving-a-restart). |
+| `resume` | `{ sessionId, secret, tasks? }` of an earlier session, to keep its links after a restart. See [Surviving a restart](#surviving-a-restart). |
 | `heartbeatIntervalMs` | Ping after this long without traffic. Default 25000. The ping is the fixed frame `{"type":"ping","id":"as_hb"}`, which the relay's runtime answers without waking the session. |
 | `heartbeatTimeoutMs` | Close and reconnect if no pong arrives within this. Default 50000. |
 
@@ -73,7 +73,7 @@ A handler that throws produces `500 {"error": {"code": "handler_error", "message
 | `listAgentTokens()` | Active links, with `mintedAt`. Needs a live connection. |
 | `revokeAgentToken(token)` | Kills a link. While disconnected, the revoke is sent with the next resume. |
 | `updateTools(tools, agentsMd?)` | Replaces the tool list (and `agentsMd` if given) on the live session; every link keeps working. Rejects if the relay refuses the list, and then nothing changes. Calls run in order; while disconnected it waits for the reconnect. |
-| `completeTask(taskId, { status?, body?, headers? })` | Finishes an async call. Throws if not connected. |
+| `completeTask(taskId, { status?, body?, headers? })` | Finishes an async call. While disconnected, the result is sent after the resume. Throws after `close()`. |
 | `ping()` | Sends a heartbeat now, e.g. from a `chrome.alarms` handler in an MV3 service worker. |
 | `close()` | Closes with code 1000. The relay ends the session at once and every link stops working. Called while disconnected, it sends the relay an `end` for the held session instead (best effort; if the relay can't be reached, the session ends when its hold runs out). |
 
@@ -93,7 +93,7 @@ The relay waits up to 30 s for a reply. For longer work, return `202` with a tas
 }
 ```
 
-The agent gets `202 {"taskId": "..."}` and polls `<link base>/_as_tasks/<taskId>` until it gets the result. Task ids must match `[A-Za-z0-9_-]{1,64}`. Tasks survive a resumed reconnect but not a new session.
+The agent gets `202 {"taskId": "..."}` and polls `<link base>/_as_tasks/<taskId>` until it gets the result. Task ids must match `[A-Za-z0-9_-]{1,64}`. Tasks survive a resumed reconnect but not a new session. While the app is offline, the agent's polls say so. A resume names the tasks the session started and hasn't completed (and sends again results the relay may not have got); the relay ends the app's other tasks with `410 task_lost`, so an agent isn't left polling a task nobody will complete.
 
 ## Reconnects
 
@@ -118,7 +118,7 @@ Backoff helpers for `onDisconnect`: `exponentialBackoff({ baseMs = 1000, maxMs =
 
 ### Surviving a restart
 
-To keep links across a page reload or a service-worker restart, save `{ sessionId: session.sessionId, secret: session.resumeSecret }` and pass it as `resume` to the next `connect()`. If the session is still held, you get the same `sessionId` and its links keep working. If not, `connect()` opens a new session; compare `sessionId` to tell, and mint new links. Store the secret no more widely than the links themselves (`sessionStorage` or `chrome.storage.session`, not `localStorage`). If the relay can't be reached yet, `connect()` rejects: keep what you saved and try again later rather than throwing it away, since the relay keeps the session for its hold.
+To keep links across a page reload or a service-worker restart, save `{ sessionId: session.sessionId, secret: session.resumeSecret }` and pass it as `resume` to the next `connect()`. If the session is still held, you get the same `sessionId` and its links keep working. If not, `connect()` opens a new session; compare `sessionId` to tell, and mint new links. Tasks the previous instance started are left alone, unless you pass `resume.tasks`: the ones you will still complete. Then the relay ends the others with `410 task_lost`, so their agents stop waiting. Store the secret no more widely than the links themselves (`sessionStorage` or `chrome.storage.session`, not `localStorage`). If the relay can't be reached yet, `connect()` rejects: keep what you saved and try again later rather than throwing it away, since the relay keeps the session for its hold.
 
 `endSession({ baseUrl, sessionId, secret })` ends a saved session without reconnecting to it (e.g. the user pressed Stop while offline): the links stop at once. It resolves `true` when the relay confirmed, `false` when it refused or couldn't be reached within 10 s.
 

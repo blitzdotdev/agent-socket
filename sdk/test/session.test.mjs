@@ -677,3 +677,158 @@ test("updateTools rejects once the session is closed, including while waiting", 
   await assert.rejects(waiting, /session closed/)
   await assert.rejects(s.updateTools([tool("/c", "c")]), /session closed/)
 })
+
+// A tool that starts an app-made task: 202 with taskId t1, t2, … (asyncN counts them).
+const asyncTool = { path: "/slow", description: "slow", handler: () => ({ status: 202, taskId: `t${++asyncN}` }) }
+let asyncN = 0
+
+test("a resume names the app's running tasks; a completed one the session confirmed isn't named", async () => {
+  reset(() => "ok")
+  asyncN = 0
+  const s = await connect({ ...base, onDisconnect: quickRetry, tools: [asyncTool], heartbeatIntervalMs: 60_000 })
+  assert.equal((await callTool(sockets[0], "/slow")).taskId, "t1")
+  assert.equal((await callTool(sockets[0], "/slow")).taskId, "t2")
+  s.completeTask("t2", { body: { done: true } })
+  // The completion asks the session for an answer at once; the mock answers it.
+  await waitFor(() => sockets[0].frames.some((f) => f.type === "ping"))
+  await waitFor(() => s.sentResults.size === 0)
+  sockets[0].serverClose(1011, "blip")
+  await waitFor(() => s.connected && sockets.length === 2)
+  assert.deepEqual(sockets[1].frames[0].tasks, ["t1"])
+  assert.ok(!sockets[1].frames.some((f) => f.type === "task_complete"), "a confirmed result isn't sent again")
+  s.close()
+})
+
+test("a result sent on a socket that died unnoticed is named in the resume and sent again", async () => {
+  reset(() => "ok")
+  asyncN = 0
+  const s = await connect({ ...base, onDisconnect: quickRetry, tools: [asyncTool], heartbeatIntervalMs: 60_000 })
+  await callTool(sockets[0], "/slow")
+  // Half-open: frames leave the app and never arrive (no pong either).
+  sockets[0].send = () => {}
+  s.completeTask("t1", { status: 200, body: { n: 1 } })
+  assert.equal(s.sentResults.size, 1)
+  sockets[0].serverClose(1011, "dead")
+  await waitFor(() => s.connected && sockets.length === 2)
+  assert.deepEqual(sockets[1].frames[0].tasks, ["t1"])
+  const resent = sockets[1].frames.find((f) => f.type === "task_complete")
+  assert.deepEqual(resent, { type: "task_complete", taskId: "t1", status: 200, body: { n: 1 } })
+  await waitFor(() => s.sentResults.size === 0)
+  s.close()
+})
+
+test("a fresh session forgets the old one's tasks; connect({ resume: { tasks } }) names the ones given", async () => {
+  reset(() => "ok")
+  asyncN = 0
+  const s = await connect({ ...base, onDisconnect: quickRetry, tools: [asyncTool] })
+  await callTool(sockets[0], "/slow")
+  sockets[0].serverClose(1011, "blip")
+  expireSessions()
+  await waitFor(() => s.connected && s.sessionId === "S2")
+  assert.equal(s.runningTasks.size, 0)
+  const saved = { sessionId: s.sessionId, secret: s.resumeSecret }
+  sockets[sockets.length - 1].serverClose(1006, "process restart")
+  s.giveUpReconnect = true
+  const again = await connect({ ...base, resume: { ...saved, tasks: ["kept"] } })
+  assert.deepEqual(sockets[sockets.length - 1].frames[0].tasks, ["kept"])
+  again.close()
+})
+
+// The relay's runtime answers the exact heartbeat itself; any other ping is answered by the session
+// object, after the frames before it. `answer` decides which pings get their pong (and when).
+function holdPings(ws, answer) {
+  const send = ws.send.bind(ws)
+  const held = []
+  ws.send = (raw) => {
+    const m = JSON.parse(raw)
+    if (m.type !== "ping") return send(raw)
+    held.push(m.id)
+    if (answer(m.id)) ws._fire("message", { data: JSON.stringify({ type: "pong", id: m.id }) })
+  }
+  const release = (id) => ws._fire("message", { data: JSON.stringify({ type: "pong", id }) })
+  return { held, release }
+}
+
+test("a result is confirmed by the session's own answer, not the runtime's heartbeat answer", async () => {
+  reset(() => "ok")
+  asyncN = 0
+  const s = await connect({ ...base, onDisconnect: quickRetry, tools: [asyncTool], heartbeatIntervalMs: 10, heartbeatTimeoutMs: 10_000 })
+  await callTool(sockets[0], "/slow")
+  // Only the runtime answers: the session object never processes the result (it restarted, say).
+  holdPings(sockets[0], (id) => id === "as_hb")
+  s.completeTask("t1", { body: 1 })
+  await sleep(60)
+  assert.equal(s.sentResults.size, 1, "heartbeat answers don't confirm the result")
+  sockets[0].serverClose(1011, "blip")
+  await waitFor(() => s.connected && sockets.length === 2)
+  assert.deepEqual(sockets[1].frames[0].tasks, ["t1"])
+  assert.ok(sockets[1].frames.some((f) => f.type === "task_complete" && f.taskId === "t1"), "sent again after the resume")
+  s.close()
+})
+
+test("a confirming answer covers only the results sent before its own ping", async () => {
+  reset(() => "ok")
+  asyncN = 0
+  const s = await connect({ ...base, tools: [asyncTool], heartbeatIntervalMs: 60_000, heartbeatTimeoutMs: 10_000 })
+  await callTool(sockets[0], "/slow")
+  await callTool(sockets[0], "/slow")
+  const pings = holdPings(sockets[0], () => false)
+  s.completeTask("t1", { body: 1 })
+  const first = pings.held[0]
+  s.completeTask("t2", { body: 2 })
+  s._sendPing()  // the idle timer's heartbeat, while the first answer is still out
+  pings.release(first)
+  await sleep(5)
+  assert.deepEqual([...s.sentResults.keys()], ["t2"], "t2 was sent after the first ping: not confirmed by it")
+  s.close()
+})
+
+test("completeTask while disconnected doesn't throw: the resume names the task and sends the result", async () => {
+  reset(() => "ok")
+  asyncN = 0
+  let retry
+  const s = await connect({ ...base, tools: [asyncTool], onDisconnect: (i) => { retry = i.reconnect } })
+  await callTool(sockets[0], "/slow")
+  sockets[0].serverClose(1011, "blip")
+  await waitFor(() => !s.connected && retry)
+  s.completeTask("t1", { status: 200, body: { offline: true } })
+  retry()
+  await waitFor(() => s.connected && sockets.length === 2)
+  assert.deepEqual(sockets[1].frames[0].tasks, ["t1"])
+  assert.deepEqual(sockets[1].frames.find((f) => f.type === "task_complete"), { type: "task_complete", taskId: "t1", status: 200, body: { offline: true } })
+  s.close()
+  assert.throws(() => s.completeTask("t1"), /closed/)
+})
+
+test("a reply finished while disconnected is held, its call named in the resume, and sent after it", async () => {
+  reset(() => "ok")
+  let finish
+  let retry
+  const s = await connect({ ...base, onDisconnect: (i) => { retry = i.reconnect }, tools: [{ path: "/wait", description: "", handler: () => new Promise((r) => { finish = r }) }] })
+  sockets[0]._fire("message", { data: JSON.stringify({ type: "tool_call", id: "c1", method: "POST", path: "/wait", body: "{}", headers: {} }) })
+  await waitFor(() => finish)
+  sockets[0].serverClose(1011, "blip")
+  await waitFor(() => !s.connected && retry)
+  finish({ done: true })
+  await sleep(5)
+  retry()
+  await waitFor(() => s.connected && sockets.length === 2)
+  assert.deepEqual(sockets[1].frames[0].calls, ["c1"])
+  assert.deepEqual(sockets[1].frames.find((f) => f.type === "tool_reply"), { type: "tool_reply", id: "c1", status: 200, body: { done: true } })
+  s.close()
+})
+
+test("connect({ resume }) without resume.tasks doesn't name tasks on that first resume; later resumes do", async () => {
+  reset(() => "ok")
+  const first = await connect({ ...base })
+  const saved = { sessionId: first.sessionId, secret: first.resumeSecret }
+  sockets[0].serverClose(1006, "process restart")
+  first.giveUpReconnect = true
+  const s = await connect({ ...base, resume: saved, onDisconnect: quickRetry })
+  assert.ok(!("tasks" in sockets[1].frames[0]), "the first resume doesn't claim the earlier instance's tasks are gone")
+  assert.deepEqual(sockets[1].frames[0].calls, [])
+  sockets[1].serverClose(1011, "blip")
+  await waitFor(() => s.connected && sockets.length === 3)
+  assert.deepEqual(sockets[2].frames[0].tasks, [])
+  s.close()
+})
