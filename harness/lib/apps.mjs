@@ -129,15 +129,25 @@ export function mcpClient(url, send = fetch) {
   }
 }
 
-/** Posts a page event for a session (origin defaults to the app's page origin; base: another relay; send: a fetch). Returns {status, json, headers}. */
-export async function postEvent(host, session, event, { origin, raw, ip, base = RELAY_HTTP, send = fetch } = {}) {
-  const url = `${base}/apps/${host}/s/${session}/event`
+/**
+ * Posts a page event for a session (origin defaults to the app's page origin; base: another relay; send: a fetch; hold:
+ * ms, as a page newer than SDK 0.2.4 sends it, left out as an older page does). Returns {status, json, headers}.
+ */
+export async function postEvent(host, session, event, { origin, raw, ip, hold, base = RELAY_HTTP, send = fetch } = {}) {
+  const url = `${base}/apps/${host}/s/${session}/event${hold === undefined ? "" : `?hold=${hold}`}`
   const headers = { "content-type": "text/plain;charset=UTF-8" }
   const o = origin === undefined ? sandboxOrigin(`${base}/apps/${host}/mcp`) : origin
   if (o) headers.origin = o
   if (ip) headers["cf-connecting-ip"] = ip
   const res = await send(url, { method: "POST", headers, body: raw ?? JSON.stringify(event) })
   return { status: res.status, json: await res.json().catch(() => null), headers: res.headers }
+}
+
+/** The page's fallback: it sends these events (their seqs) to the chat itself. Returns {status, json}: json.seqs are the ones no listen took. */
+export async function postFallback(host, session, body, { origin, base = RELAY_HTTP } = {}) {
+  const o = origin === undefined ? sandboxOrigin(`${base}/apps/${host}/mcp`) : origin
+  const res = await fetch(`${base}/apps/${host}/s/${session}/fallback`, { method: "POST", headers: { "content-type": "text/plain;charset=UTF-8", ...(o ? { origin: o } : {}) }, body: JSON.stringify(body) })
+  return { status: res.status, json: await res.json().catch(() => null) }
 }
 
 /** GET a session's state the way its page does. */
