@@ -136,8 +136,8 @@ export default async function () {
     a.equal((await c.modern("tasks/get", { taskId: task.taskId })).json?.result?.status, "completed", "a second tasks/get is still completed")
     st = await sessionState(counter.host, session)
     a.equal(st.json?.listening, false, "after a wake event: not listening (the page uses ui/message)")
-    const unheard = await postEvent(counter.host, session, { kind: "action", text: "pressed +" })
-    a.equal(unheard.json?.listening, false, "an event while nobody listens says so")
+    const unheard = await postEvent(counter.host, session, { kind: "action", text: "pressed +" }, { hold: 60_000 })
+    a.ok(unheard.json?.listening === false && unheard.json?.hold === true, "an event while nobody listens says so; the agent's listen just ended, so the page may hold it (?hold)", { json: unheard.json })
     // ── The gap between two listens: the next listen returns what came meanwhile, at once ──
     const gap = await c.call("counter_listen", { session }, { tasks: true })
     a.ok(gap.resultType !== "task" && /action: pressed \+/.test(textOf(gap)) && gap.structuredContent?.events?.map((e) => e.text).join() === "pressed +",
@@ -175,7 +175,7 @@ export default async function () {
     const latency = Date.now() - posted
     a.ok(/message: hello from the page/.test(textOf(heard)) && latency < 400, "an event during the wait returns it at once (the session object answers the waiting socket; no 1 s polling)", { latency, text: textOf(heard) })
     // Without tasks too, the next listen returns what came in the gap at once, and only once.
-    await postEvent(counter.host, session, { kind: "message", text: "in the gap" })
+    await postEvent(counter.host, session, { kind: "message", text: "in the gap" }, { hold: 60_000 })
     t0 = Date.now()
     const gapWait = await c.call("counter_listen", { session })
     a.ok(/message: in the gap/.test(textOf(gapWait)) && !/hello from the page/.test(textOf(gapWait)) && Date.now() - t0 < 1000, "without tasks: the next listen returns the gap's event at once", { took: Date.now() - t0, text: textOf(gapWait) })
@@ -184,8 +184,8 @@ export default async function () {
     a.ok(/didn't offer MCP tasks/.test(textOf(after2)) && Date.now() - t0 >= 1300, "and the listen after it waits: the event isn't returned twice", { text: textOf(after2) })
 
     // ── The page's fallback: events it sends to the chat itself no listen returns ──
-    const fb = (await postEvent(counter.host, session, { kind: "action", text: "sent by message" })).json
-    const fbTaken = (await postEvent(counter.host, session, { kind: "action", text: "taken by a listen" })).json
+    const fb = (await postEvent(counter.host, session, { kind: "action", text: "sent by message" }, { hold: 60_000 })).json
+    const fbTaken = (await postEvent(counter.host, session, { kind: "action", text: "taken by a listen" }, { hold: 60_000 })).json
     a.ok(fb?.listening === false && fbTaken?.listening === false, "two events while nobody listens")
     let fr = await postFallback(counter.host, session, { seqs: [fb.seq] })
     a.ok(fr.status === 200 && JSON.stringify(fr.json) === JSON.stringify({ seqs: [fb.seq] }), "fallback of an event no listen took: the page sends it", { fr })
@@ -206,8 +206,32 @@ export default async function () {
     const gNewer = (await c.modern("tasks/get", { taskId: newer.taskId })).json?.result
     const gOlder = (await c.modern("tasks/get", { taskId: older.taskId })).json?.result
     a.ok(gNewer?.status === "completed" && /one event, two listens/.test(textOf(gNewer.result)), "the newer listen returns the event", { gNewer })
-    a.ok(gOlder?.status === "completed" && !/one event, two listens/.test(textOf(gOlder.result)) && gOlder.result.structuredContent?.replaced === true && /Nothing to do/.test(textOf(gOlder.result)),
-      "the listen it replaced completes with a note, not the event again", { gOlder })
+    a.ok(gOlder?.status === "completed" && !/one event, two listens/.test(textOf(gOlder.result)) && gOlder.result.structuredContent?.replaced === true &&
+      /newer counter_listen call, which is the live one/.test(textOf(gOlder.result)) && /don't call counter_listen because of it/.test(textOf(gOlder.result)),
+      "the listen it replaced completes with a note (the newer one is live; don't listen for this), not the event again", { gOlder })
+
+    // ── A page that doesn't hold (an SDK before 0.2.5) sends unheard events as ui/message itself: no listen returns them ──
+    const oldPage = await postEvent(counter.host, session, { kind: "action", text: "from an old page" })
+    const afterOld = await c.call("counter_listen", { session }, { tasks: true })
+    a.ok(oldPage.json?.listening === false && oldPage.json?.hold === false && afterOld.resultType === "task",
+      "an unheard event from a page without ?hold isn't returned by the next listen (that page sent it as a message)", { oldPage: oldPage.json, afterOld })
+
+    // ── Hold only when a listen is likely: nobody has listened lately → the page sends the message now ──
+    const cold = (await c.call("open_counter", {})).structuredContent.session
+    const coldEv = (await postEvent(counter.host, cold, { kind: "opened", text: "o" }, { hold: 60_000 })).json
+    a.ok(coldEv?.listening === false && coldEv?.hold === false, "no listen ended lately: hold false (the page sends ui/message at once)", { coldEv })
+    a.equal((await postFallback(counter.host, cold, { seqs: [coldEv.seq] })).json, { seqs: [coldEv.seq] }, "and its fallback marks it, so no listen returns it")
+
+    // ── Two listens before the page's first event: only the later one returns the event ──
+    const early = (await c.call("open_counter", {})).structuredContent.session
+    const e1 = await c.call("counter_listen", { session: early }, { tasks: true })
+    await sleep(5)
+    const e2 = await c.call("counter_listen", { session: early }, { tasks: true })
+    await postEvent(counter.host, early, { kind: "opened", text: "early opened" })
+    const ge2 = (await c.modern("tasks/get", { taskId: e2.taskId })).json?.result
+    const ge1 = (await c.modern("tasks/get", { taskId: e1.taskId })).json?.result
+    a.ok(/early opened/.test(textOf(ge2?.result)) && !/early opened/.test(textOf(ge1?.result)) && ge1?.result?.structuredContent?.replaced === true,
+      "two early listens: the later returns the event, the earlier a replaced note", { ge1, ge2 })
 
     // ── The event endpoint ──
     const wrongOrigin = await postEvent(counter.host, session, { kind: "action" }, { origin: "https://evil.example.org" })
@@ -234,14 +258,14 @@ export default async function () {
     const ws = (await c.call("open_counter", {})).structuredContent.session
     const wt = await c.call("counter_listen", { session: ws }, { tasks: true })   // its cursor is before the events
     codes = []
-    for (let i = 0; i < 15; i++) codes.push((await postEvent(counter.host, ws, { kind: "action", text: `w${i}` })).status)
+    for (let i = 0; i < 15; i++) codes.push((await postEvent(counter.host, ws, { kind: "action", text: `w${i}` }, { hold: 60_000 })).status)
     const seen = ((await c.modern("tasks/get", { taskId: wt.taskId })).json?.result?.result?.structuredContent?.events ?? []).map((e) => e.text)
     a.ok(codes.every((s) => s === 200) && seen.length === 10 && seen[0] === "w5" && seen[9] === "w14",
       "a rolling window: all 15 events accepted, the oldest 5 gone (APP_EVENTS_MAX=10), so a long session never stops", { codes, seen })
     // The byte cap counts UTF-8 bytes, not characters: 6,000 "€" are 18,000 bytes, so three pass APP_SESSION_MAX_BYTES (40,000).
     const bs = (await c.call("open_counter", {})).structuredContent.session
     const bt = await c.call("counter_listen", { session: bs }, { tasks: true })
-    for (let i = 0; i < 3; i++) await postEvent(counter.host, bs, { kind: "action", text: `b${i}`, data: "€".repeat(6000) })
+    for (let i = 0; i < 3; i++) await postEvent(counter.host, bs, { kind: "action", text: `b${i}`, data: "€".repeat(6000) }, { hold: 60_000 })
     const bseen = ((await c.modern("tasks/get", { taskId: bt.taskId })).json?.result?.result?.structuredContent?.events ?? []).map((e) => e.text)
     a.equal(bseen.join(","), "b1,b2", "the byte window counts UTF-8 bytes: three 18 KB events over a 40 KB cap keep the last two", { bseen })
     const pastWindow = await c.call("counter_listen", { session: ws }, { tasks: true })
@@ -282,10 +306,12 @@ export default async function () {
     const quiet = (await c.call("open_counter", {})).structuredContent.session
     const quietTask = await c.call("counter_listen", { session: quiet }, { tasks: true })
     const used = (await c.call("open_counter", {})).structuredContent.session
-    await postEvent(counter.host, used, { kind: "opened", text: "opened" })
-    for (let i = 0; i < 12; i++) await postEvent(counter.host, used, { kind: "action", text: `u${i}` })   // the window (10) drops the opened event
+    await postEvent(counter.host, used, { kind: "opened", text: "opened" }, { hold: 60_000 })
+    for (let i = 0; i < 12; i++) await postEvent(counter.host, used, { kind: "action", text: `u${i}` }, { hold: 60_000 })   // the window (10) drops the opened event
     const usedNow = await c.call("counter_listen", { session: used }, { tasks: true })
-    a.equal(usedNow.structuredContent?.events?.map((e) => e.text).join(), "u2,u3,u4,u5,u6,u7,u8,u9,u10,u11", "a listen after events nobody heard returns those the window kept, at once")
+    const usedEvents = usedNow.structuredContent?.events ?? []
+    a.ok(usedEvents.filter((e) => e.kind !== "trimmed").map((e) => e.text).join() === "u2,u3,u4,u5,u6,u7,u8,u9,u10,u11" && usedEvents.at(-1)?.kind === "trimmed" && /dropped/.test(textOf(usedNow)),
+      "a listen after events nobody heard returns those the window kept, at once, and says some were dropped", { usedEvents })
     const usedTask = await c.call("counter_listen", { session: used }, { tasks: true })
     await sleep(9500)
     const gone = (await c.modern("tasks/get", { taskId: quietTask.taskId })).json

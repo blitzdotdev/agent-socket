@@ -11,8 +11,9 @@
 // listen when nobody listens (no ui/message), report one height inline and
 // none in fullscreen, show the card again back in the chat, and answer
 // teardown. A second chat refuses fullscreen: the app opens inline at 600 px
-// and the agent's listen after Open returns "opened". (The ui/message fallback
-// after the wait is 83.)
+// and, with no listen ever, "opened" goes by ui/message at once and no later
+// listen returns it. (Holding for the next listen and the fallback after the
+// wait are 83.)
 //
 // The link door: the same app.js in a plain page gets a link that runs it.
 //
@@ -137,10 +138,10 @@ export default async function () {
     a.equal(await f2.evaluate(() => [document.documentElement.classList.contains("as-mode-full"), document.documentElement.classList.contains("as-mode-card")]), [false, false], "fullscreen refused: the app inline")
     await until(() => chat2.H(() => window.H.sizes.at(-1)?.height === 600), "the inline height")
     a.pass("the inline app reports 600 px (min of the host's 5000 px maxHeight and 600)")
-    await sleep(500)
-    a.equal(await chat2.H(() => window.H.messages.length), 0, "with nobody listening, opened doesn't go as ui/message at once")
+    await until(() => chat2.H(() => window.H.messages.some((m) => /The person opened Counter/.test(m.content?.text))), "opened by ui/message", 10_000)
+    a.pass("with no listen ever, opened goes as ui/message at once")
     const late = await c.call("counter_listen", { session: opened2.structuredContent.session }, { tasks: true })
-    a.ok(late.resultType !== "task" && /opened: The person opened Counter\./.test(textOf(late)), "the agent's listen after Open returns the opened event at once", { late })
+    a.equal(late.resultType, "task", "and the agent's later listen doesn't return it again")
     await chat2.page.close()
 
     // ── A boot that fails in fullscreen, then works; a handler whose result is the string "late" ──

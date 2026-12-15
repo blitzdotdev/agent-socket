@@ -14,7 +14,7 @@
 //        tasks/get, tasks/update, tasks/cancel
 //        events/* (2026-07-28)                app.event {session}: the listen tool's wake events by the
 //                                             Events extension (poll, webhook, stream; events.ts)
-//   POST /apps/<host>/s/<session>/event      the page posts {kind, text?, data?} (text/plain JSON)
+//   POST /apps/<host>/s/<session>/event      the page posts {kind, text?, data?} (text/plain JSON); ?hold=<ms>
 //   GET  /apps/<host>/s/<session>/state      the page asks {listening}
 //   POST /apps/<host>/s/<session>/fallback   the page sends {seqs} as a chat message: which no listen took yet
 //   GET  /apps/<host>/script.js              an approved app's script, pinned (below)
@@ -124,9 +124,9 @@ const appSession = (env: Env, session: string) => env.APP_SESSION.get(env.APP_SE
 
 // The wake events the session's object sends on a "wait" WebSocket within `ms`: [] when none came, null when the
 // session ended.
-async function waitForWake(stub: ReturnType<typeof appSession>, host: string, after: number, made: number, ms: number): Promise<AppEvent[] | null> {
-  // until: the listen's deadline, so the session knows it listens after a hibernation (app-session.ts earlyListen).
-  const q = new URLSearchParams({ host, after: String(after), made: String(made), until: String(Date.now() + ms) })
+async function waitForWake(stub: ReturnType<typeof appSession>, host: string, after: number, made: number, ms: number, id: number): Promise<AppEvent[] | null> {
+  // until: the listen's deadline, so the session knows it listens after a hibernation (app-session.ts earlyListen); id names it.
+  const q = new URLSearchParams({ host, after: String(after), made: String(made), until: String(Date.now() + ms), id: String(id) })
   const res = await stub.fetch(`https://app-session/wait?${q}`, { headers: { upgrade: "websocket" } })
   const ws = res.webSocket
   if (!ws) return []
@@ -282,11 +282,14 @@ async function answer(m: Rpc, app: App): Promise<object> {
       if (m.method === "tasks/update") return rpcResult(id, { resultType: "complete" })
       if (m.method === "tasks/cancel") return rpcError(id, -32601, `A listen task can't be cancelled: it ends when something happens in ${app.man.title}, or after ${LISTEN_MAX_MS / 3_600_000} hours, and costs nothing meanwhile. The task keeps its status.`)
       const taskId = String(m.params!.taskId)
-      const events = await appSession(app.env, session).wake(app.host, after, made)
+      const stub = appSession(app.env, session)
+      // created: also the id of a listen made before the page's first event (after 0).
+      const events = await stub.wake(app.host, after, made, created)
       if (!events) return rpcError(id, -32602, `this listen task's session ended: open ${app.man.title} again`)
       const shape = (status: "working" | "completed", extra: object) => rpcResult(id, { resultType: "complete", ...taskShape(taskId, created, status, LISTEN_TTL_MS, extra) })
       if (events.length) return shape("completed", { statusMessage: events[0]!.kind === "replaced" ? "Replaced by a newer listen" : `Something happened in ${app.man.title}`, result: eventsResult(app, session, events) })
       if (Date.now() - created >= LISTEN_MAX_MS) {
+        if (await stub.replaced(app.host, after, created)) return shape("completed", { statusMessage: "Replaced by a newer listen", result: replacedResult(app, session) })
         return shape("completed", { statusMessage: "Nothing for a while", result: { content: [text(`Nothing happened in ${app.man.title} for ${LISTEN_MAX_MS / 3_600_000} hours. Call ${app.listen} again to keep listening.`)], structuredContent: { events: [] } } })
       }
       return shape("working", { statusMessage: `Listening to ${app.man.title}` })
@@ -322,7 +325,7 @@ async function listenTool(app: App, args: { [k: string]: Json }, task: boolean):
   const stub = appSession(env, session)
   const now = Date.now()
   // What came while nobody listened comes back at once, with or without tasks.
-  const r = await stub.listen(host, now + (task ? LISTEN_MAX_MS : app.waitMs), task)
+  const r = await stub.listen(host, now + (task ? LISTEN_MAX_MS : app.waitMs), task, now)
   if (!r.ok) return toolError(r.message)
   if (r.events) return eventsResult(app, session, r.events)
   if (task) {
@@ -332,7 +335,7 @@ async function listenTool(app: App, args: { [k: string]: Json }, task: boolean):
   }
   // No tasks: hold the call and wait on a WebSocket to the session's object,
   // which answers the moment a wake event is written (and sleeps meanwhile).
-  const events = await waitForWake(stub, host, r.seq, made, app.waitMs)
+  const events = await waitForWake(stub, host, r.seq, made, app.waitMs, now)
   if (!events) return toolError("This session ended. Open the app again.")
   if (events.length) return eventsResult(app, session, events)
   return {
@@ -343,12 +346,15 @@ async function listenTool(app: App, args: { [k: string]: Json }, task: boolean):
 
 const resourceOf = (app: App) => ({ uri: app.uri, name: app.man.title, title: app.man.title, description: `${app.man.title}, inside the chat`, mimeType: UI_MIME })
 
+// A listen a newer one replaced. The agent must not answer it with another listen: two running listens double every wake.
+const replacedResult = (app: App, session: string) => ({
+  content: [text(`This ${app.listen} call (session ${session}) was replaced by a newer ${app.listen} call, which is the live one: it returns what happens in ${app.man.title}. Nothing to do for this result, and don't call ${app.listen} because of it.`)],
+  structuredContent: { events: [], replaced: true },
+})
+
 // The wake events as a tool result: one line each, images in results as image content.
 function eventsResult(app: App, session: string, events: AppEvent[]): object {
-  // A listen a newer one replaced: that one returned what happened.
-  if (events[0]?.kind === "replaced") {
-    return { content: [text(`A newer ${app.listen} call on session ${session} returned what happened in ${app.man.title} since this one started. Nothing to do for this one.`)], structuredContent: { events: [], replaced: true } }
-  }
+  if (events[0]?.kind === "replaced") return replacedResult(app, session)
   const images: Content[] = []
   const lines = events.map((e) => {
     const d = JSON.parse(e.data) as { text?: Json; data?: Json }
@@ -604,7 +610,8 @@ async function pageEndpoint(req: Request, env: Env, host: string, session: strin
     }
     const sent = await stub.fallback(host, seqs as number[])
     if (sent === null) return errorResponse("not_found", "no such session (it ended, or the id is wrong)", 404, cors)
-    if (sent === "busy") return errorResponse("rate_limited", `the relay is busy: retry in ${busySeconds()} s`, 429, { ...cors, "retry-after": String(busySeconds()) })
+    // The page waits for Retry-After before it tries again: exposed to it.
+    if (sent === "busy") return errorResponse("rate_limited", `the relay is busy: retry in ${busySeconds()} s`, 429, { ...cors, "retry-after": String(busySeconds()), "access-control-expose-headers": "retry-after" })
     return Response.json({ seqs: sent }, { headers: cors })
   }
   if (req.method !== "POST") return errorResponse("not_found", "POST only", 405, { ...cors, allow: "POST" })
@@ -619,9 +626,13 @@ async function pageEndpoint(req: Request, env: Env, host: string, session: strin
   const { kind, text: t, data } = ev as { kind: (typeof PAGE_KINDS)[number]; text?: string; data?: Json }
   const body = JSON.stringify({ ...(t !== undefined ? { text: t } : {}), ...(data !== undefined ? { data } : {}) })
   // The page's first event starts the session's storage: the session's object counts it as a new session.
-  const r = await stub.post(host, kind, body, session, req.headers.get("cf-connecting-ip") ?? "")
+  // ?hold=<ms>: the page may hold an event nobody listens for that long, for the agent's next listen (the SDK's
+  // waitForListenMs), and says which it sends to the chat (fallback). Without it (the SDK before 0.2.5), it sends them at once.
+  const holdParam = new URL(req.url).searchParams.get("hold")
+  const hold = holdParam === null ? null : Math.max(0, Number(holdParam) || 0)
+  const r = await stub.post(host, kind, body, session, req.headers.get("cf-connecting-ip") ?? "", hold)
   if (!r.ok) return errorResponse(r.code, r.message, r.status, { ...cors, ...(r.retryAfter ? { "retry-after": String(r.retryAfter) } : {}) })
-  return Response.json({ seq: r.seq, listening: r.listening }, { headers: cors })
+  return Response.json({ seq: r.seq, listening: r.listening, hold: r.hold }, { headers: cors })
 }
 
 function eventProblem(ev: unknown): string | null {

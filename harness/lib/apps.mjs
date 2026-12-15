@@ -129,9 +129,12 @@ export function mcpClient(url, send = fetch) {
   }
 }
 
-/** Posts a page event for a session (origin defaults to the app's page origin; base: another relay; send: a fetch). Returns {status, json, headers}. */
-export async function postEvent(host, session, event, { origin, raw, ip, base = RELAY_HTTP, send = fetch } = {}) {
-  const url = `${base}/apps/${host}/s/${session}/event`
+/**
+ * Posts a page event for a session (origin defaults to the app's page origin; base: another relay; send: a fetch; hold:
+ * ms, as a page of SDK 0.2.5+ sends it, left out as an older page does). Returns {status, json, headers}.
+ */
+export async function postEvent(host, session, event, { origin, raw, ip, hold, base = RELAY_HTTP, send = fetch } = {}) {
+  const url = `${base}/apps/${host}/s/${session}/event${hold === undefined ? "" : `?hold=${hold}`}`
   const headers = { "content-type": "text/plain;charset=UTF-8" }
   const o = origin === undefined ? sandboxOrigin(`${base}/apps/${host}/mcp`) : origin
   if (o) headers.origin = o

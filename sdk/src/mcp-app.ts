@@ -20,10 +20,11 @@
 //   and a handler's {status: 202, taskId} is answered at once and finished
 //   later with completeTask(), which posts a "result" event.
 // - posts what the agent should hear to the session's event stream on the relay.
-//   When the agent isn't listening, the relay keeps it for the agent's next
-//   listen; if no listen takes it within waitForListenMs (60 s), the page sends
-//   it as ui/message (the person allows it) and tells the relay, so no listen
-//   returns it too.
+//   When the agent isn't listening but is answering (its last listen ended
+//   recently), the relay keeps it for the agent's next listen; if no listen
+//   takes it within waitForListenMs (60 s), or the agent isn't answering, the
+//   page sends it as ui/message (the person allows it) after telling the relay,
+//   so no listen returns it too.
 // - tells the host one computed height inline (the card, or the inline app)
 //   and nothing in fullscreen (a measured height grows with the frame), padded
 //   by the host's safe areas.
@@ -74,7 +75,8 @@ export interface AppOptions extends ConnectOptions {
   restore?: (state: unknown) => void | Promise<void>
   /**
    * Inside a host: how long (ms) an event the agent wasn't listening for waits for the agent's next listen, which returns
-   * it. After that it goes to the chat as a message the person allows (ui/message). Default 60000.
+   * it, when the agent is answering (its last listen ended within this time). After that, or at once when the agent
+   * isn't answering, it goes to the chat as a message the person allows (ui/message). Default 60000; 0 never waits.
    */
   waitForListenMs?: number
 }
@@ -109,6 +111,8 @@ const MAX_EVENT_TEXT = 4000  // the relay's cap on an event's text
 const SAVE_AFTER_CALL_MS = 1000
 const WAIT_FOR_LISTEN_MS = 60_000
 const MAX_HELD = 100  // the relay's cap on one fallback
+const MAX_MESSAGE = 32_000  // one ui/message's text; what doesn't fit stays for the agent's next listen
+const FALLBACK_RETRY_MS = 2000
 
 /** Opens the app through the door the page is in. */
 export async function connect(opts: AppOptions): Promise<App> {
@@ -599,8 +603,11 @@ class McpAppDoor implements McpApp {
     let heard = false
     let seq: number | null = null
     if (text !== undefined && text.length > MAX_EVENT_TEXT) text = text.slice(0, MAX_EVENT_TEXT - 1) + "…"
+    let hold = false
+    const wait = Math.max(0, this.opts.waitForListenMs ?? WAIT_FOR_LISTEN_MS)
     if (this.from.events) {
-      const send = (d: unknown) => fetch(`${this.from.events}/event`, {
+      // hold: this page says which events it sends to the chat (sendHeld), so the relay keeps the others for the next listen.
+      const send = (d: unknown) => fetch(`${this.from.events}/event?hold=${wait}`, {
         method: "POST", headers: { "content-type": "text/plain" },
         body: JSON.stringify({ kind, ...(text !== undefined ? { text } : {}), ...(d !== undefined ? { data: d } : {}) }),
       })
@@ -608,9 +615,10 @@ class McpAppDoor implements McpApp {
         let res = await send(data)
         // Over the relay's event cap (64 KiB): say so rather than lose the event.
         if (res.status === 413) res = await send({ tooLarge: true, note: "The data was over the relay's event size limit; ask the app for it in parts." })
-        const j = await res.json() as { seq?: number; listening?: boolean }
+        const j = await res.json() as { seq?: number; listening?: boolean; hold?: boolean }
         if (res.ok) {
           heard = !!j.listening
+          hold = !!j.hold
           this.setListening(heard)
           if (typeof j.seq === "number") seq = j.seq
         }
@@ -620,39 +628,59 @@ class McpAppDoor implements McpApp {
     if (heard || !WAKE_KINDS.has(kind) || !this.caps.message || text === undefined) return
     if (seq === null) return this.message([{ seq: 0, text, data }])
     this.held.push({ seq, text, data })
+    // Not held (the agent isn't answering, or the wait is 0): it goes now, after the relay has taken it out.
     // The first held event starts the wait; a full batch goes at once.
-    const full = this.held.length >= MAX_HELD
-    if (this.heldTimer !== undefined && !full) return
+    const now = !hold || this.held.length >= MAX_HELD
+    if (this.heldTimer !== undefined && !now) return
     clearTimeout(this.heldTimer)
-    this.heldTimer = setTimeout(() => void this.sendHeld(), full ? 0 : this.opts.waitForListenMs ?? WAIT_FOR_LISTEN_MS)
+    this.heldTimer = setTimeout(() => void this.sendHeld(), now ? 0 : wait)
   }
 
   // No listen took the held events in time: the relay says which of them still need to reach the agent (and no
-  // listen returns those after this), and they go as one ui/message.
+  // listen returns those after this), and they go as one ui/message of at most MAX_MESSAGE characters. What doesn't
+  // fit isn't sent: it stays on the relay for the agent's next listen.
   private async sendHeld(): Promise<void> {
     this.heldTimer = undefined
     const held = this.held.splice(0)
-    if (!held.length) return
-    let unheard = held
-    try {
-      const res = await fetch(`${this.from.events}/fallback`, { method: "POST", headers: { "content-type": "text/plain" }, body: JSON.stringify({ seqs: held.map((e) => e.seq) }) })
-      if (res.ok) {
-        const seqs = ((await res.json()) as { seqs?: number[] }).seqs ?? []
-        unheard = held.filter((e) => seqs.includes(e.seq))
-      }
-    } catch { /* the relay is out of reach: they all go */ }
-    if (unheard.length) await this.message(unheard)
+    let size = this.head().length
+    const fits = held.filter((e, i) => (size += this.line(e).length + 3) <= MAX_MESSAGE || i === 0)
+    if (!fits.length) return
+    const seqs = await this.unheard(fits.map((e) => e.seq))
+    // The relay didn't answer: they all go, though a listen may have returned some.
+    const send = seqs === null ? fits : fits.filter((e) => seqs.includes(e.seq))
+    if (send.length) await this.message(send)
   }
 
-  private async message(events: Held[]): Promise<void> {
-    // Images (data URLs, or image blocks of MCP's tool-result shape) would land in the person's message box as
-    // base64: a placeholder instead.
+  // The relay's fallback: which of these no listen took (no listen returns those after this). Tried twice (after
+  // Retry-After when the relay is busy); null when it didn't answer.
+  private async unheard(seqs: number[]): Promise<number[] | null> {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let retryMs = FALLBACK_RETRY_MS
+      try {
+        const res = await fetch(`${this.from.events}/fallback`, { method: "POST", headers: { "content-type": "text/plain" }, body: JSON.stringify({ seqs }) })
+        if (res.ok) return ((await res.json()) as { seqs?: number[] }).seqs ?? []
+        // 404: the session ended, and no listen will return them.
+        if (res.status !== 429 && res.status < 500) return null
+        retryMs = Math.min(Number(res.headers.get("retry-after")) * 1000 || FALLBACK_RETRY_MS, 10_000)
+      } catch { /* the relay is out of reach */ }
+      if (attempt === 0) await new Promise((r) => setTimeout(r, retryMs))
+    }
+    return null
+  }
+
+  // One event in a ui/message. Images (data URLs, or image blocks of MCP's tool-result shape) would land in the
+  // person's message box as base64: a placeholder instead.
+  private line(e: Held): string {
     const noImages = (_k: string, v: unknown) =>
       typeof v === "string" && v.startsWith("data:") ? "[image]"
       : v && typeof v === "object" && (v as { type?: unknown }).type === "image" && typeof (v as { data?: unknown }).data === "string" ? "[image]" : v
-    const line = (e: Held) => `${e.text}${e.data === undefined ? "" : ` ${JSON.stringify(e.data, noImages).slice(0, 2000)}`}`
-    const head = `[${this.title}${this.session ? ` ${this.session}` : ""}]`
-    const full = events.length === 1 ? `${head} ${line(events[0]!)}` : `${head}\n${events.map((e) => `- ${line(e)}`).join("\n")}`
+    return `${e.text}${e.data === undefined ? "" : ` ${JSON.stringify(e.data, noImages).slice(0, 2000)}`}`
+  }
+
+  private head(): string { return `[${this.title}${this.session ? ` ${this.session}` : ""}]` }
+
+  private async message(events: Held[]): Promise<void> {
+    const full = events.length === 1 ? `${this.head()} ${this.line(events[0]!)}` : `${this.head()}\n${events.map((e) => `- ${this.line(e)}`).join("\n")}`
     // The spec's content is one block; a host that wants a list gets one on the second try.
     const send = (content: unknown) => this.h.host.request("ui/message", { role: "user", content }, 120_000)
     await send({ type: "text", text: full }).catch(() => send([{ type: "text", text: full }])).catch(() => {})

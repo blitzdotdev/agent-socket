@@ -1,11 +1,14 @@
 // 83-app-listen-gap — the page and the gap between two listens, in Chromium.
 //
-// What the page tells the agent while it isn't listening waits on the relay
-// for the agent's next listen, which returns it at once. Only when no listen
-// takes it within waitForListenMs (1.5 s here) does the page send it to the
-// chat (ui/message), one message for all that waited, and then no listen
-// returns it. A page going away while it waits sends nothing: the event stays
-// for the next listen.
+// What the page tells the agent while it isn't listening but is answering (its
+// last listen ended lately) waits on the relay for the agent's next listen,
+// which returns it at once. Only when no listen takes it within
+// waitForListenMs (1.5 s here) does the page send it to the chat
+// (ui/message), one message of at most 32,000 characters for all that waited
+// (what doesn't fit stays for the next listen), and then no listen returns it.
+// A failed fallback request is tried again. A page going away while it waits
+// sends nothing: the event stays for the next listen. A card nobody listened
+// to sends its events as ui/message at once.
 //
 // Needs Chromium (CHROMIUM_PATH, default /usr/bin/chromium); SKIP without it.
 
@@ -62,23 +65,49 @@ export default async function () {
     a.equal(await messages(), [], "after the wait: no ui/message for the event the listen took")
 
     // ── Nobody listens: after the wait, one message for both events; no listen returns them ──
+    // A listen (a wait that ends with nothing) just ended: the agent is answering, so the page holds what comes now.
+    await c.call("gap_listen", { session })
+    // Its first fallback request fails: the page tries again, so the relay still learns what went by message.
+    chat.failNext(/\/fallback$/)
     await f.evaluate(async () => { await window.gapTell("second"); await window.gapTell("third") })
     await until(async () => (await messages()).length > 0, "the ui/message", 10_000)
     await sleep(1000)
     const msgs = await messages()
     a.ok(msgs.length === 1 && msgs[0] === `[Gap ${session}]\n- second\n- third`, "after the wait with no listen: one ui/message covering both events", { msgs })
     const l2 = await c.call("gap_listen", { session })
-    a.ok(/didn't offer MCP tasks/.test(textOf(l2)) && !/second|third/.test(textOf(l2)), "a later listen doesn't return the events sent by message (it waits, then nothing)", { text: textOf(l2) })
+    a.ok(/didn't offer MCP tasks/.test(textOf(l2)) && !/second|third/.test(textOf(l2)), "a later listen doesn't return the events sent by message, though the first fallback request failed (it was tried again)", { text: textOf(l2) })
+
+    // ── One message holds at most 32,000 characters: what doesn't fit stays for the next listen ──
+    await f.evaluate(async () => { for (let i = 0; i < 9; i++) await window.gapTell(String(i) + "x".repeat(3999)) })
+    await until(async () => (await messages()).length > 1, "the capped ui/message", 10_000)
+    const capped = (await messages())[1]
+    const lines = capped.split("\n").slice(1)
+    a.ok(capped.length <= 32_000 && lines.length === 7 && lines.every((l, i) => l.startsWith(`- ${i}x`)), "one ui/message of at most 32,000 characters: the first 7 of 9 events", { length: capped.length, lines: lines.length })
+    const rest = await c.call("gap_listen", { session }, { tasks: true })
+    a.equal(rest.structuredContent?.events?.map((e) => e.text[0]), ["7", "8"], "the next listen returns the 2 that didn't fit")
 
     // ── The page goes away while an event waits: no message; the next listen returns it ──
     await f.evaluate(() => window.gapTell("before teardown"))
     const td = await chat.H(() => window.H.call("ui/resource-teardown", {}))
     a.ok(td.result && !td.error, "the teardown is answered")
     await sleep(WAIT_MS + 1000)
-    a.equal((await messages()).length, 1, "a page that went away during the wait sends no message")
+    a.equal((await messages()).length, 2, "a page that went away during the wait sends no message")
     const l3 = await c.call("gap_listen", { session }, { tasks: true })
     a.ok(l3.resultType !== "task" && /action: before teardown/.test(textOf(l3)), "the next listen returns the event the page held when it went away", { l3 })
     await chat.page.close()
+
+    // ── A card nobody listened to: its events go as ui/message at once ──
+    const opened2 = await c.call("open_gap", {})
+    const chat2 = await openFakeHost(browser, { resource, toolResult: opened2, context: webContext() })
+    await until(async () => !!chat2.appFrame() && await chat2.appFrame().$(".as-open").then(Boolean), "the second card", 10_000)
+    const f2 = chat2.appFrame()
+    await until(() => f2.evaluate(() => !document.querySelector(".as-open").disabled), "Open enabled", 10_000)
+    const t = Date.now()
+    await f2.click(".as-open")
+    await until(() => chat2.H(() => window.H.messages.some((m) => /The person opened Gap/.test(m.content?.text))), "opened by ui/message", 10_000)
+    a.ok(Date.now() - t < WAIT_MS, "no listen ever: opened goes as ui/message without waiting", { ms: Date.now() - t })
+    a.equal((await c.call("gap_listen", { session: opened2.structuredContent.session }, { tasks: true })).resultType, "task", "and a later listen doesn't return it")
+    await chat2.page.close()
   } finally {
     await browser.close()
     await site.close()

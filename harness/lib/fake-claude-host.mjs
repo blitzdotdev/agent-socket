@@ -87,10 +87,12 @@ function cspHeader(csp) {
 /**
  * Opens the fake chat in a new tab of `browser` with the app's resource
  * (resources/read's contents[0]) and the open tool's result. Returns {page,
- * appFrame(), H(fn, ...args), errors}; errors collects console errors, CSP
+ * appFrame(), H(fn, ...args), failNext(re), errors}; failNext answers the next
+ * request to a URL matching re with 503; errors collects console errors, CSP
  * violations and failed requests (with their URL) from every frame.
  */
 export async function openFakeHost(browser, { resource, toolResult, context }) {
+  let failOnce = null
   const page = await browser.newPage()
   const errors = []
   page.on("console", (m) => { if (m.type() === "error" || /Content Security Policy|Refused to/.test(m.text())) errors.push(m.text()) })
@@ -105,13 +107,17 @@ export async function openFakeHost(browser, { resource, toolResult, context }) {
     if (url === TOP) return req.respond({ status: 200, contentType: "text/html", body: topHtml(frameUrl, context, toolResult) })
     if (url === frameUrl) return req.respond({ status: 200, contentType: "text/html", headers: { "content-security-policy": cspHeader(resource._meta.ui.csp) }, body: proxyHtml(resource.text) })
     if (new URL(url).hostname.endsWith(".claudemcpcontent.com") || new URL(url).hostname === "claude.test") return req.respond({ status: 404, body: "" })
+    if (failOnce?.test(url)) {
+      failOnce = null
+      return req.respond({ status: 503, headers: { "access-control-allow-origin": "*" }, body: "" })
+    }
     if (/^http:\/\/(?:127\.0\.0\.1|localhost):\d+\//.test(url)) return local(req)
     return req.continue()
   })
   await page.goto(TOP, { waitUntil: "load" })
   const appFrame = () => page.frames().find((f) => f.url() === "about:srcdoc")
   const H = (fn, ...args) => page.evaluate(fn, ...args)
-  return { page, appFrame, H, errors }
+  return { page, appFrame, H, errors, failNext: (re) => { failOnce = re } }
 }
 
 // The relay and the app host run on http://127.0.0.1 here, and the chat is https: Chromium's Local Network Access
