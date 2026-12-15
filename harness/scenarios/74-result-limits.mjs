@@ -6,6 +6,9 @@
 //     task gets it as its result);
 //   - results over the hour's bytes → 429 too_many_results;
 //   - results over the bytes a session may hold at once → 429 too_many_results;
+//   - Prefer: images=link counts each image: one past the cap stays inline
+//     (and no Preference-Applied), and so does every image after it, even one
+//     that would fit;
 //   - a task whose app never answers ends with 504 tool_timeout after RESULT_KEEP_MS;
 //   - while the app is away, the alarm deletes a result when it expires
 //     (nothing read it), and its URL answers 404.
@@ -20,6 +23,11 @@ const VARS = {
   RESULTS_PER_HOUR: "3", RESULT_BYTES_PER_HOUR: "2000", RESULT_BYTES_HELD: "1800", RESULT_KEEP_MS: "3000",
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+// Two tiny images in one JSON result.
+const IMG_A = "data:image/png;base64," + Buffer.from([1, 2, 3, 4]).toString("base64")
+const IMG_B = "data:image/gif;base64," + Buffer.from([5, 6, 7, 8]).toString("base64")
+// Over the 1800 bytes a session may hold.
+const IMG_BIG = "data:image/png;base64," + Buffer.alloc(1900, 9).toString("base64")
 
 export default async function () {
   if (!RELAY_IS_LOCAL) return { skip: "boots a second local relay" }
@@ -30,7 +38,7 @@ export default async function () {
     async function session() {
       const c = openRawWs({ base })
       await c.waitOpen()
-      c.send({ type: "register", appId: "as_app_anon", agentsMd: "# limits", tools: [{ path: "/say", description: "replies with the body" }, { path: "/later", description: "202" }, { path: "/hang", description: "never answers" }] })
+      c.send({ type: "register", appId: "as_app_anon", agentsMd: "# limits", tools: [{ path: "/say", description: "replies with the body" }, { path: "/later", description: "202" }, { path: "/hang", description: "never answers" }, { path: "/shots", description: "two images" }, { path: "/bigfirst", description: "a big image, then a small one" }] })
       const { sessionId } = await c.waitFor((m) => m.type === "register_reply" && m.ok)
       c.send({ type: "mint_agent_token", id: "m", label: "limits" })
       const { token } = await c.waitFor((m) => m.type === "mint_agent_token_reply")
@@ -39,6 +47,8 @@ export default async function () {
         if (m.type !== "tool_call") return
         if (m.path === "/say") c.send({ type: "tool_reply", id: m.id, status: 200, body: m.body, headers: { "content-type": "text/plain" } })
         if (m.path === "/later") c.send({ type: "tool_reply", id: m.id, status: 202, taskId: `t-${m.id.slice(0, 8)}` })
+        if (m.path === "/shots") c.send({ type: "tool_reply", id: m.id, status: 200, body: { a: IMG_A, b: IMG_B } })
+        if (m.path === "/bigfirst") c.send({ type: "tool_reply", id: m.id, status: 200, body: { a: IMG_BIG, b: IMG_A } })
       })
       const link = async (text) => {
         const r = await fetch(`${base}/v1/t/${token}/say`, { method: "POST", body: text, headers: { prefer: "return=link" } })
@@ -64,6 +74,23 @@ export default async function () {
     await sleep(200)
     const polled = await fetch(`${base}/v1/t/${s1.token}/_as_tasks/${started.taskId}`)
     a.ok(polled.status === 429 && (await polled.json()).error?.code === "too_many_results", "a task finishing past the cap gets 429 too_many_results as its result")
+
+    // Prefer: images=link: each image is a stored result; past the cap one stays inline.
+    const s5 = await session()
+    for (const t of ["p", "q"]) await s5.link(t)
+    const shots = await fetch(`${base}/v1/t/${s5.token}/shots`, { method: "POST", body: "{}", headers: { prefer: "images=link" } })
+    const sj = await shots.json()
+    a.ok(shots.status === 200 && sj.a.startsWith(`${base}/v1/t/${s5.token}/_as_results/`) && sj.b === IMG_B && !shots.headers.get("preference-applied"),
+      "images=link with room for one more result: the first image is a link, the second stays inline, no Preference-Applied", { sj, applied: shots.headers.get("preference-applied") })
+    const first = await fetch(`${base}${new URL(sj.a).pathname}`)
+    a.ok(first.headers.get("content-type") === "image/png" && Buffer.from(await first.arrayBuffer()).equals(Buffer.from([1, 2, 3, 4])), "…the linked one serves its bytes")
+    // An image the session can't keep stops the linking: the next one stays inline even though it would fit.
+    const s6 = await session()
+    const bf6 = await fetch(`${base}/v1/t/${s6.token}/bigfirst`, { method: "POST", body: "{}", headers: { prefer: "images=link" } })
+    const bfj = await bf6.json()
+    a.ok(bfj.a === IMG_BIG && bfj.b === IMG_A && !bf6.headers.get("preference-applied"), "an image past the limits stops the rest: both stay inline", { bfj })
+    s5.c.close()
+    s6.c.close()
 
     // Bytes: 2000 an hour, per session.
     const s2 = await session()

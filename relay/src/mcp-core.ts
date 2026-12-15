@@ -336,13 +336,46 @@ export function mcpContent(v: Json): Content[] | null {
 // Data-URL images anywhere in a JSON value (a screenshot) → image content,
 // with a placeholder in their place so the base64 isn't repeated as text.
 export function pullImages(v: Json, out: Content[]): Json {
+  return mapImages(v, (mimeType, data) => {
+    out.push({ type: "image", mimeType, data })
+    return `[image ${out.length}, attached]`
+  })
+}
+
+// Each data-URL image anywhere in a JSON value, replaced by what `to` returns
+// for its type and base64 data, in document order. Also the relay's
+// Prefer: images=link (relay-do.ts), so both find the same images. A value
+// nested deeper than MAX_IMAGE_DEPTH is returned as it is, before `to` sees
+// anything: walking it would overflow the stack (a RangeError), and no
+// screenshot sits that deep.
+const MAX_IMAGE_DEPTH = 100
+export function mapImages(v: Json, to: (mimeType: string, data: string) => Json): Json {
+  return nestedDeeper(v, MAX_IMAGE_DEPTH) ? v : mapNested(v, to)
+}
+
+function mapNested(v: Json, to: (mimeType: string, data: string) => Json): Json {
   if (typeof v === "string") {
     const m = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=]+)$/.exec(v)
-    if (!m) return v
-    out.push({ type: "image", mimeType: m[1]!, data: m[2]! })
-    return `[image ${out.length}, attached]`
+    return m ? to(m[1]!, m[2]!) : v
   }
-  if (Array.isArray(v)) return v.map((x) => pullImages(x, out))
-  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, pullImages(x, out)]))
+  if (isRawJson(v)) return v
+  if (Array.isArray(v)) return v.map((x) => mapNested(x, to))
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, mapNested(x, to)]))
   return v
 }
+
+// Whether `v` has arrays or objects nested more than `max` deep. Without
+// recursion, so it's safe on any depth JSON.parse accepts.
+function nestedDeeper(v: Json, max: number): boolean {
+  const todo: [Json, number][] = [[v, 0]]
+  while (todo.length) {
+    const [x, depth] = todo.pop()!
+    if (!x || typeof x !== "object" || isRawJson(x)) continue
+    if (depth >= max) return true
+    for (const y of Array.isArray(x) ? x : Object.values(x)) todo.push([y, depth + 1])
+  }
+  return false
+}
+
+// A number kept as its source text (JSON.rawJSON; relay-do.ts parseExact): a value, not an object to walk.
+const isRawJson = (v: unknown): boolean => (JSON as unknown as { isRawJSON?: (v: unknown) => boolean }).isRawJSON?.(v) ?? false

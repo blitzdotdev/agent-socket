@@ -75,7 +75,7 @@ import { saveFeedback } from "./feedback"
 import { errorResponse, type ErrorCode } from "./errors"
 import { CallCounter, LIMIT_KEY_HEADER, busySeconds } from "./limits"
 import { EventSubs, webhookRequest, webhookUrl } from "./event-hooks"
-import type { Json } from "./mcp-core"
+import { type Json, mapImages } from "./mcp-core"
 import { type EventLog, type EventsFailure, type LoggedEvent, TASK_EVENT, eventParams, failure, isFailure, pollLog, replayLog } from "./events"
 // Source of truth for the framework's "how to call tools" reference card
 // lives in the SDK so the constant doesn't drift between served bytes and
@@ -97,6 +97,8 @@ const MAX_TASKS_PER_SESSION = 100
 // Read results don't count toward MAX_TASKS_PER_SESSION (on a SQLite-backed
 // object, no finished one does); at most that many are kept, oldest read first out.
 const READ_KEEP_MS = 3_600_000
+// Prefer: images=link: images linked per result at most; later ones stay inline.
+const MAX_LINKED_IMAGES = 50
 // UTF-8 bytes of the result body as JSON; also keeps a stored task under the
 // 128 KiB value cap of a key-value-backed Durable Object.
 const MAX_TASK_BODY_BYTES = 64 * 1024
@@ -190,6 +192,7 @@ type ResultRow = {
   content_type: string | null
   bytes: number | null
   link: number
+  at: number | null
   read_at: number | null
   expires: number | null
 }
@@ -835,25 +838,87 @@ export class RelayServer extends Server<Env> {
   // when the agent asked for one or it is over LINK_OVER_BYTES.
   // `inline` (Prefer: return=representation, which /mcp sends) turns the
   // automatic link off: a chat that can't download gets the body.
-  private answer(r: StoredResult, base: string, wantLink: boolean, inline: boolean): Response {
-    if (!this.db || !(wantLink || (!inline && r.body.byteLength > LINK_OVER_BYTES))) return resultResponse(r)
+  // `images` (Prefer: images=link) applies before the automatic link: once
+  // its images are links, a screenshot's JSON is small enough to come inline.
+  private answer(r: StoredResult, base: string, wantLink: boolean, inline: boolean, images = false): Response {
+    let headers: Record<string, string> = {}
+    if (images && this.db && !wantLink) {
+      const linked = this.linkImages(r, base)
+      if (linked) {
+        r = linked.r
+        headers = { ...headers, ...linked.headers }
+      }
+    }
+    if (!this.db || !(wantLink || (!inline && r.body.byteLength > LINK_OVER_BYTES))) return resultResponse(r, headers)
     const kept = this.storable(r)
     // Can't be kept (the session's result limits): a link the agent asked for
     // gets the error; an automatic one gets the body, which is here anyway, so
     // the call's result isn't lost (a retry could repeat the action).
-    if (kept !== r) return resultResponse(wantLink ? kept : r)
+    if (kept !== r) return resultResponse(wantLink ? kept : r, headers)
     const id = generateVerifier()
+    const expires = this.keep(id, r)
+    return linkResponse(base, id, r.status, r.contentType, r.body.byteLength, expires, { ...headers, ...(wantLink ? { "preference-applied": "return=link" } : {}) })
+  }
+
+  // Stores `r` as result `id` (not a task); returns when it expires.
+  private keep(id: string, r: StoredResult): number {
     const now = Date.now()
     const expires = now + this.resultKeepMs()
     this.results().exec("INSERT INTO results (id, task, status, content_type, bytes, at, expires) VALUES (?, 0, ?, ?, ?, ?, ?)", id, r.status, r.contentType, r.body.byteLength, now, expires)
     this.putBody(id, r.body)
-    return linkResponse(base, id, r.status, r.contentType, r.body.byteLength, expires, wantLink ? { "preference-applied": "return=link" } : {})
+    return expires
+  }
+
+  // Prefer: images=link. Each data-URL image in a JSON result (a screenshot,
+  // as /mcp's pullImages finds them) is kept as a result of its own, served
+  // as its exact bytes and image type, and its string becomes that result's
+  // URL; the rest of the JSON is the app's text (numbers keep their source
+  // text). At most MAX_LINKED_IMAGES, and none after the first the session
+  // can't keep (its result limits), so one gallery can't take the hour's
+  // results and which images are kept doesn't depend on their sizes' order:
+  // the rest stay inline, as for an automatic link, and then
+  // Preference-Applied isn't sent, so the agent knows to look. A string that
+  // isn't valid base64 isn't an image: it is left alone.
+  // A task's images get ids from its result (`<taskId>.<stored at>.<n>`, which
+  // no task or result id can be, and a task id the app uses again after the
+  // first expired gets new ones), so a repeated poll stores nothing twice.
+  // null: not JSON, or no image in it was linked.
+  private linkImages(r: StoredResult, base: string, idPrefix?: string): { r: StoredResult; headers: Record<string, string> } | null {
+    if (!isJsonType(r.contentType)) return null
+    let json: Json
+    try { json = parseExact(new TextDecoder().decode(r.body)) } catch { return null }
+    let n = 0, linked = 0, inline = 0
+    const out = mapImages(json, (mimeType, data) => {
+      const original = `data:${mimeType};base64,${data}`
+      const body = base64Bytes(data)
+      if (!body.byteLength) return original
+      const id = idPrefix ? `${idPrefix}.${++n}` : generateVerifier()
+      const url = `${base}/_as_results/${id}`
+      if (inline || linked >= MAX_LINKED_IMAGES) {
+        inline++
+        return original
+      }
+      if (idPrefix && this.results().exec("SELECT 1 FROM results WHERE id = ?", id).toArray().length) {
+        linked++
+        return url
+      }
+      const img: StoredResult = { status: 200, contentType: mimeType, body }
+      if (this.storable(img) !== img) {
+        inline++
+        return original
+      }
+      this.keep(id, img)
+      linked++
+      return url
+    })
+    if (!linked) return null
+    return { r: { ...r, body: utf8(JSON.stringify(out)) }, headers: inline ? {} : { "preference-applied": "images=link" } }
   }
 
   // GET /_as_tasks/<id> (task: true) or /_as_results/<id> on a SQLite-backed object.
-  private serveStored(id: string, task: boolean, base: string, wantLink: boolean, inline = false): Response {
+  private serveStored(id: string, task: boolean, base: string, wantLink: boolean, inline = false, images = false): Response {
     this.purgeResults()
-    const row = this.results().exec<ResultRow>("SELECT task, status, content_type, bytes, link, read_at, expires FROM results WHERE id = ?", id).toArray()[0]
+    const row = this.results().exec<ResultRow>("SELECT task, status, content_type, bytes, link, at, read_at, expires FROM results WHERE id = ?", id).toArray()[0]
     if (!task) {
       if (!row || row.status === null) return errorResponse("not_found", "result unknown or expired", 404)
       this.markRead(id, row)
@@ -861,14 +926,30 @@ export class RelayServer extends Server<Env> {
     }
     if (!row?.task) return errorResponse("not_found", "task unknown", 404, { "x-as-task-state": "unknown" })
     if (row.status === null) return taskPending(id, undefined, this.awayMs())
+    // Prefer: images=link on the poll: the result inline with its images as
+    // links, decided before the automatic link, as for a call.
+    const result = images && !wantLink && !row.link && isJsonType(row.content_type!) ? this.storedOf(id, row) : null
+    const linked = result && this.linkImages(result, base, `${id}.${row.at}`)
     // Handing out the link is the read: the download window is READ_KEEP_MS from now.
-    if (wantLink || row.link || (!inline && row.bytes! > LINK_OVER_BYTES)) {
+    if (!linked && (wantLink || row.link || (!inline && row.bytes! > LINK_OVER_BYTES))) {
       this.markRead(id, row)
       const expires = this.results().exec<{ expires: number }>("SELECT expires FROM results WHERE id = ?", id).one().expires
       return linkResponse(base, id, row.status, row.content_type!, row.bytes!, expires, { "x-as-task-state": "done" })
     }
     this.markRead(id, row)
-    return resultResponse(this.storedOf(id, row), { "x-as-task-state": "done" })
+    if (linked) {
+      const headers = { "x-as-task-state": "done", ...linked.headers }
+      const r = linked.r
+      if (inline || r.body.byteLength <= LINK_OVER_BYTES) return resultResponse(r, headers)
+      // Still over 256 KiB: an automatic link, to one copy kept for every
+      // such poll (or the body, if the session can't keep it).
+      const copy = `${id}.${row.at}.json`
+      const have = this.results().exec<{ expires: number }>("SELECT expires FROM results WHERE id = ?", copy).toArray()[0]
+      if (have) return linkResponse(base, copy, r.status, r.contentType, r.body.byteLength, have.expires, headers)
+      if (this.storable(r) !== r) return resultResponse(r, headers)
+      return linkResponse(base, copy, r.status, r.contentType, r.body.byteLength, this.keep(copy, r), headers)
+    }
+    return resultResponse(result ?? this.storedOf(id, row), { "x-as-task-state": "done" })
   }
 
   private storedOf(id: string, row: ResultRow): StoredResult {
@@ -1479,7 +1560,8 @@ export class RelayServer extends Server<Env> {
     // The worker already buffered (and capped) the body, so returning above
     // without reading it is safe; read it only once the token is known good.
     const body = await req.text()
-    // RFC 7240 preferences (SQLite-backed objects): respond-async, return=link.
+    // RFC 7240 preferences (SQLite-backed objects): respond-async,
+    // return=link, return=representation, images=link.
     const prefer = new Set((req.headers.get("prefer") ?? "").split(",").map((p) => p.split(";")[0]!.trim().toLowerCase()))
     const base = `${url.origin}/v1/t/${tokenStr}`
 
@@ -1525,9 +1607,10 @@ export class RelayServer extends Server<Env> {
     }
     const wantLink = prefer.has("return=link")
     const inline = prefer.has("return=representation")
+    const images = prefer.has("images=link")
     if (userPath.startsWith("/_as_tasks/")) {
       const taskId = userPath.slice("/_as_tasks/".length)
-      if (this.db) return this.serveStored(taskId, true, base, wantLink || url.searchParams.get("as") === "link", inline)
+      if (this.db) return this.serveStored(taskId, true, base, wantLink || url.searchParams.get("as") === "link", inline, images)
       this.purgeResults()
       const task = this.tasks.get(taskId)
       // x-as-task-state tells the relay's own answers apart from the app's
@@ -1652,7 +1735,7 @@ export class RelayServer extends Server<Env> {
     }
 
     const out = await promise
-    return out instanceof Response ? out : this.answer(out, base, wantLink, inline)
+    return out instanceof Response ? out : this.answer(out, base, wantLink, inline, images)
   }
 
   // ── Debug (DEBUG=1 only; worker.ts forwards /_debug/<op>/<sessionId>) ──
@@ -1881,6 +1964,34 @@ function errorResult(code: ErrorCode, message: string, status: number): StoredRe
 
 function utf8(s: string): ArrayBuffer {
   return new TextEncoder().encode(s).buffer as ArrayBuffer
+}
+
+// A data URL's base64 (as mapImages matched it) → its bytes; empty if it isn't valid base64.
+function base64Bytes(data: string): ArrayBuffer {
+  let bin: string
+  try { bin = atob(data) } catch { return new ArrayBuffer(0) }
+  const out = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i)
+  return out.buffer
+}
+
+// JSON.parse, keeping the source text of each number and of each string that
+// can't be an image (JSON.rawJSON, which workerd has), so a re-serialized
+// result differs only where it was changed: no lost digits in a big integer,
+// 1e400, -0 and 1.0 stay as they were, and so do a string's escapes.
+const rawJSON = (JSON as unknown as { rawJSON?: (text: string) => Json }).rawJSON
+function parseExact(text: string): Json {
+  if (!rawJSON) return JSON.parse(text) as Json
+  const keepSource = (_key: string, value: unknown, context?: { source?: string }) =>
+    typeof context?.source === "string" && (typeof value === "number" || (typeof value === "string" && !value.startsWith("data:image/")))
+      ? rawJSON(context.source) : value
+  return JSON.parse(text, keepSource as (key: string, value: unknown) => unknown) as Json
+}
+
+// JSON by its content type (application/json, or a +json type).
+function isJsonType(contentType: string): boolean {
+  const essence = contentType.split(";")[0]!.trim().toLowerCase()
+  return essence === "application/json" || essence.endsWith("+json")
 }
 
 // Never throws: an app reply that can't become a Response (a header value
