@@ -336,13 +336,21 @@ export function mcpContent(v: Json): Content[] | null {
 // Data-URL images anywhere in a JSON value (a screenshot) → image content,
 // with a placeholder in their place so the base64 isn't repeated as text.
 export function pullImages(v: Json, out: Content[]): Json {
+  return mapImages(v, (mimeType, data) => {
+    out.push({ type: "image", mimeType, data })
+    return `[image ${out.length}, attached]`
+  })
+}
+
+// Each data-URL image anywhere in a JSON value, replaced by what `to` returns
+// for its type and base64 data, in document order. Also the relay's
+// Prefer: images=link (relay-do.ts), so both find the same images.
+export function mapImages(v: Json, to: (mimeType: string, data: string) => Json): Json {
   if (typeof v === "string") {
     const m = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=]+)$/.exec(v)
-    if (!m) return v
-    out.push({ type: "image", mimeType: m[1]!, data: m[2]! })
-    return `[image ${out.length}, attached]`
+    return m ? to(m[1]!, m[2]!) : v
   }
-  if (Array.isArray(v)) return v.map((x) => pullImages(x, out))
-  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, pullImages(x, out)]))
+  if (Array.isArray(v)) return v.map((x) => mapImages(x, to))
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, mapImages(x, to)]))
   return v
 }
