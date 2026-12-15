@@ -240,7 +240,7 @@ async function getTask(taskId: string, ref: TaskRef, origin: URL, forward: Forwa
     // long as the app may stay away (a day): past a short reconnect, hand the
     // agent the state as the task's result, and the relay's task id to poll on.
     if (offline && offline.forS >= OFFLINE_HANDBACK_S) {
-      const text = `HTTP 202 — not finished, and the app is offline: this call finishes only if the app reconnects. Tell the user; once the app is back, call task_result with task_id "${ref.task}" for the result.\n${offline.message}`
+      const text = `HTTP 202 — not finished, and the app is offline: this call finishes only if the app reconnects. Tell the user; once the app is back, call task_result with the same link and task_id "${ref.task}" for the result.\n${offline.message}`
       return linkTaskShape(taskId, ref, "completed", { result: { content: [{ type: "text", text }], isError: false }, statusMessage: "The app is offline; the call isn't finished." })
     }
     return linkTaskShape(taskId, ref, "working", { statusMessage: offline?.message ?? "The app is still working on this call (for example, waiting for the user to approve it)." })

@@ -140,6 +140,12 @@ export interface ResumeFrame {
    * without it, it ends none.
    */
   tasks?: string[]
+  /**
+   * The ids of tool calls (tool_call.id) the app is still running, or has a
+   * reply for that it sends after the resume. Relay-made tasks waiting on
+   * any other call end (410 task_lost); without this field, all of them do.
+   */
+  calls?: string[]
 }
 
 // Sent as the first frame on /v1/_ws?session=<sessionId> to end a session the

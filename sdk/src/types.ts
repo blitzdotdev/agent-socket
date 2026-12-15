@@ -86,10 +86,11 @@ export interface ConnectOptions {
    * only where the session's own agent URLs could be stored.
    *
    * `tasks`: the ids of async tasks (a handler's `{ status: 202, taskId }`)
-   * the app still has and will complete. The resume names them, and the
-   * relay ends the session's other app-made tasks (`410 task_lost`): a
+   * the app still has and will complete. With it, the resume names them and
+   * the relay ends the session's other app-made tasks (`410 task_lost`): a
    * restarted app no longer runs them, and their agent would otherwise poll
-   * "still running" for as long as the session lives.
+   * "still running" for as long as the session lives. Without it, this first
+   * resume leaves the earlier instance's tasks alone.
    */
   resume?: { sessionId: string; secret: string; tasks?: string[] }
   /**
@@ -238,13 +239,14 @@ export interface Session {
    * `{ status: 202, taskId }`. The agent's poll on `<URL>/_as_tasks/<taskId>`
    * will then return the supplied status + body.
    *
-   * Fire-and-forget — no reply frame. Throws if the WS is not currently
-   * open, or if taskId is missing. Async tasks survive a resumed
-   * reconnect but not a fresh session; completing a task from a prior
-   * session is a no-op on the relay. A resume names the tasks this session
-   * has started and not completed (and results whose delivery isn't yet
-   * confirmed, which it sends again); the relay ends the app's other tasks
-   * with `410 task_lost`.
+   * Fire-and-forget — no reply frame. While disconnected the result is
+   * kept and sent after the resume. Throws after close(), or if taskId is
+   * missing. Async tasks survive a resumed reconnect but not a fresh
+   * session; completing a task from a prior session is a no-op on the
+   * relay. A resume names the tasks this session has started and not
+   * completed (and results whose delivery isn't yet confirmed, which it
+   * sends again); the relay ends the app's other tasks with
+   * `410 task_lost`.
    */
   completeTask(taskId: string, result?: { status?: number; body?: unknown; headers?: Record<string, string> }): void
   /**

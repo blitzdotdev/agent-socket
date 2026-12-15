@@ -5,7 +5,7 @@
 //   - a result over 256 KiB → a link without asking;
 //   - Prefer: respond-async → 202 at once, with Preference-Applied;
 //   - a task's result as a link: asked for with the call, ?as=link, or over 256 KiB;
-//   - a relay-made task whose app goes away gets 410 task_lost as its result;
+//   - a relay-made task whose app goes away keeps waiting (offline) for the resume;
 //   - /mcp: call {async: true} → an MCP task at once; {result: "link"} → a resource_link (protocol 2025-06-18 on;
 //     the URL as text only before); a screenshot over 256 KiB still comes back as an image (no automatic link);
 //   - a stored result's content-type is capped (502); an app's task id can't be reused (502);
@@ -138,7 +138,7 @@ export default async function () {
   await killWs(sessionId, { holdMs: 60_000 })
   await c.closed
   const p7 = await httpGet(`/v1/t/${token}/_as_tasks/${r7.taskId}`)
-  a.ok(p7.status === 410 && JSON.parse(p7.body).error?.code === "task_lost" && p7.headers.get("x-as-task-state") === "done", "a task whose app went away → its result is 410 task_lost", { status: p7.status, body: p7.body })
+  a.ok(p7.status === 202 && p7.headers.get("x-as-app") === "offline" && p7.headers.get("x-as-task-state") === "pending", "a task whose app went away keeps waiting for the resume (offline)", { status: p7.status, body: p7.body })
 
   // The session's end deletes them all.
   await killWs(sessionId, { end: true })

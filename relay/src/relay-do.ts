@@ -150,10 +150,12 @@ const APP_OFFLINE_MESSAGE =
 // A task that can never finish gets 410 task_lost as its result: unlike
 // 503 app_offline, it tells the agent that polling again won't help.
 // The app resumed without it (it restarted, so whatever ran the task is gone):
-const TASK_LOST_MESSAGE = "The app restarted and no longer has this task, so it will never finish. Call the tool again (if it changes something, check first whether it already did)."
-// The app's socket dropped while the relay waited for the call's reply, which
-// was meant for that socket:
-const CALL_LOST_MESSAGE = "The app's connection dropped while this call was running, so its result can't arrive. Call the tool again (if it changes something, check first whether it already did)."
+const TASK_LOST_MESSAGE = "The app restarted and no longer has this task, so it will never finish. Check whether it already took effect (it may have changed something), then call the tool again if needed."
+// The app's socket dropped while the relay waited for the call's reply, and
+// the app reconnected without the call (or without saying which it has):
+const CALL_LOST_MESSAGE = "The app's connection dropped while this call was running, and the app came back without it, so its result won't come. Check whether it already took effect (it may have changed something), then call the tool again if needed."
+// A resume's `tasks` and `calls`: the relay holds at most this many of either.
+const MAX_REPORTED = 100
 /** Session object → worker: this object holds no session, so the worker may try the old class (worker.ts). */
 export const NO_SESSION_HEADER = "x-as-no-session"
 
@@ -612,11 +614,13 @@ export class RelayServer extends Server<Env> {
       p.resolve(errorResponse(code, message, status))
     }
     this.pending.clear()
-    // Relay-made tasks waiting for a reply on this socket won't get one either.
-    // Their agent polls later, maybe after a resume: a lost socket is
-    // task_lost, not app_offline, which reads as "try again shortly".
-    if (this.db && this.meta) {
-      const failed = code === "app_offline" ? errorResult("task_lost", CALL_LOST_MESSAGE, 410) : errorResult(code, message, status)
+    // Relay-made tasks waiting for a reply keep waiting through a drop: their
+    // agent polls, and the reply can still come after a resume (lateReply
+    // finds it by call id on any socket); the resume says which calls the
+    // app still has (endLostTasks). Not after an oversized frame: the reply
+    // that reset the socket was one of them, and it won't come again.
+    if (this.db && this.meta && code !== "app_offline") {
+      const failed = errorResult(code, message, status)
       for (const { id } of this.results().exec<{ id: string }>("SELECT id FROM results WHERE call IS NOT NULL").toArray()) this.complete(id, failed)
     }
   }
@@ -1120,25 +1124,38 @@ export class RelayServer extends Server<Env> {
         if (parsed && parsed.sessionId === this.sessionId) this.revoke(parsed.verifier)
       }
     }
-    if (Array.isArray(msg.tasks)) this.endLostTasks(msg.tasks)
+    this.endLostTasks(msg.tasks, msg.calls)
     this.send({ type: "register_reply", ok: true, sessionId: this.sessionId, resumeSecret: msg.secret, resumed: true })
     if (this.debug) console.log(`[DO] resumed sessionId=${this.sessionId} tools=${this.reg!.tools.length} tokens=${this.tokens.size}`)
   }
 
-  // A resume names the app's tasks it still has; any other task the app made
-  // can never finish (it restarted, and what ran the task went with it), so
-  // it ends now instead of answering "still running" until RESULT_KEEP_MS.
-  // Relay-made tasks still waiting on a call ended at the drop (failPending).
-  private endLostTasks(reported: unknown[]): void {
-    const has = new Set(reported.filter((t) => typeof t === "string"))
+  // A resume names the app's tasks it still has (`tasks`) and the calls it is
+  // still running or holds a reply for (`calls`). Any other task can never
+  // finish (the app restarted, or the call went with the old socket), so it
+  // ends now instead of answering "still running" until RESULT_KEEP_MS.
+  // Without `tasks` the app's own tasks are left alone (older apps don't
+  // send it). Without `calls` every relay-made task still waiting on a call
+  // ends: such an app's replies were meant for the socket that went.
+  private endLostTasks(tasks: unknown, calls: unknown): void {
+    const ids = (v: unknown) => new Set((Array.isArray(v) ? v : []).slice(0, MAX_REPORTED).filter((t) => typeof t === "string" && TASK_ID_RE.test(t)))
     if (this.db) {
-      const lost = errorResult("task_lost", TASK_LOST_MESSAGE, 410)
-      // `via`: a relay-made task the app took over with its own 202.
-      for (const t of this.results().exec<{ id: string; via: string | null }>("SELECT id, via FROM results WHERE task = 1 AND status IS NULL AND call IS NULL").toArray()) {
-        if (!has.has(t.via ?? t.id)) this.complete(t.id, lost)
+      if (Array.isArray(tasks)) {
+        const has = ids(tasks)
+        const lost = errorResult("task_lost", TASK_LOST_MESSAGE, 410)
+        // `via`: a relay-made task the app took over with its own 202.
+        for (const t of this.results().exec<{ id: string; via: string | null }>("SELECT id, via FROM results WHERE task = 1 AND status IS NULL AND call IS NULL").toArray()) {
+          if (!has.has(t.via ?? t.id)) this.complete(t.id, lost)
+        }
+      }
+      const running = ids(calls)
+      const gone = errorResult("task_lost", CALL_LOST_MESSAGE, 410)
+      for (const t of this.results().exec<{ id: string; call: string }>("SELECT id, call FROM results WHERE call IS NOT NULL").toArray()) {
+        if (!running.has(t.call)) this.complete(t.id, gone)
       }
       return
     }
+    if (!Array.isArray(tasks)) return
+    const has = ids(tasks)
     const body = { error: { code: "task_lost", message: TASK_LOST_MESSAGE } }
     for (const [id, t] of this.tasks) {
       if (t.completed || has.has(id)) continue
