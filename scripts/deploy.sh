@@ -48,6 +48,7 @@ CHECKS
 case "${1:-}" in
   deploy)
     load_env
+    node "$RELAY_DIR/scripts/check-connector-routes.mjs"
     (cd "$RELAY_DIR" && npx wrangler deploy --env production)
     smoke_test
     ;;

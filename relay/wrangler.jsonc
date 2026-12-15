@@ -10,8 +10,10 @@
   // The top level has no routes, so a plain `wrangler deploy` publishes to
   // <name>.<your-subdomain>.workers.dev. Add your own route here, or in an env.
 
-  // Landing + privacy pages. Matching paths are served without running the Worker.
-  "assets": { "directory": "./public" },
+  // Landing + privacy pages, served by the Worker through ASSETS. It runs first
+  // on every request because assets are matched by path alone, whatever the
+  // host: a connector domain (src/connectors.ts) must never get the site.
+  "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": true },
   "durable_objects": {
     "bindings": [
       { "name": "RELAY", "class_name": "RelayServer" },
@@ -94,11 +96,19 @@
         { "tag": "v5", "new_sqlite_classes": ["EventStreams"] }
       ],
       // agentsocket.dev is canonical; aisocket.dev is an alias on the same Worker.
+      // Connector domains (src/connectors.ts) come in through Cloudflare for SaaS
+      // on agentsocket.dev: connect.agentsocket.dev is the fallback origin, and its
+      // route catches an owner's CNAME proxied by their own Cloudflare zone; any
+      // other custom hostname needs its own route, added with its relay/connectors.json
+      // entry (scripts/deploy.sh refuses a deploy where the two differ). Not */*:
+      // a route wins over a Custom Domain on the same host, so */* would take
+      // registry.agentsocket.dev and mail.agentsocket.dev from their Workers.
       "routes": [
         { "pattern": "agentsocket.dev",     "custom_domain": true },
         { "pattern": "www.agentsocket.dev", "custom_domain": true },
         { "pattern": "aisocket.dev",        "custom_domain": true },
-        { "pattern": "www.aisocket.dev",    "custom_domain": true }
+        { "pattern": "www.aisocket.dev",    "custom_domain": true },
+        { "pattern": "connect.agentsocket.dev/*", "zone_name": "agentsocket.dev" }
       ],
       "durable_objects": {
         "bindings": [
@@ -140,7 +150,10 @@
         // 50 webhook subscriptions per link or app session, 600 deliveries a
         // minute each and 600 per session, 5 retries.
         "EVENTS_STREAM": "1",
-        "EVENTS_MAX_STREAMS": "10000"
+        "EVENTS_MAX_STREAMS": "10000",
+        // Serve the hostnames in relay/connectors.json; 404 to any other host
+        // that isn't one of the relay's own (src/connectors.ts).
+        "CONNECTOR_DOMAINS": "on"
       }
     }
   }
