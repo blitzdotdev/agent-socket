@@ -42,12 +42,26 @@ smoke_test() {
 /no-such-route 404
 CHECKS
   done
+  # Headers from relay/public/_headers, now served through the Worker's ASSETS binding.
+  local h
+  h=$(curl -sI https://agentsocket.dev/ | tr -d '\r')
+  echo "$h" | grep -qi '^x-frame-options: DENY' && echo "  ok    / has X-Frame-Options: DENY" || { echo "  FAIL  / lacks X-Frame-Options: DENY"; fail=1; }
+  h=$(curl -sI https://agentsocket.dev/apps/runtime.js | tr -d '\r')
+  { echo "$h" | grep -qi '^cache-control: no-cache' && echo "$h" | grep -qi '^access-control-allow-origin: \*'; } && echo "  ok    /apps/runtime.js: no-cache, CORS *" || { echo "  FAIL  /apps/runtime.js lacks its _headers"; fail=1; }
+  # Each connector hostname (relay/connectors.json): its /mcp answers, and the site isn't served there.
+  for host in $(node -e 'for (const c of require(process.argv[1])) console.log(c.hostname)' "$RELAY_DIR/connectors.json"); do
+    got=$(curl -s -o /dev/null -w "%{http_code}" -X POST -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' -d '{"jsonrpc":"2.0","id":1,"method":"ping"}' "https://$host/mcp")
+    [ "$got" = "200" ] && echo "  ok    https://$host/mcp → 200" || { echo "  FAIL  https://$host/mcp → $got"; fail=1; }
+    got=$(curl -s -o /dev/null -w "%{http_code}" "https://$host/")
+    [ "$got" = "404" ] && echo "  ok    https://$host/ → 404" || { echo "  FAIL  https://$host/ → $got (wanted 404)"; fail=1; }
+  done
   [ "$fail" = "0" ] || { echo "smoke test failed" >&2; return 1; }
 }
 
 case "${1:-}" in
   deploy)
     load_env
+    node "$RELAY_DIR/scripts/check-connector-routes.mjs"
     (cd "$RELAY_DIR" && npx wrangler deploy --env production)
     smoke_test
     ;;

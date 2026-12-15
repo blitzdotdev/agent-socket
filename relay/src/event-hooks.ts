@@ -33,6 +33,7 @@ import type { Env } from "./types"
 import { type Json, RELAY_HOSTS } from "./mcp-core"
 import { envNum, publicUrlProblem } from "./app-manifest"
 import { readBodyCapped } from "./body"
+import { isConnectorHost } from "./connectors"
 import { type CallCounter, busySeconds } from "./limits"
 import { type EventLog, type EventParams, type EventsFailure, type LoggedEvent, failure, occurrence, replayLog } from "./events"
 import { type Published, endStreams, streamObject } from "./event-streams"
@@ -66,7 +67,10 @@ export function webhookUrl(delivery: unknown, env: Env, relayHost: string): stri
   const bad = publicUrlProblem(d?.url, env)
   if (bad) return failure("InvalidParams", `delivery.url ${bad}`)
   const u = new URL(d!.url as string)
-  if (RELAY_HOSTS.has(u.hostname) || u.host === relayHost) return failure("InvalidParams", "delivery.url can't be this relay")
+  // Connector hostnames and the fallback origin are this relay too (connectors.ts).
+  if (RELAY_HOSTS.has(u.hostname) || u.host === relayHost || /(^|\.)(agentsocket|aisocket)\.dev$/.test(u.hostname) || isConnectorHost(env, u.hostname)) {
+    return failure("InvalidParams", "delivery.url can't be this relay")
+  }
   return d!.url as string
 }
 

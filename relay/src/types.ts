@@ -53,6 +53,12 @@ export interface Env {
   FEEDBACK_MAX_DB_BYTES?: string     // past this database size new feedback is refused (2000000000); 0 = no limit
   // The approved apps the generic /mcp serves (app-list.ts): a JSON array that replaces relay/apps.json.
   APPS_JSON?: string
+  // The site (relay/public); the Worker runs before it (worker.ts).
+  ASSETS: Fetcher
+  // Connector domains (connectors.ts): "on" (the hosted relay) serves listed hostnames and refuses other foreign hosts.
+  CONNECTOR_DOMAINS?: string
+  // … and a JSON array that replaces relay/connectors.json.
+  CONNECTORS_JSON?: string
   // Self-hosting: "only" serves the app door alone (/v1/* answers 404; /mcp has no link tools).
   APPS?: string
   // "off": no per-app connector (/apps/<host>/mcp answers 404); the approved apps are reached through /mcp.

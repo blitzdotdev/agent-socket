@@ -9,7 +9,7 @@
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
-    "check": "tsc --noEmit"
+    "check": "tsc --noEmit && node scripts/check-connector-routes.mjs"
   },
   "dependencies": {
     "partyserver": "^0.5.5"

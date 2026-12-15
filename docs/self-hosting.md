@@ -70,6 +70,8 @@ Approving an app means trusting it: only its script is pinned (its manifest's CS
 
 Each setting works alone: without `APPS=only` the same `/mcp` also has the link tools (route `/v1/*` too then); without `DIRECT_APPS=off`, `/apps/<host>/mcp` serves any app host, as agentsocket.dev does.
 
+Connector domains (`relay/connectors.json`, `CONNECTOR_DOMAINS`) are for the hosted relay, which serves owners' hostnames through Cloudflare for SaaS; a self-hosted relay leaves them off and ignores the list.
+
 ### Things to check
 
 - The `ratelimits` `namespace_id`s (`48001` for `/v1/_ws`, `48002` for `/apps/*`) must be unique within your Cloudflare account. Change them if another Worker already uses those numbers. Both limits are per client address and best effort: counted in each Cloudflare location separately.
