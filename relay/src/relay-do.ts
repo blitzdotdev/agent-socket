@@ -97,6 +97,8 @@ const MAX_TASKS_PER_SESSION = 100
 // Read results don't count toward MAX_TASKS_PER_SESSION (on a SQLite-backed
 // object, no finished one does); at most that many are kept, oldest read first out.
 const READ_KEEP_MS = 3_600_000
+// Prefer: images=link: images linked per result at most; later ones stay inline.
+const MAX_LINKED_IMAGES = 50
 // UTF-8 bytes of the result body as JSON; also keeps a stored task under the
 // 128 KiB value cap of a key-value-backed Durable Object.
 const MAX_TASK_BODY_BYTES = 64 * 1024
@@ -838,7 +840,8 @@ export class RelayServer extends Server<Env> {
   // automatic link off: a chat that can't download gets the body.
   // `images` (Prefer: images=link) applies before the automatic link: once
   // its images are links, a screenshot's JSON is small enough to come inline.
-  private answer(r: StoredResult, base: string, wantLink: boolean, inline: boolean, images = false, headers: Record<string, string> = {}): Response {
+  private answer(r: StoredResult, base: string, wantLink: boolean, inline: boolean, images = false): Response {
+    let headers: Record<string, string> = {}
     if (images && this.db && !wantLink) {
       const linked = this.linkImages(r, base)
       if (linked) {
@@ -869,9 +872,13 @@ export class RelayServer extends Server<Env> {
   // Prefer: images=link. Each data-URL image in a JSON result (a screenshot,
   // as /mcp's pullImages finds them) is kept as a result of its own, served
   // as its exact bytes and image type, and its string becomes that result's
-  // URL; the rest of the JSON is the same (re-serialized). An image the
-  // session can't keep (its result limits) stays inline, as for an automatic
-  // link, and then Preference-Applied isn't sent, so the agent knows to look.
+  // URL; the rest of the JSON is the app's text (numbers keep their source
+  // text). At most MAX_LINKED_IMAGES, and none after the first the session
+  // can't keep (its result limits), so one gallery can't take the hour's
+  // results and which images are kept doesn't depend on their sizes' order:
+  // the rest stay inline, as for an automatic link, and then
+  // Preference-Applied isn't sent, so the agent knows to look. A string that
+  // isn't valid base64 isn't an image: it is left alone.
   // A task's images get ids from its result (`<taskId>.<stored at>.<n>`, which
   // no task or result id can be, and a task id the app uses again after the
   // first expired gets new ones), so a repeated poll stores nothing twice.
@@ -879,19 +886,26 @@ export class RelayServer extends Server<Env> {
   private linkImages(r: StoredResult, base: string, idPrefix?: string): { r: StoredResult; headers: Record<string, string> } | null {
     if (!isJsonType(r.contentType)) return null
     let json: Json
-    try { json = JSON.parse(new TextDecoder().decode(r.body)) as Json } catch { return null }
+    try { json = parseExact(new TextDecoder().decode(r.body)) } catch { return null }
     let n = 0, linked = 0, inline = 0
     const out = mapImages(json, (mimeType, data) => {
+      const original = `data:${mimeType};base64,${data}`
+      const body = base64Bytes(data)
+      if (!body.byteLength) return original
       const id = idPrefix ? `${idPrefix}.${++n}` : generateVerifier()
       const url = `${base}/_as_results/${id}`
+      if (inline || linked >= MAX_LINKED_IMAGES) {
+        inline++
+        return original
+      }
       if (idPrefix && this.results().exec("SELECT 1 FROM results WHERE id = ?", id).toArray().length) {
         linked++
         return url
       }
-      const img: StoredResult = { status: 200, contentType: mimeType, body: base64Bytes(data) }
-      if (!img.body.byteLength || this.storable(img) !== img) {
+      const img: StoredResult = { status: 200, contentType: mimeType, body }
+      if (this.storable(img) !== img) {
         inline++
-        return `data:${mimeType};base64,${data}`
+        return original
       }
       this.keep(id, img)
       linked++
@@ -923,7 +937,18 @@ export class RelayServer extends Server<Env> {
       return linkResponse(base, id, row.status, row.content_type!, row.bytes!, expires, { "x-as-task-state": "done" })
     }
     this.markRead(id, row)
-    if (linked) return this.answer(linked.r, base, false, inline, false, { "x-as-task-state": "done", ...linked.headers })
+    if (linked) {
+      const headers = { "x-as-task-state": "done", ...linked.headers }
+      const r = linked.r
+      if (inline || r.body.byteLength <= LINK_OVER_BYTES) return resultResponse(r, headers)
+      // Still over 256 KiB: an automatic link, to one copy kept for every
+      // such poll (or the body, if the session can't keep it).
+      const copy = `${id}.${row.at}.json`
+      const have = this.results().exec<{ expires: number }>("SELECT expires FROM results WHERE id = ?", copy).toArray()[0]
+      if (have) return linkResponse(base, copy, r.status, r.contentType, r.body.byteLength, have.expires, headers)
+      if (this.storable(r) !== r) return resultResponse(r, headers)
+      return linkResponse(base, copy, r.status, r.contentType, r.body.byteLength, this.keep(copy, r), headers)
+    }
     return resultResponse(result ?? this.storedOf(id, row), { "x-as-task-state": "done" })
   }
 
@@ -1948,6 +1973,19 @@ function base64Bytes(data: string): ArrayBuffer {
   const out = new Uint8Array(bin.length)
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i)
   return out.buffer
+}
+
+// JSON.parse, keeping the source text of each number and of each string that
+// can't be an image (JSON.rawJSON, which workerd has), so a re-serialized
+// result differs only where it was changed: no lost digits in a big integer,
+// 1e400, -0 and 1.0 stay as they were, and so do a string's escapes.
+const rawJSON = (JSON as unknown as { rawJSON?: (text: string) => Json }).rawJSON
+function parseExact(text: string): Json {
+  if (!rawJSON) return JSON.parse(text) as Json
+  const keepSource = (_key: string, value: unknown, context?: { source?: string }) =>
+    typeof context?.source === "string" && (typeof value === "number" || (typeof value === "string" && !value.startsWith("data:image/")))
+      ? rawJSON(context.source) : value
+  return JSON.parse(text, keepSource as (key: string, value: unknown) => unknown) as Json
 }
 
 // JSON by its content type (application/json, or a +json type).
