@@ -76,6 +76,17 @@ export default async function () {
     const r3 = await get(t3.taskId)
     a.ok(r3?.status === "completed" && /heard by the next listen/.test(textOf(r3.result)), "and that listen has it", { text: textOf(r3?.result) })
 
+    // Two listens before anything happens (a client retrying the call): the first ends at once, saying the newer one took
+    // its place; the event goes to the newer one.
+    const la = await c.call("counter_listen", { session }, { tasks: true })
+    const lb = await c.call("counter_listen", { session }, { tasks: true })
+    const ra = await get(la.taskId)
+    a.ok(ra?.status === "completed" && /newer listen took this one's place/.test(textOf(ra.result)), "a listen replaced by a newer one completes at once", { ra })
+    await postEvent(site.host, session, { kind: "action", text: "after two listens" })
+    const rb = await get(lb.taskId)
+    a.ok(rb?.status === "completed" && /after two listens/.test(textOf(rb.result)), "and the newer one hears the next event", { rb })
+    a.ok(!/after two listens/.test(textOf((await get(la.taskId))?.result)), "the replaced one doesn't")
+
     const bad = await told(site.host, session, "x")
     a.equal(bad.status, 400, "told needs a seq")
     st = await sessionState(site.host, session)

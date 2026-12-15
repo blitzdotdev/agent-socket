@@ -59,9 +59,9 @@ export const MAX_WAKE_EVENTS = 20
 export type AppEvent = { seq: number; kind: string; data: string; at: number }
 type Meta = { host?: string; paged?: boolean; opened?: boolean; trimmed?: number; unheard?: number }
 // A listen row: until, task; seqs: the wake events it hears (set once it is woken); early: it came before the page's first event
-type ListenData = { until: number; task?: boolean; seqs?: number[]; woken?: boolean; early?: boolean }
+type ListenData = { until: number; task?: boolean; seqs?: number[]; woken?: boolean; early?: boolean; superseded?: boolean }
 // The latest listens kept: an older listen's task may still be read once more after the agent listens again.
-const LISTENS_KEPT = 4
+const LISTENS_KEPT = 20
 
 export type PostResult = { ok: true; seq: number; listening: boolean } | { ok: false; status: number; code: "not_found" | "rate_limited"; message: string; retryAfter?: number }
 export type ListenResult = { ok: true; seq: number } | { ok: false; message: string }
@@ -328,6 +328,8 @@ export class AppSession extends DurableObject<Env> {
     if (owner === null) { this.early = { until, task }; return { ok: true, seq: 0 } }
     if (owner !== host) return { ok: false, message: "no such session: it ended, or the id is wrong. Open the app again." }
     this.sql.exec(`DELETE FROM events WHERE kind = 'listen' AND seq NOT IN (SELECT seq FROM events WHERE kind = 'listen' ORDER BY seq DESC LIMIT ${LISTENS_KEPT - 1})`)
+    // A listen still waiting (the client listened again, as on a retry) ends now: the new one hears what comes next.
+    this.sql.exec("UPDATE events SET data = json_set(data, '$.woken', json('true'), '$.superseded', json('true')) WHERE kind = 'listen' AND coalesce(json_extract(data, '$.woken'), 0) = 0")
     const data: ListenData = { until, task }
     const m = this.meta()
     if (m.unheard) {
@@ -341,6 +343,7 @@ export class AppSession extends DurableObject<Env> {
       this.setMeta({ unheard: waiting[MAX_WAKE_EVENTS] ?? 0 })
     }
     const seq = this.append("listen", JSON.stringify(data))
+    this.answerWaits() // a waiting older listen (one without tasks) ends now too
     return { ok: true, seq }
   }
 
@@ -381,6 +384,7 @@ export class AppSession extends DurableObject<Env> {
     const d = listen ? JSON.parse(listen.data) as ListenData : null
     const pick = (rows: Row[]) => rows.map((r) => ({ seq: r.seq, kind: r.kind, data: r.data, at: r.at }))
     let events: AppEvent[]
+    if (d?.superseded) return [{ seq: listen!.seq, kind: "superseded", data: JSON.stringify({ text: "A newer listen took this one's place: it hears what happens from now on." }), at: Date.now() }]
     if (d?.seqs) events = pick(this.sql.exec<Row>(`SELECT seq, kind, data, at FROM events WHERE seq IN (${d.seqs.map(Number).join(", ")}) AND kind IN (${WAKE_SQL}) ORDER BY seq`).toArray())
     else if (d && !d.woken) return [] // still listening
     // A listen from before this version (woken, no seqs) or one no longer kept: the wake events after it, as before.
