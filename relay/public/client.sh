@@ -49,31 +49,34 @@ done
 echo "HTTP $code"
 cat "$tmp"; echo
 
-# Save the image links (…/_as_results/<id>) found in a JSON result.
-python3 - "$tmp" "$base" "$out" <<'PY'
-import json, sys, os, re, urllib.request
-path, base, out = sys.argv[1:4]
+# Save the image links (…/_as_results/<id>) found in a JSON result, with curl
+# (Cloudflare refuses Python's default HTTP client on agentsocket.dev).
+urls=$(python3 - "$tmp" "$base" <<'PY'
+import json, sys
+path, base = sys.argv[1:3]
 try:
     data = json.load(open(path))
 except Exception:
     sys.exit(0)
-urls = []
 def walk(v):
     if isinstance(v, str) and v.startswith(base + "/_as_results/"):
-        urls.append(v)
+        print(v)
     elif isinstance(v, dict):
         for x in v.values(): walk(x)
     elif isinstance(v, list):
         for x in v: walk(x)
 walk(data)
-if not urls:
-    sys.exit(0)
-os.makedirs(out, exist_ok=True)
-ext = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif"}
-for i, url in enumerate(urls, 1):
-    with urllib.request.urlopen(url) as r:
-        name = os.path.join(out, f"image-{i}.{ext.get(r.headers.get_content_type(), 'bin')}")
-        with open(name, "wb") as f:
-            f.write(r.read())
-    print(f"saved {name}")
 PY
+)
+[ -n "$urls" ] || exit 0
+mkdir -p "$out"
+i=0
+while read -r url; do
+  i=$((i + 1))
+  type=$(curl -sS -o "$out/image-$i" -w '%{content_type}' "$url")
+  case "${type%%;*}" in
+    image/png) ext=png ;; image/jpeg) ext=jpg ;; image/webp) ext=webp ;; image/gif) ext=gif ;; *) ext=bin ;;
+  esac
+  mv "$out/image-$i" "$out/image-$i.$ext"
+  echo "saved $out/image-$i.$ext"
+done <<< "$urls"
