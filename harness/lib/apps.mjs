@@ -140,6 +140,13 @@ export async function postEvent(host, session, event, { origin, raw, ip, base = 
   return { status: res.status, json: await res.json().catch(() => null), headers: res.headers }
 }
 
+/** The page's fallback: it sends these events (their seqs) to the chat itself. Returns {status, json}: json.seqs are the ones no listen took. */
+export async function postFallback(host, session, body, { origin, base = RELAY_HTTP } = {}) {
+  const o = origin === undefined ? sandboxOrigin(`${base}/apps/${host}/mcp`) : origin
+  const res = await fetch(`${base}/apps/${host}/s/${session}/fallback`, { method: "POST", headers: { "content-type": "text/plain;charset=UTF-8", ...(o ? { origin: o } : {}) }, body: JSON.stringify(body) })
+  return { status: res.status, json: await res.json().catch(() => null) }
+}
+
 /** GET a session's state the way its page does. */
 export async function sessionState(host, session, { origin, base = RELAY_HTTP, send = fetch } = {}) {
   const o = origin === undefined ? sandboxOrigin(`${base}/apps/${host}/mcp`) : origin

@@ -19,8 +19,11 @@
 //   so, every call is answered within 40 s (claude.ai gives up at about 45),
 //   and a handler's {status: 202, taskId} is answered at once and finished
 //   later with completeTask(), which posts a "result" event.
-// - posts what the agent should hear to the session's event stream on the relay
-//   when the agent listens, else sends it as ui/message (the person allows it).
+// - posts what the agent should hear to the session's event stream on the relay.
+//   When the agent isn't listening, the relay keeps it for the agent's next
+//   listen; if no listen takes it within waitForListenMs (60 s), the page sends
+//   it as ui/message (the person allows it) and tells the relay, so no listen
+//   returns it too.
 // - tells the host one computed height inline (the card, or the inline app)
 //   and nothing in fullscreen (a measured height grows with the frame), padded
 //   by the host's safe areas.
@@ -69,6 +72,11 @@ export interface AppOptions extends ConnectOptions {
    * value otherwise). Runs after boot() when the person clicks Continue on a card.
    */
   restore?: (state: unknown) => void | Promise<void>
+  /**
+   * Inside a host: how long (ms) an event the agent wasn't listening for waits for the agent's next listen, which returns
+   * it. After that it goes to the chat as a message the person allows (ui/message). Default 60000.
+   */
+  waitForListenMs?: number
 }
 
 export interface AppResult { status?: number; body?: unknown }
@@ -99,6 +107,8 @@ const LISTEN_REFRESH_MS = 30_000
 const WAKE_KINDS = new Set(["opened", "action", "message", "result"])
 const MAX_EVENT_TEXT = 4000  // the relay's cap on an event's text
 const SAVE_AFTER_CALL_MS = 1000
+const WAIT_FOR_LISTEN_MS = 60_000
+const MAX_HELD = 100  // the relay's cap on one fallback
 
 /** Opens the app through the door the page is in. */
 export async function connect(opts: AppOptions): Promise<App> {
@@ -199,6 +209,8 @@ async function mcpHost(opts: AppOptions): Promise<{ host: Host; init: Init } | n
 // ── The page inside an MCP Apps host ────────────────────────────────────────────
 
 type Phase = "card" | "opening" | "booting" | "open" | "failed"
+// An event the relay keeps for the agent's next listen: what the page would send as ui/message.
+interface Held { seq: number; text: string; data: unknown }
 interface FromTool { session?: string; options?: Record<string, unknown>; app?: { name?: string; title?: string }; card?: Card; events?: string }
 
 const CSS = `
@@ -251,6 +263,9 @@ class McpAppDoor implements McpApp {
   private saving: Promise<boolean> = Promise.resolve(false)
   // The revision of the kept work this card last wrote or continued from (null: neither yet).
   private rev: string | null = null
+  // Events no listen has taken yet, and when they go as ui/message.
+  private held: Held[] = []
+  private heldTimer: ReturnType<typeof setTimeout> | undefined
   private root!: HTMLElement
   private el = (cls: string) => this.root.querySelector(`.${cls}`) as HTMLElement
 
@@ -463,6 +478,10 @@ class McpAppDoor implements McpApp {
         host.reply(m.id, {})
         return
       case "ui/resource-teardown":
+        // Held events send no message: the relay keeps them for the agent's next listen.
+        clearTimeout(this.heldTimer)
+        this.heldTimer = undefined
+        this.held = []
         void this.queueSave(true).catch(() => false).then(() => this.opts.teardown?.()).catch(() => {}).then(() => host.reply(m.id, {}))
         return
       default:
@@ -570,11 +589,15 @@ class McpAppDoor implements McpApp {
     await this.h.host.request("ui/update-model-context", { content: [{ type: "text", text }] }).catch(() => {})
   }
 
-  /** Posts an event to the session's stream; a wake event the agent won't hear by it goes as ui/message. */
+  /**
+   * Posts an event to the session's stream. A wake event the agent isn't listening for waits for its next listen (held),
+   * and one the relay didn't take goes as ui/message at once.
+   */
   private async post(kind: string, text: string | undefined, data?: unknown): Promise<void> {
     // Data that can't go as JSON (a BigInt, a cycle, a throwing toJSON) is sent as the reason instead.
     try { JSON.stringify(data) } catch (e) { data = { error: `can't be sent as JSON: ${String((e as { message?: string })?.message ?? e)}` } }
     let heard = false
+    let seq: number | null = null
     if (text !== undefined && text.length > MAX_EVENT_TEXT) text = text.slice(0, MAX_EVENT_TEXT - 1) + "…"
     if (this.from.events) {
       const send = (d: unknown) => fetch(`${this.from.events}/event`, {
@@ -585,18 +608,51 @@ class McpAppDoor implements McpApp {
         let res = await send(data)
         // Over the relay's event cap (64 KiB): say so rather than lose the event.
         if (res.status === 413) res = await send({ tooLarge: true, note: "The data was over the relay's event size limit; ask the app for it in parts." })
-        const j = await res.json() as { listening?: boolean }
-        if (res.ok) { heard = !!j.listening; this.setListening(!!j.listening) }
+        const j = await res.json() as { seq?: number; listening?: boolean }
+        if (res.ok) {
+          heard = !!j.listening
+          this.setListening(heard)
+          if (typeof j.seq === "number") seq = j.seq
+        }
       } catch { /* the relay is out of reach: the message below still goes */ }
     }
+    // Without ui/message (or text), what the agent didn't hear waits on the relay for its next listen.
     if (heard || !WAKE_KINDS.has(kind) || !this.caps.message || text === undefined) return
+    if (seq === null) return this.message([{ seq: 0, text, data }])
+    this.held.push({ seq, text, data })
+    // The first held event starts the wait; a full batch goes at once.
+    const full = this.held.length >= MAX_HELD
+    if (this.heldTimer !== undefined && !full) return
+    clearTimeout(this.heldTimer)
+    this.heldTimer = setTimeout(() => void this.sendHeld(), full ? 0 : this.opts.waitForListenMs ?? WAIT_FOR_LISTEN_MS)
+  }
+
+  // No listen took the held events in time: the relay says which of them still need to reach the agent (and no
+  // listen returns those after this), and they go as one ui/message.
+  private async sendHeld(): Promise<void> {
+    this.heldTimer = undefined
+    const held = this.held.splice(0)
+    if (!held.length) return
+    let unheard = held
+    try {
+      const res = await fetch(`${this.from.events}/fallback`, { method: "POST", headers: { "content-type": "text/plain" }, body: JSON.stringify({ seqs: held.map((e) => e.seq) }) })
+      if (res.ok) {
+        const seqs = ((await res.json()) as { seqs?: number[] }).seqs ?? []
+        unheard = held.filter((e) => seqs.includes(e.seq))
+      }
+    } catch { /* the relay is out of reach: they all go */ }
+    if (unheard.length) await this.message(unheard)
+  }
+
+  private async message(events: Held[]): Promise<void> {
     // Images (data URLs, or image blocks of MCP's tool-result shape) would land in the person's message box as
     // base64: a placeholder instead.
     const noImages = (_k: string, v: unknown) =>
       typeof v === "string" && v.startsWith("data:") ? "[image]"
       : v && typeof v === "object" && (v as { type?: unknown }).type === "image" && typeof (v as { data?: unknown }).data === "string" ? "[image]" : v
-    const shown = data === undefined ? "" : ` ${JSON.stringify(data, noImages).slice(0, 2000)}`
-    const full = `[${this.title}${this.session ? ` ${this.session}` : ""}] ${text}${shown}`
+    const line = (e: Held) => `${e.text}${e.data === undefined ? "" : ` ${JSON.stringify(e.data, noImages).slice(0, 2000)}`}`
+    const head = `[${this.title}${this.session ? ` ${this.session}` : ""}]`
+    const full = events.length === 1 ? `${head} ${line(events[0]!)}` : `${head}\n${events.map((e) => `- ${line(e)}`).join("\n")}`
     // The spec's content is one block; a host that wants a list gets one on the second try.
     const send = (content: unknown) => this.h.host.request("ui/message", { role: "user", content }, 120_000)
     await send({ type: "text", text: full }).catch(() => send([{ type: "text", text: full }])).catch(() => {})

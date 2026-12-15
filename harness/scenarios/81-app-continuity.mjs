@@ -30,7 +30,7 @@ const APP = `(async () => {
   const delays = []
   const show = () => { if (el) el.textContent = "total " + total }
   const native = (text) => ({ content: [{ type: "text", text }, { type: "image", data: "${PNG}", mimeType: "image/png" }] })
-  const app = await AgentSocket.connect({ baseUrl: "https://agentsocket.dev", appId: "keeper", agentsMd: "# Keeper",
+  const app = await AgentSocket.connect({ baseUrl: "https://agentsocket.dev", appId: "keeper", agentsMd: "# Keeper", waitForListenMs: 500,
     tools: [
       { path: "/add", description: "Adds n.", handler: ({ body }) => { total += JSON.parse(body).n; show(); return native("total " + total + "\\nadded " + JSON.parse(body).n) } },
       { path: "/shot_later", description: "An image, later.", handler: () => { setTimeout(() => app.completeTask("k2", { body: native("shot done") }), 200); return { status: 202, taskId: "k2" } } },
@@ -71,15 +71,17 @@ export default async function () {
     const card = await f.evaluate(() => ({ full: document.documentElement.classList.contains("as-mode-full"), card: document.documentElement.classList.contains("as-mode-card"),
       shown: document.querySelector(".as-card").offsetHeight > 0, cont: document.querySelector(".as-continue").offsetHeight > 0, label: document.querySelector(".as-open").textContent }))
     a.ok(card.full && card.card && card.shown && !card.cont && card.label === "Open", "in the side panel before Open: the card shows, no Continue (nothing kept yet)", { card })
+    const session = opened.structuredContent.session
+    const t0 = await c.call("keeper_listen", { session }, { tasks: true })
     await f.click(".as-open")
     await until(() => f.evaluate(() => document.querySelector(".as-app").textContent === "total 0"), "the app booted", 10_000)
+    await until(async () => (await c.modern("tasks/get", { taskId: t0.taskId })).json?.result?.status === "completed", "the opened event", 10_000)
     a.equal(await f.evaluate(() => document.documentElement.classList.contains("as-mode-card")), false, "booted in the side panel: the app, not the card")
 
     const add = await chat.H(() => window.H.call("tools/call", { name: "add", arguments: { n: 5 } }))
     a.ok(!add.result?.isError && add.result?.content?.[0]?.text === "total 5\nadded 5" && add.result.content[1]?.type === "image" && add.result.content[1].data === PNG,
       "a reply in MCP's tool-result shape reaches the agent as it is: text as text, the image as an image", { add: add.result })
 
-    const session = opened.structuredContent.session
     const t = await c.call("keeper_listen", { session }, { tasks: true })
     await sleep(1600) // add's own save is done: only the 202's completion can keep what it changes
     await chat.H(() => window.H.call("tools/call", { name: "later", arguments: {} }))
@@ -89,7 +91,7 @@ export default async function () {
     a.ok(/result: Task k1 finished \(status 200\)\nlater done/.test(text) && !text.includes(PNG) && got.result.content.some((x) => x.type === "image" && x.data === PNG),
       "a later result in MCP's shape: its text as text and its image as an image in the wake", { text })
 
-    // Kept a second after the 202 finished too; nobody listens now, so the action goes by ui/message, without the base64.
+    // Kept a second after the 202 finished too; nobody listens now, so after the page's wait (500 ms here) the action goes by ui/message, without the base64.
     await sleep(1600)
     const kept = () => f.evaluate(async () => (await (await caches.open("agent-socket-apps")).match("https://agent-socket.invalid/apps/keeper/state"))?.json())
     a.equal(await kept(), { total: 6 }, "kept after the 202 call finished: total 6")

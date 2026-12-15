@@ -8,13 +8,15 @@
 //
 //   POST /apps/<host>/mcp                    MCP, both eras (mcp-core.ts):
 //        open_<name> (or the manifest's open.name)   makes a session; _meta.ui names the loader
-//        <name>_listen {session}              an MCP task that completes on a wake event, else a wait
+//        <name>_listen {session}              what came since the last listen at once, else an MCP task that
+//                                             completes on a wake event, else a wait
 //        resources/list, resources/read       ui://<name>/app: the loader, with _meta.ui.csp and .domain
 //        tasks/get, tasks/update, tasks/cancel
 //        events/* (2026-07-28)                app.event {session}: the listen tool's wake events by the
 //                                             Events extension (poll, webhook, stream; events.ts)
 //   POST /apps/<host>/s/<session>/event      the page posts {kind, text?, data?} (text/plain JSON)
 //   GET  /apps/<host>/s/<session>/state      the page asks {listening}
+//   POST /apps/<host>/s/<session>/fallback   the page sends {seqs} as a chat message: which no listen took yet
 //   GET  /apps/<host>/script.js              an approved app's script, pinned (below)
 //   GET  /apps/runtime.js                     the SDK's MCP App transport, a static asset (relay/public)
 //
@@ -58,6 +60,9 @@ const SESSION_RE = /^ass\.[A-Za-z0-9_-]{40,800}$/
 const MAX_OPTIONS_BYTES = 8 * 1024
 const AGENTS_MD_IN_RESULT = 4096
 const MAX_EVENT_TEXT = 4000
+// The page's fallback: the seqs of the events it sends as a chat message (more than a minute's events: APP_EVENTS_PER_MIN).
+const MAX_FALLBACK_SEQS = 100
+const MAX_FALLBACK_BYTES = 4096
 // A listen task: completes on a wake event, or after LISTEN_MAX_MS with "nothing yet"; then kept an hour.
 const LISTEN_PREFIX = "asl"
 const LISTEN_MAX_MS = 2 * 3_600_000
@@ -66,7 +71,7 @@ const LISTEN_TTL_MS = LISTEN_MAX_MS + 3_600_000
 /** connector: the request came to a connector domain (connectors.ts), which serves only its own apps' pages. */
 export async function handleApps(req: Request, env: Env, connector?: Connector): Promise<Response> {
   const url = new URL(req.url)
-  const m = url.pathname.match(/^\/apps\/([^/]+)\/(?:(mcp)|(script\.js)|s\/([^/]+)\/(event|state))$/)
+  const m = url.pathname.match(/^\/apps\/([^/]+)\/(?:(mcp)|(script\.js)|s\/([^/]+)\/(event|state|fallback))$/)
   if (!m) return errorResponse("not_found", "no route: app mode is /apps/<host>/mcp", 404)
   const host = m[1]!
   if (!appOrigin(host, env)) return errorResponse("not_found", `not an app host: ${host.slice(0, 80)} (a lowercase domain name, like example.com)`, 404)
@@ -92,7 +97,7 @@ export async function handleApps(req: Request, env: Env, connector?: Connector):
   // An approved app's page may also run under /mcp's connector URL (its own origin there); on a connector domain, only there.
   const origins = connector ? [] : await pageOrigins(serverUrl, env)
   if (approved) origins.push(...await pageOrigins(`${url.origin}/mcp`, env))
-  return pageEndpoint(req, env, host, session, m[5] as "event" | "state", [...new Set(origins)])
+  return pageEndpoint(req, env, host, session, m[5] as "event" | "state" | "fallback", [...new Set(origins)])
 }
 
 // The MCP Apps hosts whose page origin we know, as a function of the connector
@@ -229,7 +234,7 @@ function tools(app: App): object[] {
       name: app.listen,
       title: `Listen to ${man.title}`,
       description: `Hear what happens in ${man.title} without holding your turn: the person opening it, their actions and messages, and the results of long tool calls. ` +
-        `Where the chat supports MCP tasks it returns at once as a background task: end your turn, and it wakes you when something happens. Call it again after each answer to keep listening. ` +
+        `Where the chat supports MCP tasks it returns at once as a background task: end your turn, and it wakes you when something happens. Call it again after each answer to keep listening; what happened since your last listen comes back at once. ` +
         `Without MCP tasks it waits up to ${Math.round(app.waitMs / 1000)} s and says so.`,
       inputSchema: { type: "object", properties: { session: { type: "string", description: `The session id ${man.open.name} returned.` } }, required: ["session"], additionalProperties: false },
       annotations: { readOnlyHint: true },
@@ -280,7 +285,7 @@ async function answer(m: Rpc, app: App): Promise<object> {
       const events = await appSession(app.env, session).wake(app.host, after, made)
       if (!events) return rpcError(id, -32602, `this listen task's session ended: open ${app.man.title} again`)
       const shape = (status: "working" | "completed", extra: object) => rpcResult(id, { resultType: "complete", ...taskShape(taskId, created, status, LISTEN_TTL_MS, extra) })
-      if (events.length) return shape("completed", { statusMessage: `Something happened in ${app.man.title}`, result: eventsResult(app, session, events) })
+      if (events.length) return shape("completed", { statusMessage: events[0]!.kind === "replaced" ? "Replaced by a newer listen" : `Something happened in ${app.man.title}`, result: eventsResult(app, session, events) })
       if (Date.now() - created >= LISTEN_MAX_MS) {
         return shape("completed", { statusMessage: "Nothing for a while", result: { content: [text(`Nothing happened in ${app.man.title} for ${LISTEN_MAX_MS / 3_600_000} hours. Call ${app.listen} again to keep listening.`)], structuredContent: { events: [] } } })
       }
@@ -302,7 +307,7 @@ async function openTool(app: App, options: object): Promise<object> {
     content: [text(
       `${man.title} is open as a card in the chat (session ${session}); it starts when the person clicks Open on the card. ` +
       `Ask the person to click Open, then call ${app.listen} {"session": "${session}"} and end your turn: it wakes you when the app is open, with no second message from the person. ` +
-      `Then use the app through the page's own tools: list_widget_tools, then call_widget_tool. After each answer, call ${app.listen} again to hear what the person does in the app. ` +
+      `Then use the app through the page's own tools: list_widget_tools, then call_widget_tool. After each answer, call ${app.listen} again to hear what the person does in the app (what happened since your last listen comes back at once). ` +
       `The card stays where it was opened in the chat; if the person can't find it later, calling ${man.open.name} again shows a fresh card at the end. ` +
       `If this chat shows no card, the app can't run here.\n\nAbout ${man.title} (from the app):\n${md}`)],
     structuredContent: { session, options, app: { name: man.name, title: man.title }, card: man.card, events: `${app.relay}/apps/${host}/s/${session}` },
@@ -316,17 +321,17 @@ async function listenTool(app: App, args: { [k: string]: Json }, task: boolean):
   if (typeof session !== "string" || made === null) return toolError(`session must be the session id ${man.open.name} returned.`)
   const stub = appSession(env, session)
   const now = Date.now()
+  // What came while nobody listened comes back at once, with or without tasks.
+  const r = await stub.listen(host, now + (task ? LISTEN_MAX_MS : app.waitMs), task)
+  if (!r.ok) return toolError(r.message)
+  if (r.events) return eventsResult(app, session, r.events)
   if (task) {
-    const r = await stub.listen(host, now + LISTEN_MAX_MS, true)
-    if (!r.ok) return toolError(r.message)
     // No host: the sealed session id carries it, and tasks/get checks it (a shorter id for long hosts).
     const taskId = await sealTaskId(LISTEN_PREFIX, [session, r.seq, now], key)
     return { resultType: "task", ...taskShape(taskId, now, "working", LISTEN_TTL_MS, { statusMessage: `Listening to ${man.title}` }) }
   }
   // No tasks: hold the call and wait on a WebSocket to the session's object,
   // which answers the moment a wake event is written (and sleeps meanwhile).
-  const r = await stub.listen(host, now + app.waitMs, false)
-  if (!r.ok) return toolError(r.message)
   const events = await waitForWake(stub, host, r.seq, made, app.waitMs)
   if (!events) return toolError("This session ended. Open the app again.")
   if (events.length) return eventsResult(app, session, events)
@@ -340,6 +345,10 @@ const resourceOf = (app: App) => ({ uri: app.uri, name: app.man.title, title: ap
 
 // The wake events as a tool result: one line each, images in results as image content.
 function eventsResult(app: App, session: string, events: AppEvent[]): object {
+  // A listen a newer one replaced: that one returned what happened.
+  if (events[0]?.kind === "replaced") {
+    return { content: [text(`A newer ${app.listen} call on session ${session} returned what happened in ${app.man.title} since this one started. Nothing to do for this one.`)], structuredContent: { events: [], replaced: true } }
+  }
   const images: Content[] = []
   const lines = events.map((e) => {
     const d = JSON.parse(e.data) as { text?: Json; data?: Json }
@@ -356,7 +365,7 @@ function eventsResult(app: App, session: string, events: AppEvent[]): object {
     return `- ${hms(e.at)} ${e.kind}: ${typeof d.text === "string" ? d.text : ""}${extra}`
   })
   return {
-    content: [text(`From ${app.man.title} (session ${session}):\n${lines.join("\n")}${events.length >= MAX_WAKE_EVENTS ? `\n(only the first ${MAX_WAKE_EVENTS} events are shown)` : ""}\n\nCall ${app.listen} again to keep listening.`), ...images.slice(0, 4)],
+    content: [text(`From ${app.man.title} (session ${session}):\n${lines.join("\n")}${events.length >= MAX_WAKE_EVENTS ? `\n(at most ${MAX_WAKE_EVENTS} at a time: the next ${app.listen} returns any more at once)` : ""}\n\nCall ${app.listen} again to keep listening.`), ...images.slice(0, 4)],
     structuredContent: { events: events.map((e) => ({ seq: e.seq, kind: e.kind, at: new Date(e.at).toISOString(), ...(JSON.parse(e.data) as object) })) },
   }
 }
@@ -570,7 +579,7 @@ export function loaderHtml(man: Manifest, relay: string, src: string): string {
 
 // ── The page's endpoints ─────────────────────────────────────────────────
 
-async function pageEndpoint(req: Request, env: Env, host: string, session: string, what: "event" | "state", allowed: string[]): Promise<Response> {
+async function pageEndpoint(req: Request, env: Env, host: string, session: string, what: "event" | "state" | "fallback", allowed: string[]): Promise<Response> {
   // A form or a script on any other site could post here (text/plain needs no
   // preflight), so the origin is checked, not only left to the browser.
   const origin = req.headers.get("origin")
@@ -583,6 +592,20 @@ async function pageEndpoint(req: Request, env: Env, host: string, session: strin
     if (listening === null) return errorResponse("not_found", "no such session (it ended, or the id is wrong)", 404, cors)
     if (listening === "busy") return errorResponse("rate_limited", `the relay is busy: retry in ${busySeconds()} s`, 429, { ...cors, "retry-after": String(busySeconds()) })
     return Response.json({ listening }, { headers: { ...cors, "cache-control": "no-store" } })
+  }
+  if (what === "fallback") {
+    if (req.method !== "POST") return errorResponse("not_found", "POST only", 405, { ...cors, allow: "POST" })
+    const raw = req.body ? await readBodyCapped(req.body, MAX_FALLBACK_BYTES) : new ArrayBuffer(0)
+    if (!raw) return errorResponse("body_too_large", `at most ${MAX_FALLBACK_BYTES} bytes`, 413, cors)
+    let seqs: unknown
+    try { seqs = (JSON.parse(new TextDecoder().decode(raw)) as { seqs?: unknown })?.seqs } catch { /* answered below */ }
+    if (!Array.isArray(seqs) || !seqs.length || seqs.length > MAX_FALLBACK_SEQS || !seqs.every((s) => Number.isSafeInteger(s) && s > 0)) {
+      return errorResponse("protocol_error", `the body must be JSON {"seqs": [the events' seqs]}, 1-${MAX_FALLBACK_SEQS} of them`, 400, cors)
+    }
+    const sent = await stub.fallback(host, seqs as number[])
+    if (sent === null) return errorResponse("not_found", "no such session (it ended, or the id is wrong)", 404, cors)
+    if (sent === "busy") return errorResponse("rate_limited", `the relay is busy: retry in ${busySeconds()} s`, 429, { ...cors, "retry-after": String(busySeconds()) })
+    return Response.json({ seqs: sent }, { headers: cors })
   }
   if (req.method !== "POST") return errorResponse("not_found", "POST only", 405, { ...cors, allow: "POST" })
   const max = envNum(env.APP_EVENT_MAX_BYTES, 65536) || 1024 * 1024

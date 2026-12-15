@@ -1,7 +1,9 @@
 // 70-app-mode — apps inside an AI chat, the relay's side (relay/src/apps.ts):
 // the manifest (fetch, validation, cache), /apps/<host>/mcp in both eras, the
 // open tool making a session, the listen tool as an MCP task (working, then
-// completed by a page event) and as a wait without tasks, the loader with its
+// completed by a page event) and as a wait without tasks, the events that came
+// while nobody listened (the next listen returns them at once, once; the
+// page's fallback takes them out), a listen a newer one replaced, the loader with its
 // CSP and page domain, the page's event endpoint (origin check, CORS, caps,
 // limits, the rolling window), new sessions per address, and sessions deleted
 // by their alarm.
@@ -9,7 +11,7 @@
 
 import { Assert } from "../lib/assert.mjs"
 import { RELAY_HTTP, needsDebug } from "../lib/relay.mjs"
-import { serveApp, goodManifest, appClient, postEvent, sessionState, sandboxOrigin, textOf, sleep } from "../lib/apps.mjs"
+import { serveApp, goodManifest, appClient, postEvent, postFallback, sessionState, sandboxOrigin, textOf, sleep } from "../lib/apps.mjs"
 
 export default async function () {
   const skip = await needsDebug()
@@ -136,6 +138,11 @@ export default async function () {
     a.equal(st.json?.listening, false, "after a wake event: not listening (the page uses ui/message)")
     const unheard = await postEvent(counter.host, session, { kind: "action", text: "pressed +" })
     a.equal(unheard.json?.listening, false, "an event while nobody listens says so")
+    // ── The gap between two listens: the next listen returns what came meanwhile, at once ──
+    const gap = await c.call("counter_listen", { session }, { tasks: true })
+    a.ok(gap.resultType !== "task" && /action: pressed \+/.test(textOf(gap)) && gap.structuredContent?.events?.map((e) => e.text).join() === "pressed +",
+      "the next listen (tasks offered) returns the event that came while nobody listened, at once, not as a task", { gap })
+    a.equal((await sessionState(counter.host, session)).json?.listening, false, "a listen that returned at once doesn't listen on")
     a.ok((await c.modern("tasks/cancel", { taskId: task.taskId })).json?.error?.message?.includes("can't be cancelled"), "tasks/cancel → an error")
     a.equal((await c.modern("tasks/update", { taskId: task.taskId })).json?.result?.resultType, "complete", "tasks/update → acknowledged")
     a.equal((await c.modern("tasks/get", { taskId: "asl." + "A".repeat(60) })).json?.error?.code, -32602, "a forged listen task id → -32602")
@@ -147,6 +154,8 @@ export default async function () {
 
     // A result event (an async page tool call that finished) wakes a new listen, with its data.
     const t2 = await c.call("counter_listen", { session }, { tasks: true })
+    a.ok(t2.resultType === "task" && (await c.modern("tasks/get", { taskId: t2.taskId })).json?.result?.status === "working",
+      "the listen after that is a working task: the event isn't returned twice", { t2 })
     await postEvent(counter.host, session, { kind: "result", text: "task t1 finished", data: { taskId: "t1", status: 200, body: { count: 9 } } })
     const g3 = (await c.modern("tasks/get", { taskId: t2.taskId })).json?.result
     a.ok(g3?.status === "completed" && /result: task t1 finished \{"taskId":"t1","status":200,"body":\{"count":9\}\}/.test(textOf(g3.result)), "a result event completes the next listen, data included", { text: textOf(g3?.result) })
@@ -165,6 +174,40 @@ export default async function () {
     const heard = await during
     const latency = Date.now() - posted
     a.ok(/message: hello from the page/.test(textOf(heard)) && latency < 400, "an event during the wait returns it at once (the session object answers the waiting socket; no 1 s polling)", { latency, text: textOf(heard) })
+    // Without tasks too, the next listen returns what came in the gap at once, and only once.
+    await postEvent(counter.host, session, { kind: "message", text: "in the gap" })
+    t0 = Date.now()
+    const gapWait = await c.call("counter_listen", { session })
+    a.ok(/message: in the gap/.test(textOf(gapWait)) && !/hello from the page/.test(textOf(gapWait)) && Date.now() - t0 < 1000, "without tasks: the next listen returns the gap's event at once", { took: Date.now() - t0, text: textOf(gapWait) })
+    t0 = Date.now()
+    const after2 = await c.call("counter_listen", { session })
+    a.ok(/didn't offer MCP tasks/.test(textOf(after2)) && Date.now() - t0 >= 1300, "and the listen after it waits: the event isn't returned twice", { text: textOf(after2) })
+
+    // ── The page's fallback: events it sends to the chat itself no listen returns ──
+    const fb = (await postEvent(counter.host, session, { kind: "action", text: "sent by message" })).json
+    const fbTaken = (await postEvent(counter.host, session, { kind: "action", text: "taken by a listen" })).json
+    a.ok(fb?.listening === false && fbTaken?.listening === false, "two events while nobody listens")
+    let fr = await postFallback(counter.host, session, { seqs: [fb.seq] })
+    a.ok(fr.status === 200 && JSON.stringify(fr.json) === JSON.stringify({ seqs: [fb.seq] }), "fallback of an event no listen took: the page sends it", { fr })
+    a.equal((await postFallback(counter.host, session, { seqs: [fb.seq] })).json, { seqs: [] }, "a second fallback of it: nothing to send again")
+    const fbListen = await c.call("counter_listen", { session }, { tasks: true })
+    const fbTexts = fbListen.structuredContent?.events?.map((e) => e.text) ?? []
+    a.ok(fbListen.resultType !== "task" && fbTexts.join() === "taken by a listen", "the next listen returns the other event, not the one sent by message", { fbTexts })
+    a.equal((await postFallback(counter.host, session, { seqs: [fbTaken.seq] })).json, { seqs: [] }, "fallback of an event a listen took: nothing to send")
+    a.equal((await postFallback(counter.host, session, { seqs: [fbTaken.seq] }, { origin: "https://evil.example.org" })).status, 403, "fallback from another origin → 403")
+    for (const bad of [{}, { seqs: [] }, { seqs: ["1"] }, { seqs: [0] }, { seqs: Array.from({ length: 101 }, (_, i) => i + 1) }]) {
+      a.equal((await postFallback(counter.host, session, bad)).status, 400, `fallback with ${JSON.stringify(bad).slice(0, 40)} → 400`)
+    }
+
+    // ── A listen a newer one replaced gets nothing: the newer one returns the event ──
+    const older = await c.call("counter_listen", { session }, { tasks: true })
+    const newer = await c.call("counter_listen", { session }, { tasks: true })
+    await postEvent(counter.host, session, { kind: "action", text: "one event, two listens" })
+    const gNewer = (await c.modern("tasks/get", { taskId: newer.taskId })).json?.result
+    const gOlder = (await c.modern("tasks/get", { taskId: older.taskId })).json?.result
+    a.ok(gNewer?.status === "completed" && /one event, two listens/.test(textOf(gNewer.result)), "the newer listen returns the event", { gNewer })
+    a.ok(gOlder?.status === "completed" && !/one event, two listens/.test(textOf(gOlder.result)) && gOlder.result.structuredContent?.replaced === true && /Nothing to do/.test(textOf(gOlder.result)),
+      "the listen it replaced completes with a note, not the event again", { gOlder })
 
     // ── The event endpoint ──
     const wrongOrigin = await postEvent(counter.host, session, { kind: "action" }, { origin: "https://evil.example.org" })
@@ -241,6 +284,8 @@ export default async function () {
     const used = (await c.call("open_counter", {})).structuredContent.session
     await postEvent(counter.host, used, { kind: "opened", text: "opened" })
     for (let i = 0; i < 12; i++) await postEvent(counter.host, used, { kind: "action", text: `u${i}` })   // the window (10) drops the opened event
+    const usedNow = await c.call("counter_listen", { session: used }, { tasks: true })
+    a.equal(usedNow.structuredContent?.events?.map((e) => e.text).join(), "u2,u3,u4,u5,u6,u7,u8,u9,u10,u11", "a listen after events nobody heard returns those the window kept, at once")
     const usedTask = await c.call("counter_listen", { session: used }, { tasks: true })
     await sleep(9500)
     const gone = (await c.modern("tasks/get", { taskId: quietTask.taskId })).json

@@ -7,10 +7,12 @@
 // must show the card with no app code running, list its tools at once, say
 // "not open" / "still loading" to early calls, open fullscreen on Open and
 // boot, post "opened" to a listening agent's task, run tool calls, finish a
-// 202 with a result event, send the person's action as ui/message when nobody
-// listens, report one height inline and none in fullscreen, show the card
-// again back in the chat, and answer teardown. A second chat refuses
-// fullscreen: the app opens inline at 600 px and "opened" goes by ui/message.
+// 202 with a result event, keep the person's action for the agent's next
+// listen when nobody listens (no ui/message), report one height inline and
+// none in fullscreen, show the card again back in the chat, and answer
+// teardown. A second chat refuses fullscreen: the app opens inline at 600 px
+// and the agent's listen after Open returns "opened". (The ui/message fallback
+// after the wait is 83.)
 //
 // The link door: the same app.js in a plain page gets a link that runs it.
 //
@@ -102,11 +104,12 @@ export default async function () {
     await until(async () => { got = (await c.modern("tasks/get", { taskId: t2.taskId })).json?.result; return got?.status === "completed" }, "the result event", 10_000)
     a.ok(/result: Task later-\w+ finished \{"taskId":"later-\w+","status":200,"body":\{"count":6\}\}/.test(textOf(got.result)), "completeTask() posted a result event that completed the listen", { text: textOf(got.result) })
 
-    // Nobody listens now: the person's action goes by ui/message.
+    // Nobody listens now: the person's action waits for the agent's next listen, which returns it at once.
     await f.click(".plus")
-    await until(() => H(() => window.H.messages.length > 0), "a ui/message", 10_000)
-    const msg = (await H(() => window.H.messages))[0]
-    a.ok(msg.role === "user" && msg.content?.type === "text" && msg.content.text.startsWith(`[Counter ${session}] The person pressed + (the counter is at 7).`), "with nobody listening, the person's action goes as ui/message", { msg })
+    await sleep(500)
+    a.equal(await H(() => window.H.messages.length), 0, "with nobody listening, the person's action doesn't go as ui/message at once")
+    const next = await c.call("counter_listen", { session }, { tasks: true })
+    a.ok(next.resultType !== "task" && textOf(next).includes("action: The person pressed + (the counter is at 7)."), "the agent's next listen returns it at once", { next })
 
     sizes = await H(() => window.H.sizes)
     a.ok(sizes.length === sizesBefore && sizes.every((s) => s.mode === "inline"), "no size-changed in fullscreen", { sizes })
@@ -134,8 +137,10 @@ export default async function () {
     a.equal(await f2.evaluate(() => [document.documentElement.classList.contains("as-mode-full"), document.documentElement.classList.contains("as-mode-card")]), [false, false], "fullscreen refused: the app inline")
     await until(() => chat2.H(() => window.H.sizes.at(-1)?.height === 600), "the inline height")
     a.pass("the inline app reports 600 px (min of the host's 5000 px maxHeight and 600)")
-    await until(() => chat2.H(() => window.H.messages.some((m) => /The person opened Counter/.test(m.content?.text))), "opened by ui/message", 10_000)
-    a.pass("with nobody listening, opened goes as ui/message")
+    await sleep(500)
+    a.equal(await chat2.H(() => window.H.messages.length), 0, "with nobody listening, opened doesn't go as ui/message at once")
+    const late = await c.call("counter_listen", { session: opened2.structuredContent.session }, { tasks: true })
+    a.ok(late.resultType !== "task" && /opened: The person opened Counter\./.test(textOf(late)), "the agent's listen after Open returns the opened event at once", { late })
     await chat2.page.close()
 
     // ── A boot that fails in fullscreen, then works; a handler whose result is the string "late" ──
