@@ -15,7 +15,10 @@ const listed = JSON.parse(fs.readFileSync(new URL("connectors.json", dir), "utf8
 const routes = (config.env?.production?.routes ?? []).filter((r) => !r.custom_domain && r.pattern !== "connect.agentsocket.dev/*")
 const want = (h) => (r) => r.pattern === `${h}/*` && r.zone_name === "agentsocket.dev"
 
+const all = config.env?.production?.routes ?? []
 const problems = [
+  ...(all.some((r) => r.pattern === "connect.agentsocket.dev/*" && r.zone_name === "agentsocket.dev") ? [] : ["the route connect.agentsocket.dev/* (zone agentsocket.dev) is missing: owners' CNAMEs proxied by their own Cloudflare zone reach the Worker only through it"]),
+  ...(config.env?.production?.vars?.CONNECTORS_JSON !== undefined ? ["env.production sets CONNECTORS_JSON: list production's hostnames in relay/connectors.json, so this check can see them"] : []),
   ...listed.filter((h) => !routes.some(want(h))).map((h) => `${h} is in connectors.json but has no route: add { "pattern": "${h}/*", "zone_name": "agentsocket.dev" } to env.production.routes`),
   ...routes.filter((r) => !listed.some((h) => want(h)(r))).map((r) => `the route ${JSON.stringify(r)} is no connectors.json hostname's ({ "pattern": "<hostname>/*", "zone_name": "agentsocket.dev" })`),
 ]

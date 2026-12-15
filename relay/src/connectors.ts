@@ -44,6 +44,8 @@ export function parseConnectors(raw: unknown, dev: boolean): Map<string, Connect
     const { hostname, apps } = o
     if (typeof hostname !== "string" || !hostOrigin(hostname, false)) throw new Error(`${at}: hostname must be a lowercase domain name, like socket.example.com`)
     if (RELAY_HOSTS.has(hostname)) throw new Error(`${at}: ${hostname} is one of the relay's own hosts`)
+    // A route for it would win over another Worker's Custom Domain (registry., mail.) or the fallback origin's.
+    if (/(^|\.)(agentsocket|aisocket)\.dev$/.test(hostname)) throw new Error(`${at}: ${hostname} is under the relay's own domains; a connector hostname is the app owner's`)
     if (out.has(hostname)) throw new Error(`${at}: ${hostname} is listed twice`)
     if (!Array.isArray(apps) || !apps.length) throw new Error(`${at} (${hostname}): apps must be a non-empty array`)
     try { out.set(hostname, { hostname, apps: parseAppList(apps, dev, true) }) } catch (err) {
@@ -66,6 +68,11 @@ function connectors(env: Env): Map<string, Connector> {
   try { json = JSON.parse(raw) } catch { throw new Error("CONNECTORS_JSON is not JSON") }
   try { fromVar = { raw, dev, list: parseConnectors(json, dev) } } catch (e) { throw new Error(`CONNECTORS_JSON: ${e instanceof Error ? e.message : String(e)}`) }
   return fromVar.list
+}
+
+/** Whether `hostname` is a listed connector hostname (any list problem counts as no). */
+export function isConnectorHost(env: Env, hostname: string): boolean {
+  try { return connectors(env).has(hostname) } catch { return false }
 }
 
 /**

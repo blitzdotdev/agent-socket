@@ -30,6 +30,7 @@ import { Assert } from "../lib/assert.mjs"
 import { RELAY_HTTP, RELAY_IS_LOCAL } from "../lib/relay.mjs"
 import { bootRelay, freePort } from "../lib/boot.mjs"
 import { serveApp, mcpClient, postEvent, sessionState, sandboxOrigin, uiMeta, textOf, viaHost } from "../lib/apps.mjs"
+import { mcp as evMcp } from "../lib/events.mjs"
 
 const EXAMPLE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../examples/mcp-app")
 const VARS = { DEBUG: "1", MCP_TASK_SECRET: "harness-only-mcp-task-secret", APP_DEV_LOCALHOST: "1", HEARTBEAT_TIMEOUT_MS: "300000" }
@@ -47,9 +48,11 @@ export default async function () {
     { hostname: PINNED, apps: [{ name: "counter", host: counter.host, integrity }] },
   ]
   const boot = async (vars) => bootRelay({ vars: { ...VARS, ...vars }, port: await freePort(), inspectorPort: await freePort() })
-  const [A, B] = await Promise.all([
+  const [A, B, C] = await Promise.all([
     boot({ CONNECTOR_DOMAINS: "on", CONNECTORS_JSON: JSON.stringify(connectors), APPS_JSON: JSON.stringify([{ name: "counter", host: counter.host, integrity }]) }),
     boot({ CONNECTOR_DOMAINS: "on", CONNECTORS_JSON: JSON.stringify([{ hostname: "agentsocket.dev", apps: [{ name: "counter", host: "counter.example.com" }] }]) }),
+    // A hostname under the relay's domains: its route would take another Worker's Custom Domain (registry., mail.).
+    boot({ CONNECTOR_DOMAINS: "on", CONNECTORS_JSON: JSON.stringify([{ hostname: "registry.agentsocket.dev", apps: [{ name: "counter", host: "counter.example.com" }] }]) }),
   ])
   const send = viaHost(A.url)
   const at = (host) => `http://${host}`
@@ -134,11 +137,19 @@ export default async function () {
     a.equal((await fetch(`${B.url}/`)).status, 200, "…while the relay's own host serves the site")
     a.equal(names(await mcpClient(`${B.url}/mcp`).modern("tools/list")), ["agents_md", "tools_json", "call", "task_result", "feedback"], "…and its /mcp")
 
+    const underOwn = await viaHost(C.url)(`${at(SOCKET)}/mcp`, { method: "POST", body: "{}" })
+    a.ok(underOwn.status === 500 && /registry\.agentsocket\.dev is under the relay's own domains/.test((await underOwn.json()).error?.message), "a hostname under agentsocket.dev (another Worker's subdomain) is refused")
+
+    // ── A webhook can't point at a connector hostname (it's this relay too) ──
+    const sess = (await own.modern("tools/call", { name: "open_counter", arguments: {} }, { meta: uiMeta() })).json?.result?.structuredContent?.session
+    const hook = await evMcp(`${A.url}/mcp`, "events/subscribe", { name: "app.event", arguments: { session: sess }, delivery: { mode: "webhook", url: `https://${SOCKET}/hook`, secret: "whsec_" + Buffer.alloc(32, 7).toString("base64") } }, { meta: uiMeta() })
+    a.ok(hook.json?.error?.code === -32602 && /can't be this relay/.test(hook.json.error.message), "a webhook to a connector hostname → InvalidParams", { hook: hook.json })
+
     // ── The main relay: no CONNECTOR_DOMAINS, so any host is the relay ──
     const self = await viaHost(RELAY_HTTP)(`${at(SOCKET)}/`)
     a.ok(self.status === 200 && /<html/i.test(await self.text()), "without CONNECTOR_DOMAINS (a self-hosted relay), another host still gets the relay")
   } finally {
-    await Promise.all([A, B].map((r) => r.stop()))
+    await Promise.all([A, B, C].map((r) => r.stop()))
     await counter.close()
   }
 }
