@@ -104,7 +104,7 @@ export default async function () {
 
     // Nobody listens now: the person's action goes by ui/message.
     await f.click(".plus")
-    await until(() => H(() => window.H.messages.length > 0), "a ui/message", 10_000)
+    await until(() => H(() => window.H.messages.length > 0), "a ui/message", 25_000)
     const msg = (await H(() => window.H.messages))[0]
     a.ok(msg.role === "user" && msg.content?.type === "text" && msg.content.text.startsWith(`[Counter ${session}] The person pressed + (the counter is at 7).`), "with nobody listening, the person's action goes as ui/message", { msg })
 
@@ -134,7 +134,7 @@ export default async function () {
     a.equal(await f2.evaluate(() => [document.documentElement.classList.contains("as-mode-full"), document.documentElement.classList.contains("as-mode-card")]), [false, false], "fullscreen refused: the app inline")
     await until(() => chat2.H(() => window.H.sizes.at(-1)?.height === 600), "the inline height")
     a.pass("the inline app reports 600 px (min of the host's 5000 px maxHeight and 600)")
-    await until(() => chat2.H(() => window.H.messages.some((m) => /The person opened Counter/.test(m.content?.text))), "opened by ui/message", 10_000)
+    await until(() => chat2.H(() => window.H.messages.some((m) => /The person opened Counter/.test(m.content?.text))), "opened by ui/message", 25_000)
     a.pass("with nobody listening, opened goes as ui/message")
     await chat2.page.close()
 

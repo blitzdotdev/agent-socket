@@ -14,7 +14,8 @@
 //        events/* (2026-07-28)                app.event {session}: the listen tool's wake events by the
 //                                             Events extension (poll, webhook, stream; events.ts)
 //   POST /apps/<host>/s/<session>/event      the page posts {kind, text?, data?} (text/plain JSON)
-//   GET  /apps/<host>/s/<session>/state      the page asks {listening}
+//   GET  /apps/<host>/s/<session>/state      the page asks {listening, heard}
+//   POST /apps/<host>/s/<session>/told       the page told the agent another way (ui/message) about the events up to {seq}
 //   GET  /apps/<host>/script.js              an approved app's script, pinned (below)
 //   GET  /apps/runtime.js                     the SDK's MCP App transport, a static asset (relay/public)
 //
@@ -59,7 +60,7 @@ const LISTEN_TTL_MS = LISTEN_MAX_MS + 3_600_000
 
 export async function handleApps(req: Request, env: Env): Promise<Response> {
   const url = new URL(req.url)
-  const m = url.pathname.match(/^\/apps\/([^/]+)\/(?:(mcp)|(script\.js)|s\/([^/]+)\/(event|state))$/)
+  const m = url.pathname.match(/^\/apps\/([^/]+)\/(?:(mcp)|(script\.js)|s\/([^/]+)\/(event|state|told))$/)
   if (!m) return errorResponse("not_found", "no route: app mode is /apps/<host>/mcp", 404)
   const host = m[1]!
   if (!appOrigin(host, env)) return errorResponse("not_found", `not an app host: ${host.slice(0, 80)} (a lowercase domain name, like example.com)`, 404)
@@ -82,7 +83,7 @@ export async function handleApps(req: Request, env: Env): Promise<Response> {
   // An approved app's page may also run under /mcp's connector URL (its own origin there).
   const origins = await pageOrigins(serverUrl, env)
   if (approved) origins.push(...await pageOrigins(`${url.origin}/mcp`, env))
-  return pageEndpoint(req, env, host, session, m[5] as "event" | "state", [...new Set(origins)])
+  return pageEndpoint(req, env, host, session, m[5] as "event" | "state" | "told", [...new Set(origins)])
 }
 
 // The MCP Apps hosts whose page origin we know, as a function of the connector
@@ -548,7 +549,7 @@ export function loaderHtml(man: Manifest, relay: string, src: string): string {
 
 // ── The page's endpoints ─────────────────────────────────────────────────
 
-async function pageEndpoint(req: Request, env: Env, host: string, session: string, what: "event" | "state", allowed: string[]): Promise<Response> {
+async function pageEndpoint(req: Request, env: Env, host: string, session: string, what: "event" | "state" | "told", allowed: string[]): Promise<Response> {
   // A form or a script on any other site could post here (text/plain needs no
   // preflight), so the origin is checked, not only left to the browser.
   const origin = req.headers.get("origin")
@@ -557,10 +558,22 @@ async function pageEndpoint(req: Request, env: Env, host: string, session: strin
   const stub = appSession(env, session)
   if (what === "state") {
     if (req.method !== "GET") return errorResponse("not_found", "GET only", 405, { ...cors, allow: "GET" })
-    const listening = await stub.listening(host)
-    if (listening === null) return errorResponse("not_found", "no such session (it ended, or the id is wrong)", 404, cors)
-    if (listening === "busy") return errorResponse("rate_limited", `the relay is busy: retry in ${busySeconds()} s`, 429, { ...cors, "retry-after": String(busySeconds()) })
-    return Response.json({ listening }, { headers: { ...cors, "cache-control": "no-store" } })
+    const state = await stub.listening(host)
+    if (state === null) return errorResponse("not_found", "no such session (it ended, or the id is wrong)", 404, cors)
+    if (state === "busy") return errorResponse("rate_limited", `the relay is busy: retry in ${busySeconds()} s`, 429, { ...cors, "retry-after": String(busySeconds()) })
+    return Response.json(state, { headers: { ...cors, "cache-control": "no-store" } })
+  }
+  if (what === "told") {
+    // {seq}: a listen hears it at once (heard: true, the page sends nothing), or the next listen starts after it
+    if (req.method !== "POST") return errorResponse("not_found", "POST only", 405, { ...cors, allow: "POST" })
+    const raw = req.body ? await readBodyCapped(req.body, 1024) : new ArrayBuffer(0)
+    let seq: unknown
+    try { seq = (JSON.parse(new TextDecoder().decode(raw ?? new ArrayBuffer(0))) as { seq?: unknown }).seq } catch { /* checked below */ }
+    if (typeof seq !== "number" || !Number.isInteger(seq) || seq < 1) return errorResponse("protocol_error", "the body must be JSON: {seq}, the event's seq from /event", 400, cors)
+    const r = await stub.told(host, seq)
+    if (r === null) return errorResponse("not_found", "no such session (it ended, or the id is wrong)", 404, cors)
+    if (r === "busy") return errorResponse("rate_limited", `the relay is busy: retry in ${busySeconds()} s`, 429, { ...cors, "retry-after": String(busySeconds()) })
+    return Response.json(r, { headers: cors })
   }
   if (req.method !== "POST") return errorResponse("not_found", "POST only", 405, { ...cors, allow: "POST" })
   const max = envNum(env.APP_EVENT_MAX_BYTES, 65536) || 1024 * 1024

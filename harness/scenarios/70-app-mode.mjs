@@ -151,6 +151,12 @@ export default async function () {
     const g3 = (await c.modern("tasks/get", { taskId: t2.taskId })).json?.result
     a.ok(g3?.status === "completed" && /result: task t1 finished \{"taskId":"t1","status":200,"body":\{"count":9\}\}/.test(textOf(g3.result)), "a result event completes the next listen, data included", { text: textOf(g3?.result) })
 
+    // The listen above was used up by events posted before it (nobody heard them), so the result came in the gap
+    // after it: the next listen hears it at once (82 covers the gap). Then nothing is left, and a listen waits.
+    const gap = await c.call("counter_listen", { session }, { tasks: true })
+    const g4 = (await c.modern("tasks/get", { taskId: gap.taskId })).json?.result
+    a.ok(g4?.status === "completed" && /result: task t1 finished/.test(textOf(g4.result)), "an event in the gap between listens goes to the next listen", { text: textOf(g4?.result) })
+
     // ── listen without tasks: the wait ──
     let t0 = Date.now()
     const waited = await c.call("counter_listen", { session })
@@ -203,6 +209,10 @@ export default async function () {
     a.equal(bseen.join(","), "b1,b2", "the byte window counts UTF-8 bytes: three 18 KB events over a 40 KB cap keep the last two", { bseen })
     const pastWindow = await c.call("counter_listen", { session: ws }, { tasks: true })
     a.ok(!pastWindow.isError && pastWindow.resultType === "task", "listen still works on a session past its window", { pastWindow })
+    // That listen hears what came after the first listen was used up (w1…, the window kept w5–w14) at once (82).
+    const pw = (await c.modern("tasks/get", { taskId: pastWindow.taskId })).json?.result
+    a.ok(pw?.status === "completed" && /w14/.test(textOf(pw.result)), "the events nobody heard go to that listen", { text: textOf(pw?.result) })
+    await c.call("counter_listen", { session: ws }, { tasks: true })
     const woke = await postEvent(counter.host, ws, { kind: "action", text: "wakes it" })
     for (let i = 0; i < 12; i++) await postEvent(counter.host, ws, { kind: "host", data: { i } })   // the window (10) drops the wake event
     const after = await postEvent(counter.host, ws, { kind: "action", text: "after" })
@@ -245,7 +255,8 @@ export default async function () {
     await sleep(9500)
     const gone = (await c.modern("tasks/get", { taskId: quietTask.taskId })).json
     a.ok(gone?.error?.code === -32602 && /session ended/.test(gone.error.message), "a session never opened is deleted after APP_UNOPENED_TTL_MS: its listen task → -32602", { gone })
-    a.equal((await c.modern("tasks/get", { taskId: usedTask.taskId })).json?.result?.status, "working", "an opened session is still there, though the window dropped its opened event")
+    const usedGot = (await c.modern("tasks/get", { taskId: usedTask.taskId })).json
+    a.ok(!usedGot?.error && ["working", "completed"].includes(usedGot?.result?.status), "an opened session is still there, though the window dropped its opened event (its listen answers, here with the events nobody heard)", { usedGot })
     await sleep(6500)
     const gone2 = (await c.modern("tasks/get", { taskId: usedTask.taskId })).json
     a.ok(gone2?.error?.code === -32602, "an opened session is deleted APP_SESSION_TTL_MS after its last event: its listen task → -32602", { gone2 })

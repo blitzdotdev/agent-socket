@@ -12,8 +12,11 @@
 //   open                          the first row: {host, paged?, opened?, trimmed?} (the options stay in the open tool's result);
 //                                 paged: the page's first event was admitted (counted against its address);
 //                                 opened: the page posted "opened" (kept here: the window may drop that event);
-//                                 trimmed: the latest wake event the window dropped (an Events cursor before it has a gap)
-//   listen                        the listen tool: the agent listens from this seq on, {until, task}; only the latest is kept
+//                                 trimmed: the latest wake event the window dropped (an Events cursor before it has a gap);
+//                                 unheard: the first wake event nobody heard (the agent wasn't listening) and the page
+//                                 hasn't told another way; the next listen hears it and those after it;
+//                                 heard: the latest wake event a listen heard (or will, at once)
+//   listen                        the listen tool: the agent listens from this seq on, {until, task, after, woken?}; only the latest is kept
 //   host                          the page: what its host told it (debug)
 //   opened, action, message,      the page: what the agent should hear ("wake" events)
 //   result                        the page: an async tool call finished
@@ -50,6 +53,8 @@ export const MAX_WAKE_EVENTS = 20
 
 /** data: the event's JSON text (kept as text across the RPC boundary). */
 export type AppEvent = { seq: number; kind: string; data: string; at: number }
+type Meta = { host?: string; paged?: boolean; opened?: boolean; trimmed?: number; unheard?: number; heard?: number }
+
 export type PostResult = { ok: true; seq: number; listening: boolean } | { ok: false; status: number; code: "not_found" | "rate_limited"; message: string; retryAfter?: number }
 export type ListenResult = { ok: true; seq: number } | { ok: false; message: string }
 
@@ -130,11 +135,11 @@ export class AppSession extends DurableObject<Env> {
   }
 
   // The first row's flags: kept apart from the event history, which the window trims.
-  private meta(): { host?: string; paged?: boolean; opened?: boolean; trimmed?: number } {
+  private meta(): Meta {
     const row = this.sql.exec<Row>("SELECT data FROM events WHERE kind = 'open' ORDER BY seq LIMIT 1").toArray()[0]
-    return row ? (JSON.parse(row.data) as { host?: string; paged?: boolean; opened?: boolean; trimmed?: number }) : {}
+    return row ? (JSON.parse(row.data) as Meta) : {}
   }
-  private setMeta(flags: { paged?: boolean; opened?: boolean; trimmed?: number }): void {
+  private setMeta(flags: Partial<Meta>): void {
     this.sql.exec("UPDATE events SET data = ? WHERE kind = 'open'", JSON.stringify({ ...this.meta(), ...flags }))
   }
 
@@ -256,6 +261,11 @@ export class AppSession extends DurableObject<Env> {
       this.sql.exec("UPDATE events SET data = json_set(data, '$.woken', json('true')) WHERE kind = 'listen'")
     }
     const seq = this.append(kind, data)
+    if ((WAKE_KINDS as readonly string[]).includes(kind)) {
+      // Heard now, or kept for the next listen (the page waits a little for one, then tells it another way: told()).
+      if (listening) this.setMeta({ heard: seq })
+      else if (!this.meta().unheard) this.setMeta({ unheard: seq })
+    }
     this.trim()
     if ((WAKE_KINDS as readonly string[]).includes(kind)) {
       this.answerWaits()
@@ -305,7 +315,36 @@ export class AppSession extends DurableObject<Env> {
     if (owner === null) { this.early = { until, task }; return { ok: true, seq: 0 } }
     if (owner !== host) return { ok: false, message: "no such session: it ended, or the id is wrong. Open the app again." }
     this.sql.exec("DELETE FROM events WHERE kind = 'listen'")
-    return { ok: true, seq: this.append("listen", JSON.stringify({ until, task })) }
+    const unheard = this.meta().unheard
+    if (unheard) {
+      // Events came while nobody listened (between one listen's answer and the next): this listen hears them at once,
+      // so it is woken already, and they are heard.
+      const last = this.sql.exec<{ s: number | null }>(`SELECT max(seq) AS s FROM events WHERE kind IN (${WAKE_SQL})`).one().s ?? unheard
+      const after = unheard - 1
+      this.append("listen", JSON.stringify({ until, task, after, woken: true }))
+      this.setMeta({ unheard: 0, heard: last })
+      return { ok: true, seq: after }
+    }
+    const seq = this.append("listen", "{}")
+    this.sql.exec("UPDATE events SET data = ? WHERE seq = ?", JSON.stringify({ until, task, after: seq }), seq)
+    return { ok: true, seq }
+  }
+
+  /**
+   * The page told the agent about the wake events up to `seq` another way (ui/message), as no listen heard them in
+   * time. Unless a listen heard them first (heard: true, the page sends nothing), the next listen starts after them.
+   */
+  async told(host: string, seq: number): Promise<{ heard: boolean } | null | "busy"> {
+    const owner = this.owner()
+    if (owner === null || owner !== host) return null
+    if (!(await this.counter.take())) return "busy"
+    const m = this.meta()
+    if ((m.heard ?? 0) >= seq) return { heard: true }
+    if (m.unheard && m.unheard <= seq) {
+      const next = this.sql.exec<{ s: number | null }>(`SELECT min(seq) AS s FROM events WHERE seq > ? AND kind IN (${WAKE_SQL})`, seq).one().s
+      this.setMeta({ unheard: next ?? 0 })
+    }
+    return { heard: false }
   }
 
   /**
@@ -321,19 +360,19 @@ export class AppSession extends DurableObject<Env> {
     if (events.length) return events
     // This listen was woken, but the window has since dropped the event: still done.
     const listen = this.sql.exec<Row>("SELECT seq, data FROM events WHERE kind = 'listen'").toArray()[0]
-    const woken = !!listen && (JSON.parse(listen.data) as { woken?: boolean }).woken
-    if (woken && (listen!.seq === after || after === 0)) {
+    const ld = listen ? JSON.parse(listen.data) as { woken?: boolean; after?: number } : null
+    if (ld?.woken && ((ld.after ?? listen!.seq) === after || after === 0)) {
       return [{ seq: listen!.seq, kind: "trimmed", data: JSON.stringify({ text: "Something happened, but the session's event window has dropped it since. Look at the app." }), at: Date.now() }]
     }
     return []
   }
 
   /** Whether the agent listens now; null when the session is another app's; "busy" while the relay-wide count refuses. */
-  async listening(host: string): Promise<boolean | null | "busy"> {
+  async listening(host: string): Promise<{ listening: boolean; heard: number } | null | "busy"> {
     const owner = this.owner()
     if (owner !== null && owner !== host) return null
     if (!(await this.counter.take())) return "busy"
-    return this.isListening()
+    return { listening: this.isListening(), heard: owner === null ? 0 : this.meta().heard ?? 0 }
   }
 
   async alarm(): Promise<void> {

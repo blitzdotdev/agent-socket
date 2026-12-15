@@ -42,7 +42,7 @@ const APP = `(async () => {
   })
   window.keeperTell = (t) => app.tell("action", t, { shot: "data:image/png;base64,${PNG}" })
   // Two saves whose save() resolve in reverse order: the later one's state must be what is kept.
-  window.keeperSaveRace = async () => { delays.push(400, 0); total = 100; const a = app.save(); total = 200; const b = app.save(); await Promise.all([a, b]); total = 0 }
+  window.keeperSaveRace = async () => { delays.push(400, 0); total = 100; const a = app.save(); total = 200; const b = app.save(); await Promise.all([a, b]) }
 })()`
 
 export default async function () {
@@ -80,6 +80,10 @@ export default async function () {
       "a reply in MCP's tool-result shape reaches the agent as it is: text as text, the image as an image", { add: add.result })
 
     const session = opened.structuredContent.session
+    // Nobody listened when the card opened: the first listen hears "opened" (it was kept for it).
+    const t0 = await c.call("keeper_listen", { session }, { tasks: true })
+    const g0 = (await c.modern("tasks/get", { taskId: t0.taskId })).json?.result
+    a.ok(g0?.status === "completed" && /opened: The person opened Keeper/.test(textOf(g0.result)), "opened before any listen: the first listen hears it", { text: textOf(g0?.result) })
     const t = await c.call("keeper_listen", { session }, { tasks: true })
     await sleep(1600) // add's own save is done: only the 202's completion can keep what it changes
     await chat.H(() => window.H.call("tools/call", { name: "later", arguments: {} }))
@@ -96,11 +100,11 @@ export default async function () {
     await f.evaluate(() => window.keeperSaveRace())
     a.equal(await kept(), { total: 200 }, "two saves resolving in reverse order: the later one's state is kept")
     await f.evaluate(() => window.keeperTell("pressed the button"))
-    await until(() => chat.H(() => window.H.messages.some((m) => /pressed the button/.test(m.content?.text))), "the action's ui/message", 10_000)
+    await until(() => chat.H(() => window.H.messages.some((m) => /pressed the button/.test(m.content?.text))), "the action's ui/message", 25_000)
     const msg = (await chat.H(() => window.H.messages)).find((m) => /pressed the button/.test(m.content?.text))?.content?.text ?? ""
     a.ok(/pressed the button/.test(msg) && msg.includes('"shot":"[image]"') && !msg.includes(PNG), "a ui/message fallback carries a placeholder, not the image's base64", { msg })
     await chat.H(() => window.H.call("tools/call", { name: "shot_later", arguments: {} }))
-    await until(() => chat.H(() => window.H.messages.some((m) => /Task k2 finished/.test(m.content?.text))), "the 202 result's ui/message", 10_000)
+    await until(() => chat.H(() => window.H.messages.some((m) => /Task k2 finished/.test(m.content?.text))), "the 202 result's ui/message", 25_000)
     const msg2 = (await chat.H(() => window.H.messages)).find((m) => /Task k2 finished/.test(m.content?.text))?.content?.text ?? ""
     a.ok(msg2.includes("shot done") && msg2.includes('"[image]"') && !msg2.includes(PNG), "a native image in a ui/message fallback is a placeholder too", { msg2 })
     // The first card stays open: a second card continues, and the first one going away later must not overwrite that.

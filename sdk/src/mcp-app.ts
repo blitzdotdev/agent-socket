@@ -20,7 +20,8 @@
 //   and a handler's {status: 202, taskId} is answered at once and finished
 //   later with completeTask(), which posts a "result" event.
 // - posts what the agent should hear to the session's event stream on the relay
-//   when the agent listens, else sends it as ui/message (the person allows it).
+//   when the agent listens; when it doesn't, the next listen within 10 s hears it, else it goes as ui/message (the
+//   person allows it) and the relay leaves it out of later listens (told).
 // - tells the host one computed height inline (the card, or the inline app)
 //   and nothing in fullscreen (a measured height grows with the frame), padded
 //   by the host's safe areas.
@@ -99,6 +100,8 @@ const LISTEN_REFRESH_MS = 30_000
 const WAKE_KINDS = new Set(["opened", "action", "message", "result"])
 const MAX_EVENT_TEXT = 4000  // the relay's cap on an event's text
 const SAVE_AFTER_CALL_MS = 1000
+// How long an event nobody heard waits for the agent's next listen before it goes as ui/message
+const HEAR_WAIT_MS = 10_000
 
 /** Opens the app through the door the page is in. */
 export async function connect(opts: AppOptions): Promise<App> {
@@ -575,6 +578,7 @@ class McpAppDoor implements McpApp {
     // Data that can't go as JSON (a BigInt, a cycle, a throwing toJSON) is sent as the reason instead.
     try { JSON.stringify(data) } catch (e) { data = { error: `can't be sent as JSON: ${String((e as { message?: string })?.message ?? e)}` } }
     let heard = false
+    let seq = 0
     if (text !== undefined && text.length > MAX_EVENT_TEXT) text = text.slice(0, MAX_EVENT_TEXT - 1) + "…"
     if (this.from.events) {
       const send = (d: unknown) => fetch(`${this.from.events}/event`, {
@@ -585,11 +589,14 @@ class McpAppDoor implements McpApp {
         let res = await send(data)
         // Over the relay's event cap (64 KiB): say so rather than lose the event.
         if (res.status === 413) res = await send({ tooLarge: true, note: "The data was over the relay's event size limit; ask the app for it in parts." })
-        const j = await res.json() as { listening?: boolean }
-        if (res.ok) { heard = !!j.listening; this.setListening(!!j.listening) }
+        const j = await res.json() as { listening?: boolean; seq?: number }
+        if (res.ok) { heard = !!j.listening; seq = Number(j.seq) || 0; this.setListening(!!j.listening) }
       } catch { /* the relay is out of reach: the message below still goes */ }
     }
     if (heard || !WAKE_KINDS.has(kind) || !this.caps.message || text === undefined) return
+    // Nobody listened: the relay keeps the event for the next listen, which an agent at work makes within seconds.
+    // Wait a little for one; else tell the agent with ui/message (the person allows it).
+    if (seq && await this.heardSoon(seq)) return
     // Images (data URLs, or image blocks of MCP's tool-result shape) would land in the person's message box as
     // base64: a placeholder instead.
     const noImages = (_k: string, v: unknown) =>
@@ -600,6 +607,25 @@ class McpAppDoor implements McpApp {
     // The spec's content is one block; a host that wants a list gets one on the second try.
     const send = (content: unknown) => this.h.host.request("ui/message", { role: "user", content }, 120_000)
     await send({ type: "text", text: full }).catch(() => send([{ type: "text", text: full }])).catch(() => {})
+  }
+
+  /** Whether a listen hears the event `seq` within HEAR_WAIT_MS; if not, the relay leaves it to ui/message (told). */
+  private async heardSoon(seq: number): Promise<boolean> {
+    const events = this.from.events
+    if (!events) return false
+    try {
+      for (const end = Date.now() + HEAR_WAIT_MS; Date.now() < end;) {
+        await new Promise((r) => setTimeout(r, 1000))
+        const res = await fetch(`${events}/state`)
+        if (!res.ok) continue
+        const j = await res.json() as { listening?: boolean; heard?: number }
+        this.setListening(!!j.listening)
+        if ((j.heard ?? 0) >= seq) return true
+      }
+      // Told now, unless a listen heard it just before: the relay settles the two in order, so it isn't told twice.
+      const res = await fetch(`${events}/told`, { method: "POST", headers: { "content-type": "text/plain" }, body: JSON.stringify({ seq }) })
+      return res.ok && !!((await res.json()) as { heard?: boolean }).heard
+    } catch { return false }
   }
 
   private setListening(v: boolean): void {

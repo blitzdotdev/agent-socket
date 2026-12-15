@@ -28,7 +28,7 @@ The Cloudflare Worker and Durable Object behind agentsocket.dev. Apps hold a Web
 | `POST /v1/t/<token>/_as_events/<poll\|subscribe\|unsubscribe\|stream>` | `/mcp`'s Events for the link (`task.completed`), through the link's checks. |
 | `POST /mcp` | The link door's tools over MCP, and the [approved apps](#approved-apps) for clients that show MCP Apps. |
 | `POST /apps/<host>/mcp` | An app inside an AI chat: its open and listen tools and its loader page, from `https://<host>/.well-known/agent-socket-app.json`. |
-| `POST /apps/<host>/s/<session>/event`, `GET /apps/<host>/s/<session>/state` | The app's page posts events and asks whether the agent listens. Only from the page's own origin. |
+| `POST /apps/<host>/s/<session>/event`, `GET /apps/<host>/s/<session>/state`, `POST /apps/<host>/s/<session>/told` | The app's page posts events, asks whether the agent listens, and says when it told the agent another way. Only from the page's own origin. |
 | `GET /apps/<host>/script.js` | An approved app's script, pinned: adds the manifest's script with the approved `integrity`. |
 | `GET /apps/runtime.js` | The SDK's MCP App transport (`@agent-socket/sdk/mcp-app`), a static asset in `public/apps/`. |
 | `GET /_debug/health`, `POST /_debug/kill-ws/<id>[?end=1\|?hold=<ms>]`, `GET /_debug/state/<id>`, `POST /_debug/evict/<id>` | Only with `DEBUG=1`. |
