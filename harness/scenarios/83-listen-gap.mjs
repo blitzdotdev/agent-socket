@@ -50,7 +50,7 @@ export default async function () {
     const r1 = await get(t1.taskId)
     a.ok(r1?.status === "completed" && /opened before any listen/.test(textOf(r1.result)), "the next listen hears it at once", { r1 })
     let st = await sessionState(site.host, session)
-    a.ok(st.json.listening === false && st.json.heard >= e1.json.seq, "state: that listen is used up (not listening), and the event is heard", { st: st.json })
+    a.ok(st.json.listening === false && st.json.unheard === 0, "state: that listen is used up (not listening), and nothing is left unheard", { st: st.json })
 
     // An event in the gap that the page tells another way: later listens leave it out.
     const e2 = await postEvent(site.host, session, { kind: "action", text: "told by ui/message" })
@@ -77,7 +77,28 @@ export default async function () {
     const bad = await told(site.host, session, "x")
     a.equal(bad.status, 400, "told needs a seq")
     st = await sessionState(site.host, session)
-    a.ok(typeof st.json.heard === "number" && st.json.heard >= e4.json.seq, "state reports heard", { st: st.json })
+    a.equal(st.json.unheard, 0, "state: nothing unheard")
+
+    // Two events before the agent reads its listen: the listen hears the first (the one that ended it), the next listen
+    // the second; reading the first task again doesn't repeat it.
+    const tl = await c.call("counter_listen", { session }, { tasks: true })
+    await postEvent(site.host, session, { kind: "action", text: "burst one" })
+    await postEvent(site.host, session, { kind: "action", text: "burst two" })
+    const bl = (await get(tl.taskId))?.result?.structuredContent?.events?.map((e) => e.text)
+    a.equal(bl, ["burst one"], "a burst before the listen is read: that listen hears the first event only")
+    const tl2 = await c.call("counter_listen", { session }, { tasks: true })
+    a.equal((await get(tl2.taskId))?.result?.structuredContent?.events?.map((e) => e.text), ["burst two"], "the next listen hears the second, once")
+    a.equal((await get(tl.taskId))?.result?.structuredContent?.events?.map((e) => e.text), ["burst one"], "the first task read again: still the first event only")
+
+    // Told out of order: B told before A; A is still kept, and the next listen hears A (and C), not B.
+    const ea = await postEvent(site.host, session, { kind: "action", text: "A" })
+    const eb = await postEvent(site.host, session, { kind: "action", text: "B" })
+    a.equal((await told(site.host, session, eb.json.seq)).json?.heard, false, "told B first: not heard")
+    a.equal((await sessionState(site.host, session)).json.unheard, ea.json.seq, "A is still the first unheard event")
+    await postEvent(site.host, session, { kind: "action", text: "C" })
+    const to = await c.call("counter_listen", { session }, { tasks: true })
+    a.equal((await get(to.taskId))?.result?.structuredContent?.events?.map((e) => e.text), ["A", "C"], "the next listen hears A and C, not the told B")
+    a.equal((await told(site.host, session, ea.json.seq)).json?.heard, true, "told A after that listen: heard, so A's page sends nothing")
   } finally {
     await site.close()
   }
@@ -97,7 +118,7 @@ export default async function () {
       const b1 = ((await get(t1.taskId))?.result?.structuredContent?.events ?? []).map((e) => e.text)
       a.ok(b1.length === 20 && b1[0] === "backlog 1" && b1[19] === "backlog 20", "a backlog of 21: the first listen hears 20", { b1 })
       const st = await sessionState(big.host, session, { base: relay.url })
-      a.ok(st.json.heard === seqs[19] && st.json.heard < seqs[20], "heard is the 20th: the 21st isn't marked heard (its page still waits for a listen)", { st: st.json, seqs })
+      a.ok(st.json.unheard === seqs[20], "the 21st is still unheard (its page still waits for a listen)", { st: st.json, seqs })
       const t2 = await c.call("counter_listen", { session }, { tasks: true })
       const b2 = ((await get(t2.taskId))?.result?.structuredContent?.events ?? []).map((e) => e.text)
       a.ok(b2.length === 1 && b2[0] === "backlog 21", "and the next listen hears the 21st", { b2 })

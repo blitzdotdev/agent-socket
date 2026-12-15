@@ -153,7 +153,7 @@ export default async function () {
     const got = (await mcp.modern("tasks/get", { taskId: task.taskId }, { meta: uiMeta({ tasks: true }) })).json?.result
     a.ok(got?.status === "completed" && /opened: The person opened Counter\./.test(textOf(got.result)), "tasks/get on /mcp completes with the event", { got })
     const st = (await sessionState(counter.host, session, { base: A.url, origin: mcpOrigin })).json
-    a.ok(st?.listening === false && typeof st?.heard === "number" && st.heard >= ev.json.seq, "state from /mcp's page origin: not listening, the event heard", { st })
+    a.ok(st?.listening === false && st?.unheard === 0, "state from /mcp's page origin: not listening, the event heard", { st })
     const forged = await mcp.modern("tasks/get", { taskId: "asl.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" }, { meta: uiMeta() })
     a.equal(forged.json?.error?.code, -32602, "a made-up listen task → unknown task")
 

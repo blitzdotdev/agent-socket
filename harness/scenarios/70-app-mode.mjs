@@ -145,17 +145,16 @@ export default async function () {
     const nosess = await c.call("counter_listen", { session: "ass." + "A".repeat(60) }, { tasks: true })
     a.ok(nosess.isError && /session id/.test(textOf(nosess)), "listen on a session id the relay didn't seal → a tool error")
 
+    // The event nobody heard ("pressed +") goes to the next listen, at once (83 covers the gap).
+    const gap = await c.call("counter_listen", { session }, { tasks: true })
+    const gg = (await c.modern("tasks/get", { taskId: gap.taskId })).json?.result
+    a.ok(gg?.status === "completed" && /action: pressed \+/.test(textOf(gg.result)), "the event nobody heard goes to the next listen", { text: textOf(gg?.result) })
+
     // A result event (an async page tool call that finished) wakes a new listen, with its data.
     const t2 = await c.call("counter_listen", { session }, { tasks: true })
     await postEvent(counter.host, session, { kind: "result", text: "task t1 finished", data: { taskId: "t1", status: 200, body: { count: 9 } } })
     const g3 = (await c.modern("tasks/get", { taskId: t2.taskId })).json?.result
     a.ok(g3?.status === "completed" && /result: task t1 finished \{"taskId":"t1","status":200,"body":\{"count":9\}\}/.test(textOf(g3.result)), "a result event completes the next listen, data included", { text: textOf(g3?.result) })
-
-    // The listen above was used up by events posted before it (nobody heard them), so the result came in the gap
-    // after it: the next listen hears it at once (82 covers the gap). Then nothing is left, and a listen waits.
-    const gap = await c.call("counter_listen", { session }, { tasks: true })
-    const g4 = (await c.modern("tasks/get", { taskId: gap.taskId })).json?.result
-    a.ok(g4?.status === "completed" && /result: task t1 finished/.test(textOf(g4.result)), "an event in the gap between listens goes to the next listen", { text: textOf(g4?.result) })
 
     // ── listen without tasks: the wait ──
     let t0 = Date.now()
@@ -198,20 +197,21 @@ export default async function () {
     const wt = await c.call("counter_listen", { session: ws }, { tasks: true })   // its cursor is before the events
     codes = []
     for (let i = 0; i < 15; i++) codes.push((await postEvent(counter.host, ws, { kind: "action", text: `w${i}` })).status)
-    const seen = ((await c.modern("tasks/get", { taskId: wt.taskId })).json?.result?.result?.structuredContent?.events ?? []).map((e) => e.text)
-    a.ok(codes.every((s) => s === 200) && seen.length === 10 && seen[0] === "w5" && seen[9] === "w14",
-      "a rolling window: all 15 events accepted, the oldest 5 gone (APP_EVENTS_MAX=10), so a long session never stops", { codes, seen })
-    // The byte cap counts UTF-8 bytes, not characters: 6,000 "€" are 18,000 bytes, so three pass APP_SESSION_MAX_BYTES (40,000).
-    const bs = (await c.call("open_counter", {})).structuredContent.session
-    const bt = await c.call("counter_listen", { session: bs }, { tasks: true })
-    for (let i = 0; i < 3; i++) await postEvent(counter.host, bs, { kind: "action", text: `b${i}`, data: "€".repeat(6000) })
-    const bseen = ((await c.modern("tasks/get", { taskId: bt.taskId })).json?.result?.result?.structuredContent?.events ?? []).map((e) => e.text)
-    a.equal(bseen.join(","), "b1,b2", "the byte window counts UTF-8 bytes: three 18 KB events over a 40 KB cap keep the last two", { bseen })
+    // The listen heard w0 (the window dropped it since: it says so); the rest came while nobody listened, and the next
+    // listen hears what the window kept (83 covers the gap).
+    const first = ((await c.modern("tasks/get", { taskId: wt.taskId })).json?.result?.result?.content?.[0]?.text) ?? ""
     const pastWindow = await c.call("counter_listen", { session: ws }, { tasks: true })
     a.ok(!pastWindow.isError && pastWindow.resultType === "task", "listen still works on a session past its window", { pastWindow })
-    // That listen hears what came after the first listen was used up (w1…, the window kept w5–w14) at once (82).
-    const pw = (await c.modern("tasks/get", { taskId: pastWindow.taskId })).json?.result
-    a.ok(pw?.status === "completed" && /w14/.test(textOf(pw.result)), "the events nobody heard go to that listen", { text: textOf(pw?.result) })
+    const seen = ((await c.modern("tasks/get", { taskId: pastWindow.taskId })).json?.result?.result?.structuredContent?.events ?? []).map((e) => e.text)
+    a.ok(codes.every((s) => s === 200) && /dropped it/.test(first) && seen.length === 10 && seen[0] === "w5" && seen[9] === "w14",
+      "a rolling window: all 15 events accepted, the oldest 5 gone (APP_EVENTS_MAX=10), so a long session never stops", { codes, first, seen })
+    // The byte cap counts UTF-8 bytes, not characters: 6,000 "€" are 18,000 bytes, so three pass APP_SESSION_MAX_BYTES (40,000).
+    const bs = (await c.call("open_counter", {})).structuredContent.session
+    await c.call("counter_listen", { session: bs }, { tasks: true })
+    for (let i = 0; i < 3; i++) await postEvent(counter.host, bs, { kind: "action", text: `b${i}`, data: "€".repeat(6000) })
+    const bt = await c.call("counter_listen", { session: bs }, { tasks: true })
+    const bseen = ((await c.modern("tasks/get", { taskId: bt.taskId })).json?.result?.result?.structuredContent?.events ?? []).map((e) => e.text)
+    a.equal(bseen.join(","), "b1,b2", "the byte window counts UTF-8 bytes: three 18 KB events over a 40 KB cap keep the last two", { bseen })
     await c.call("counter_listen", { session: ws }, { tasks: true })
     const woke = await postEvent(counter.host, ws, { kind: "action", text: "wakes it" })
     for (let i = 0; i < 12; i++) await postEvent(counter.host, ws, { kind: "host", data: { i } })   // the window (10) drops the wake event

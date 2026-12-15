@@ -618,9 +618,10 @@ class McpAppDoor implements McpApp {
         await new Promise((r) => setTimeout(r, 1000))
         const res = await fetch(`${events}/state`)
         if (!res.ok) continue
-        const j = await res.json() as { listening?: boolean; heard?: number }
+        const j = await res.json() as { listening?: boolean; unheard?: number }
         this.setListening(!!j.listening)
-        if ((j.heard ?? 0) >= seq) return true
+        // Every wake event before the first one nobody heard was heard (or told: this page tells only its own, below)
+        if (!j.unheard || seq < j.unheard) return true
       }
       // Told now, unless a listen heard it just before: the relay settles the two in order, so it isn't told twice.
       const res = await fetch(`${events}/told`, { method: "POST", headers: { "content-type": "text/plain" }, body: JSON.stringify({ seq }) })
