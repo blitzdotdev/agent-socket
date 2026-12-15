@@ -9,7 +9,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import vm from "node:vm"
-import { pageToolName, pageTools, listedTool, normalizeResult, callResult, mcpContent } from "../dist/mcp-app-tools.js"
+import { pageToolName, pageTools, listedTool, normalizeResult, callResult, mcpContent, toldRelay } from "../dist/mcp-app-tools.js"
 
 const tool = (path, method) => ({ path, method, description: `${method ?? "POST"} ${path}`, handler: () => ({}) })
 
@@ -162,4 +162,31 @@ test("a body in MCP's tool-result shape goes to the agent as it is", () => {
   assert.equal(mcpContent({ content: "text" }), null)
   assert.equal(mcpContent([{ type: "text", text: "x" }]), null)
   assert.equal(callResult(200, { content: "text" }).content[0].text, '{"content":"text"}')
+})
+
+test("toldRelay: retries a refused or failed told, honours Retry-After, and says whether it was confirmed", async () => {
+  const res = (status, body, headers = {}) => ({ ok: status < 300, status, headers: new Headers(headers), json: async () => body })
+  const waits = []
+  const sleep = async (ms) => { waits.push(ms) }
+  let calls = []
+  const seq = (...answers) => async (url, init) => { calls.push([url, init.body]); const a = answers.shift(); if (a instanceof Error) throw a; return a }
+  // 429 then 200: confirmed, heard as the relay says
+  let r = await toldRelay("https://r/s", 7, { fetch: seq(res(429, {}, { "retry-after": "2" }), res(200, { heard: false })), sleep })
+  assert.deepEqual(r, { confirmed: true, heard: false })
+  assert.deepEqual(calls[0], ["https://r/s/told", '{"seq":7}'])
+  assert.ok(waits.includes(2000), "Retry-After honoured")
+  // a network error, then heard: true
+  calls = []
+  r = await toldRelay("https://r/s", 7, { fetch: seq(new Error("offline"), res(200, { heard: true })), sleep })
+  assert.deepEqual(r, { confirmed: true, heard: true })
+  // never answered: not confirmed after the tries
+  calls = []
+  r = await toldRelay("https://r/s", 7, { fetch: seq(res(429, {}), res(429, {}), res(503, {}), new Error("x")), sleep, tries: 4 })
+  assert.deepEqual(r, { confirmed: false, heard: false })
+  assert.equal(calls.length, 4)
+  // a 404 (the session ended) isn't retried
+  calls = []
+  r = await toldRelay("https://r/s", 7, { fetch: seq(res(404, {})), sleep })
+  assert.deepEqual(r, { confirmed: false, heard: false })
+  assert.equal(calls.length, 1)
 })

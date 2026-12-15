@@ -97,3 +97,24 @@ function pullImages(v: unknown, out: Content[]): unknown {
   if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, pullImages(x, out)]))
   return v
 }
+
+/**
+ * Tells the relay that the page sent the wake event `seq` by ui/message (POST <events>/told), retrying a refused or
+ * failed request (honouring Retry-After). confirmed: the relay answered; heard: a listen heard the event first, so the
+ * page should send nothing.
+ */
+export async function toldRelay(events: string, seq: number, opts: { fetch?: typeof fetch; tries?: number; waitMs?: number; sleep?: (ms: number) => Promise<void> } = {}): Promise<{ confirmed: boolean; heard: boolean }> {
+  const f = opts.fetch ?? fetch
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
+  const tries = opts.tries ?? 4
+  for (let i = 0; i < tries; i++) {
+    if (i) await sleep(opts.waitMs ?? 1000)
+    try {
+      const res = await f(`${events}/told`, { method: "POST", headers: { "content-type": "text/plain" }, body: JSON.stringify({ seq }) })
+      if (res.ok) return { confirmed: true, heard: !!((await res.json()) as { heard?: boolean }).heard }
+      if (res.status === 429) { const after = Number(res.headers.get("retry-after")); if (after > 0 && i < tries - 1) await sleep(Math.min(after, 10) * 1000) }
+      else if (res.status < 500) return { confirmed: false, heard: false } // not retried: a 4xx other than 429 won't change
+    } catch { /* out of reach: try again */ }
+  }
+  return { confirmed: false, heard: false }
+}

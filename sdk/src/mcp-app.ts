@@ -33,7 +33,7 @@
 
 import { connect as connectLink } from "./session.js"
 import type { ConnectOptions, Session } from "./types.js"
-import { type PageTool, callResult, listedTool, normalizeResult, pageTools } from "./mcp-app-tools.js"
+import { type PageTool, callResult, listedTool, normalizeResult, pageTools, toldRelay } from "./mcp-app-tools.js"
 
 export { pageToolName } from "./mcp-app-tools.js"
 
@@ -613,20 +613,20 @@ class McpAppDoor implements McpApp {
   private async heardSoon(seq: number): Promise<boolean> {
     const events = this.from.events
     if (!events) return false
-    try {
-      for (const end = Date.now() + HEAR_WAIT_MS; Date.now() < end;) {
-        await new Promise((r) => setTimeout(r, 1000))
+    for (const end = Date.now() + HEAR_WAIT_MS; Date.now() < end;) {
+      await new Promise((r) => setTimeout(r, 1000))
+      try {
         const res = await fetch(`${events}/state`)
         if (!res.ok) continue
         const j = await res.json() as { listening?: boolean; unheard?: number }
         this.setListening(!!j.listening)
         // Every wake event before the first one nobody heard was heard (or told: this page tells only its own, below)
         if (!j.unheard || seq < j.unheard) return true
-      }
-      // Told now, unless a listen heard it just before: the relay settles the two in order, so it isn't told twice.
-      const res = await fetch(`${events}/told`, { method: "POST", headers: { "content-type": "text/plain" }, body: JSON.stringify({ seq }) })
-      return res.ok && !!((await res.json()) as { heard?: boolean }).heard
-    } catch { return false }
+      } catch { /* out of reach now: look again */ }
+    }
+    // Told now, unless a listen heard it just before: the relay settles the two in order, so it isn't told twice. If the
+    // relay can't be told (retried), ui/message goes anyway: the agent may then hear it twice rather than never.
+    return (await toldRelay(events, seq)).heard
   }
 
   private setListening(v: boolean): void {
