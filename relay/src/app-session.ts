@@ -14,8 +14,10 @@
 //                                 opened: the page posted "opened" (kept here: the window may drop that event);
 //                                 trimmed: the latest wake event the window dropped (an Events cursor before it has a gap);
 //                                 unheard: the first wake event nobody heard yet (it came while nobody listened); every
-//                                 wake event before it was heard or told; told: the ones from unheard on that the page
-//                                 sent another way (ui/message), which no listen hears
+//                                 wake event before it was heard or told
+//
+//   told (seq INTEGER PRIMARY KEY): the wake events the page sent another way (ui/message), which no listen hears; kept
+//   while the window keeps the event, so a told the page retries gets the same answer
 //   listen                        the listen tool: {until, task, seqs?}; its seq is the listen's id (in its task id); it hears
 //                                 the wake events in seqs: the first one posted while it listened, or, when it is made,
 //                                 the ones nobody heard (up to MAX_WAKE_EVENTS); the latest few are kept
@@ -55,7 +57,7 @@ export const MAX_WAKE_EVENTS = 20
 
 /** data: the event's JSON text (kept as text across the RPC boundary). */
 export type AppEvent = { seq: number; kind: string; data: string; at: number }
-type Meta = { host?: string; paged?: boolean; opened?: boolean; trimmed?: number; unheard?: number; told?: number[] }
+type Meta = { host?: string; paged?: boolean; opened?: boolean; trimmed?: number; unheard?: number }
 // A listen row: until, task; seqs: the wake events it hears (set once it is woken); early: it came before the page's first event
 type ListenData = { until: number; task?: boolean; seqs?: number[]; woken?: boolean; early?: boolean }
 // The latest listens kept: an older listen's task may still be read once more after the agent listens again.
@@ -145,6 +147,9 @@ export class AppSession extends DurableObject<Env> {
     const row = this.sql.exec<Row>("SELECT data FROM events WHERE kind = 'open' ORDER BY seq LIMIT 1").toArray()[0]
     return row ? (JSON.parse(row.data) as Meta) : {}
   }
+  private toldTable(): void {
+    this.sql.exec("CREATE TABLE IF NOT EXISTS told (seq INTEGER PRIMARY KEY)")
+  }
   private setMeta(flags: Partial<Meta>): void {
     this.sql.exec("UPDATE events SET data = ? WHERE kind = 'open'", JSON.stringify({ ...this.meta(), ...flags }))
   }
@@ -190,6 +195,10 @@ export class AppSession extends DurableObject<Env> {
       }
     }
     if (dropped > (this.meta().trimmed ?? 0)) this.setMeta({ trimmed: dropped })
+    // The told marks of events the window dropped
+    if (dropped && this.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'told'").toArray().length) {
+      this.sql.exec("DELETE FROM told WHERE seq NOT IN (SELECT seq FROM events)")
+    }
   }
 
   // data: JSON text
@@ -324,13 +333,12 @@ export class AppSession extends DurableObject<Env> {
     if (m.unheard) {
       // Events came while nobody listened (between one listen's answer and the next): this listen hears them at once
       // (the first MAX_WAKE_EVENTS; the next listen the rest), so it is woken already. Told ones aren't heard again.
-      const told = new Set(m.told ?? [])
-      const waiting = this.sql.exec<{ seq: number }>(`SELECT seq FROM events WHERE seq >= ? AND kind IN (${WAKE_SQL}) ORDER BY seq`, m.unheard)
-        .toArray().map((r) => r.seq).filter((q) => !told.has(q))
+      this.toldTable()
+      const waiting = this.sql.exec<{ seq: number }>(`SELECT seq FROM events WHERE seq >= ? AND kind IN (${WAKE_SQL}) AND seq NOT IN (SELECT seq FROM told) ORDER BY seq LIMIT ${MAX_WAKE_EVENTS + 1}`, m.unheard)
+        .toArray().map((r) => r.seq)
       const batch = waiting.slice(0, MAX_WAKE_EVENTS)
       if (batch.length) { data.seqs = batch; data.woken = true }
-      const next = waiting[MAX_WAKE_EVENTS] ?? 0
-      this.setMeta({ unheard: next, told: next ? [...told].filter((q) => q > next) : [] })
+      this.setMeta({ unheard: waiting[MAX_WAKE_EVENTS] ?? 0 })
     }
     const seq = this.append("listen", JSON.stringify(data))
     return { ok: true, seq }
@@ -344,17 +352,17 @@ export class AppSession extends DurableObject<Env> {
     const owner = this.owner()
     if (owner === null || owner !== host) return null
     if (!(await this.counter.take())) return "busy"
-    const m = this.meta()
-    const unheard = m.unheard ?? 0
-    const told = m.told ?? []
-    // Before unheard every wake event was heard or told (told ones go from the list once unheard passes them).
-    if (!unheard || seq < unheard) return { heard: !told.includes(seq) }
-    if (!told.includes(seq)) told.push(seq)
-    if (seq !== unheard) { this.setMeta({ told }); return { heard: false } }
-    const t = new Set(told)
-    const next = this.sql.exec<{ seq: number }>(`SELECT seq FROM events WHERE seq > ? AND kind IN (${WAKE_SQL}) ORDER BY seq`, seq)
-      .toArray().map((r) => r.seq).find((q) => !t.has(q)) ?? 0
-    this.setMeta({ unheard: next, told: next ? told.filter((q) => q > next) : [] })
+    this.toldTable()
+    // Told already (the page retried after a lost answer): the same answer.
+    if (this.sql.exec("SELECT 1 FROM told WHERE seq = ?", seq).toArray().length) return { heard: false }
+    const unheard = this.meta().unheard ?? 0
+    // Before unheard every wake event was heard or told, and told ones are in the table.
+    if (!unheard || seq < unheard) return { heard: true }
+    this.sql.exec("INSERT INTO told (seq) VALUES (?)", seq)
+    if (seq === unheard) {
+      const next = this.sql.exec<{ s: number | null }>(`SELECT min(seq) AS s FROM events WHERE seq > ? AND kind IN (${WAKE_SQL}) AND seq NOT IN (SELECT seq FROM told)`, seq).one().s
+      this.setMeta({ unheard: next ?? 0 })
+    }
     return { heard: false }
   }
 

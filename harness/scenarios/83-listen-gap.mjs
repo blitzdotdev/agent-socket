@@ -57,6 +57,8 @@ export default async function () {
     a.equal(e2.json.listening, false, "an event in the gap between listens: listening false")
     const t2r = await told(site.host, session, e2.json.seq)
     a.ok(t2r.status === 200 && t2r.json.heard === false, "told: nobody heard it, so the page sends it as ui/message", { t2r })
+    const t2r2 = await told(site.host, session, e2.json.seq)
+    a.ok(t2r2.status === 200 && t2r2.json.heard === false, "told again (a retry after a lost answer): the same answer", { t2r2 })
     const t2 = await c.call("counter_listen", { session }, { tasks: true })
     await sleep(500)
     a.equal((await get(t2.taskId))?.status, "working", "a listen after told doesn't hear that event again")
