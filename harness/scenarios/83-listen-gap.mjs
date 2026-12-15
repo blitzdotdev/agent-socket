@@ -16,7 +16,8 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import puppeteer from "puppeteer-core"
 import { Assert } from "../lib/assert.mjs"
-import { RELAY_HTTP, needsDebug, until } from "../lib/relay.mjs"
+import { RELAY_HTTP, RELAY_IS_LOCAL, needsDebug, until } from "../lib/relay.mjs"
+import { bootRelay } from "../lib/boot.mjs"
 import { serveApp, appClient, goodManifest, postEvent, sessionState, sandboxOrigin, textOf, sleep } from "../lib/apps.mjs"
 import { openFakeHost, webContext, CHROME_ARGS } from "../lib/fake-claude-host.mjs"
 
@@ -79,6 +80,31 @@ export default async function () {
     a.ok(typeof st.json.heard === "number" && st.json.heard >= e4.json.seq, "state reports heard", { st: st.json })
   } finally {
     await site.close()
+  }
+
+  // ── A backlog over a listen's 20 events (a relay with a window that keeps them): the first listen hears 20, the next
+  // the rest; none is lost ──
+  if (RELAY_IS_LOCAL) {
+    const relay = await bootRelay({ vars: { DEBUG: "1", MCP_TASK_SECRET: "harness-only-mcp-task-secret", APP_DEV_LOCALHOST: "1", APP_EVENTS_MAX: "100", APP_EVENTS_PER_MIN: "100" } })
+    const big = await serveApp({ manifest: goodManifest() })
+    try {
+      const c = appClient(big.host, relay.url)
+      const session = (await c.call("open_counter", {})).structuredContent.session
+      const get = async (taskId) => (await c.modern("tasks/get", { taskId })).json?.result
+      const seqs = []
+      for (let i = 1; i <= 21; i++) seqs.push((await postEvent(big.host, session, { kind: "action", text: `backlog ${i}` }, { base: relay.url })).json.seq)
+      const t1 = await c.call("counter_listen", { session }, { tasks: true })
+      const b1 = ((await get(t1.taskId))?.result?.structuredContent?.events ?? []).map((e) => e.text)
+      a.ok(b1.length === 20 && b1[0] === "backlog 1" && b1[19] === "backlog 20", "a backlog of 21: the first listen hears 20", { b1 })
+      const st = await sessionState(big.host, session, { base: relay.url })
+      a.ok(st.json.heard === seqs[19] && st.json.heard < seqs[20], "heard is the 20th: the 21st isn't marked heard (its page still waits for a listen)", { st: st.json, seqs })
+      const t2 = await c.call("counter_listen", { session }, { tasks: true })
+      const b2 = ((await get(t2.taskId))?.result?.structuredContent?.events ?? []).map((e) => e.text)
+      a.ok(b2.length === 1 && b2[0] === "backlog 21", "and the next listen hears the 21st", { b2 })
+    } finally {
+      await big.close()
+      await relay.stop()
+    }
   }
 
   // ── The page: the agent listens again a few seconds after an action, so no ui/message ──

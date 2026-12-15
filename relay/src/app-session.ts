@@ -319,10 +319,14 @@ export class AppSession extends DurableObject<Env> {
     if (unheard) {
       // Events came while nobody listened (between one listen's answer and the next): this listen hears them at once,
       // so it is woken already, and they are heard.
-      const last = this.sql.exec<{ s: number | null }>(`SELECT max(seq) AS s FROM events WHERE kind IN (${WAKE_SQL})`).one().s ?? unheard
+      // It hears the first MAX_WAKE_EVENTS of them (wake() answers that many): those are heard, and the next listen
+      // starts at the first one after them.
+      const batch = this.sql.exec<{ seq: number }>(`SELECT seq FROM events WHERE seq >= ? AND kind IN (${WAKE_SQL}) ORDER BY seq LIMIT ${MAX_WAKE_EVENTS}`, unheard).toArray()
+      const last = batch.at(-1)?.seq ?? unheard
+      const next = this.sql.exec<{ s: number | null }>(`SELECT min(seq) AS s FROM events WHERE seq > ? AND kind IN (${WAKE_SQL})`, last).one().s
       const after = unheard - 1
       this.append("listen", JSON.stringify({ until, task, after, woken: true }))
-      this.setMeta({ unheard: 0, heard: last })
+      this.setMeta({ unheard: next ?? 0, heard: last })
       return { ok: true, seq: after }
     }
     const seq = this.append("listen", "{}")
