@@ -147,6 +147,13 @@ const RECONNECTING_RETRY_AFTER_S = "2"
 // ever existed, so it tells the agent what to do without revealing which.
 const APP_OFFLINE_MESSAGE =
   "The app is not connected to this link. If this keeps happening, the link is probably stale: ask the user to reconnect the app (in the Agent Socket extension: open it and copy the current link) and share the new link."
+// A task that can never finish gets 410 task_lost as its result: unlike
+// 503 app_offline, it tells the agent that polling again won't help.
+// The app resumed without it (it restarted, so whatever ran the task is gone):
+const TASK_LOST_MESSAGE = "The app restarted and no longer has this task, so it will never finish. Call the tool again (if it changes something, check first whether it already did)."
+// The app's socket dropped while the relay waited for the call's reply, which
+// was meant for that socket:
+const CALL_LOST_MESSAGE = "The app's connection dropped while this call was running, so its result can't arrive. Call the tool again (if it changes something, check first whether it already did)."
 /** Session object → worker: this object holds no session, so the worker may try the old class (worker.ts). */
 export const NO_SESSION_HEADER = "x-as-no-session"
 
@@ -606,8 +613,10 @@ export class RelayServer extends Server<Env> {
     }
     this.pending.clear()
     // Relay-made tasks waiting for a reply on this socket won't get one either.
+    // Their agent polls later, maybe after a resume: a lost socket is
+    // task_lost, not app_offline, which reads as "try again shortly".
     if (this.db && this.meta) {
-      const failed = errorResult(code, message, status)
+      const failed = code === "app_offline" ? errorResult("task_lost", CALL_LOST_MESSAGE, 410) : errorResult(code, message, status)
       for (const { id } of this.results().exec<{ id: string }>("SELECT id FROM results WHERE call IS NOT NULL").toArray()) this.complete(id, failed)
     }
   }
@@ -847,7 +856,7 @@ export class RelayServer extends Server<Env> {
       return resultResponse(this.storedOf(id, row))
     }
     if (!row?.task) return errorResponse("not_found", "task unknown", 404, { "x-as-task-state": "unknown" })
-    if (row.status === null) return taskPending(id)
+    if (row.status === null) return taskPending(id, undefined, this.awayMs())
     // Handing out the link is the read: the download window is READ_KEEP_MS from now.
     if (wantLink || row.link || (!inline && row.bytes! > LINK_OVER_BYTES)) {
       this.markRead(id, row)
@@ -877,6 +886,12 @@ export class RelayServer extends Server<Env> {
   private holdAlarm(): number {
     const next = this.db ? this.results().exec<{ t: number | null }>("SELECT min(expires) AS t FROM results").one().t : null
     return Math.min(this.meta!.heldUntil!, next ?? Infinity)
+  }
+
+  // How long the app has been away (its session held for a resume), or null
+  // while it is connected: a running task can finish only if it comes back.
+  private awayMs(): number | null {
+    return this.appWs || !this.meta?.detachedAt ? null : Date.now() - this.meta.detachedAt
   }
 
   private heartbeatTimeoutMs(): number {
@@ -1105,8 +1120,31 @@ export class RelayServer extends Server<Env> {
         if (parsed && parsed.sessionId === this.sessionId) this.revoke(parsed.verifier)
       }
     }
+    if (Array.isArray(msg.tasks)) this.endLostTasks(msg.tasks)
     this.send({ type: "register_reply", ok: true, sessionId: this.sessionId, resumeSecret: msg.secret, resumed: true })
     if (this.debug) console.log(`[DO] resumed sessionId=${this.sessionId} tools=${this.reg!.tools.length} tokens=${this.tokens.size}`)
+  }
+
+  // A resume names the app's tasks it still has; any other task the app made
+  // can never finish (it restarted, and what ran the task went with it), so
+  // it ends now instead of answering "still running" until RESULT_KEEP_MS.
+  // Relay-made tasks still waiting on a call ended at the drop (failPending).
+  private endLostTasks(reported: unknown[]): void {
+    const has = new Set(reported.filter((t) => typeof t === "string"))
+    if (this.db) {
+      const lost = errorResult("task_lost", TASK_LOST_MESSAGE, 410)
+      // `via`: a relay-made task the app took over with its own 202.
+      for (const t of this.results().exec<{ id: string; via: string | null }>("SELECT id, via FROM results WHERE task = 1 AND status IS NULL AND call IS NULL").toArray()) {
+        if (!has.has(t.via ?? t.id)) this.complete(t.id, lost)
+      }
+      return
+    }
+    const body = { error: { code: "task_lost", message: TASK_LOST_MESSAGE } }
+    for (const [id, t] of this.tasks) {
+      if (t.completed || has.has(id)) continue
+      this.tasks.set(id, { status: 410, body, completed: true })
+      this.write(this.ctx.storage.put(`k:${id}`, { status: 410, completed: true, body: new TextEncoder().encode(JSON.stringify(body)) } satisfies StoredTask))
+    }
   }
 
   // Ends the session from a socket that proves the secret (the app went away
@@ -1478,7 +1516,7 @@ export class RelayServer extends Server<Env> {
       // x-as-task-state tells the relay's own answers apart from the app's
       // result (which can be any status, 202 and 404 included); /mcp reads it.
       if (!task) return errorResponse("not_found", "task unknown", 404, { "x-as-task-state": "unknown" })
-      if (!task.completed) return taskPending(taskId)
+      if (!task.completed) return taskPending(taskId, undefined, this.awayMs())
       // Honor the content-type the app set when it called task_complete
       // (carried through PendingTask.contentType), same as the sync path.
       const resp = buildToolResponse(
@@ -1862,9 +1900,17 @@ function linkResponse(base: string, id: string, status: number, contentType: str
 
 // A task still running. x-as-task-state tells the relay's own answers apart
 // from the app's result (which can be any status, 202 included); /mcp reads it.
-function taskPending(taskId: string, headers?: Record<string, string>): Response {
-  return new Response(JSON.stringify({ taskId, completed: false }), {
+// awayMs: the app is away (held for a resume), so the task may never finish:
+// the body and x-as-app say so, and the agent can tell the user rather than
+// poll for as long as the session is held.
+function taskPending(taskId: string, headers?: Record<string, string>, awayMs: number | null = null): Response {
+  const away = awayMs === null ? {} : {
+    app: "offline",
+    offline_for_s: Math.round(awayMs / 1000),
+    message: `The app is offline (for ${formatDuration(awayMs)}), so this task can finish only if the app reconnects. Tell the user: ask them to check that the app is open and online.`,
+  }
+  return new Response(JSON.stringify({ taskId, completed: false, ...away }), {
     status: 202,
-    headers: { "content-type": "application/json; charset=utf-8", "x-content-type-options": "nosniff", "x-as-task-state": "pending", ...headers },
+    headers: { "content-type": "application/json; charset=utf-8", "x-content-type-options": "nosniff", "x-as-task-state": "pending", ...(awayMs === null ? {} : { "x-as-app": "offline" }), ...headers },
   })
 }

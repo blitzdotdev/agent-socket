@@ -21,6 +21,7 @@ export type ErrorCode =
   | "result_too_large"
   | "too_many_results"
   | "storage_full"
+  | "task_lost"
 
 export function errorResponse(code: ErrorCode, message: string, status: number, headers?: Record<string, string>): Response {
   return new Response(

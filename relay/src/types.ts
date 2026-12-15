@@ -133,6 +133,13 @@ export interface ResumeFrame {
   tools: ToolDef[]
   /** Tokens the app revoked while it was offline. */
   revokeTokens?: string[]
+  /**
+   * The ids of the app's tasks (202 with a taskId) it still has: running, or
+   * finished with a task_complete it hasn't seen reach the relay. With this
+   * field the relay ends the session's other app-made tasks (410 task_lost);
+   * without it, it ends none.
+   */
+  tasks?: string[]
 }
 
 // Sent as the first frame on /v1/_ws?session=<sessionId> to end a session the

@@ -84,8 +84,14 @@ export interface ConnectOptions {
    * If the relay refuses (the session ended), connect() opens a fresh
    * session instead — compare `session.sessionId` to tell. Store the secret
    * only where the session's own agent URLs could be stored.
+   *
+   * `tasks`: the ids of async tasks (a handler's `{ status: 202, taskId }`)
+   * the app still has and will complete. The resume names them, and the
+   * relay ends the session's other app-made tasks (`410 task_lost`): a
+   * restarted app no longer runs them, and their agent would otherwise poll
+   * "still running" for as long as the session lives.
    */
-  resume?: { sessionId: string; secret: string }
+  resume?: { sessionId: string; secret: string; tasks?: string[] }
   /**
    * Called when the WS drops, and again after each failed reconnect.
    * App decides when (or whether) to reconnect. Not called when the
@@ -234,8 +240,11 @@ export interface Session {
    *
    * Fire-and-forget — no reply frame. Throws if the WS is not currently
    * open, or if taskId is missing. Async tasks survive a resumed
-   * reconnect but not a fresh session (the relay's task map lives in DO
-   * memory); completing a task from a prior session is a no-op on the relay.
+   * reconnect but not a fresh session; completing a task from a prior
+   * session is a no-op on the relay. A resume names the tasks this session
+   * has started and not completed (and results whose delivery isn't yet
+   * confirmed, which it sends again); the relay ends the app's other tasks
+   * with `410 task_lost`.
    */
   completeTask(taskId: string, result?: { status?: number; body?: unknown; headers?: Record<string, string> }): void
   /**

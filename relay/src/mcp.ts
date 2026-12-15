@@ -210,6 +210,9 @@ async function answer(m: Rpc, tools: readonly { name: string }[], origin: URL, f
 const TASK_PREFIX = "as2"
 const TASK_READ_KEEP_MS = 3_600_000   // the relay keeps a read result this long
 type TaskRef = { token: string; task: string; created: number }
+// tasks/get ends an MCP task whose app has been offline this long (seconds)
+// with that news as its result: longer than an app's usual reconnect.
+const OFFLINE_HANDBACK_S = 30
 class TaskGone extends Error {}
 
 async function openLinkTask(id: Json | undefined, key: CryptoKey): Promise<TaskRef | null> {
@@ -231,7 +234,17 @@ async function getTask(taskId: string, ref: TaskRef, origin: URL, forward: Forwa
   // be any status, 202 and 404 included.
   const state = res.headers.get("x-as-task-state")
   if (state === "unknown") throw new TaskGone(`this task is gone: its result was read over an hour ago, or the session ended and was cleared`)
-  if (state === "pending") return linkTaskShape(taskId, ref, "working", { statusMessage: "The app is still working on this call (for example, waiting for the user to approve it)." })
+  if (state === "pending") {
+    const offline = await appOffline(res)
+    // A client polls a working task without showing the agent anything, for as
+    // long as the app may stay away (a day): past a short reconnect, hand the
+    // agent the state as the task's result, and the relay's task id to poll on.
+    if (offline && offline.forS >= OFFLINE_HANDBACK_S) {
+      const text = `HTTP 202 — not finished, and the app is offline: this call finishes only if the app reconnects. Tell the user; once the app is back, call task_result with task_id "${ref.task}" for the result.\n${offline.message}`
+      return linkTaskShape(taskId, ref, "completed", { result: { content: [{ type: "text", text }], isError: false }, statusMessage: "The app is offline; the call isn't finished." })
+    }
+    return linkTaskShape(taskId, ref, "working", { statusMessage: offline?.message ?? "The app is still working on this call (for example, waiting for the user to approve it)." })
+  }
   // Refused before the task was looked up (the link's call rate): poll again later.
   if (state === null && res.status === 429) return linkTaskShape(taskId, ref, "working", { statusMessage: "Polling too fast for this link; the call may still be running." })
   // Anything else is the outcome: the app's result, or why there is none (a
@@ -386,6 +399,17 @@ function linkBase(link: Json | undefined, origin: URL): string {
   return `${origin.origin}/v1/t/${token}`
 }
 
+// A running task's poll while its app is away (x-as-app: offline): the relay's
+// message and how long it has been away; null while the app is connected.
+async function appOffline(res: Response): Promise<{ message: string; forS: number } | null> {
+  if (res.headers.get("x-as-app") !== "offline") return null
+  const body = await res.json().catch(() => null) as { message?: unknown; offline_for_s?: unknown } | null
+  return {
+    message: typeof body?.message === "string" ? body.message : "The app is offline, so this call can finish only if the app reconnects. Tell the user.",
+    forS: typeof body?.offline_for_s === "number" ? body.offline_for_s : 0,
+  }
+}
+
 // The relay's HTTP reply → MCP tool result. Data-URL images anywhere in a
 // JSON reply (the extension's /screenshot) come back as image content, with a
 // placeholder in the text so the base64 isn't repeated.
@@ -433,7 +457,9 @@ async function toResult(res: Response, taskId?: string, links = false): Promise<
     // final 202 is a result like any other.
     const body = (() => { try { return JSON.parse(text) as { taskId?: unknown; completed?: unknown } } catch { return null } })()
     const pending = taskId ? body?.completed === false : !!res.headers.get("x-as-task")
-    if (pending) lead += ` — still running. Call task_result with task_id "${taskId ?? body?.taskId}" in a few seconds.`
+    const offline = pending && res.headers.get("x-as-app") === "offline"
+    if (offline) lead += ` — not finished, and the app is offline: this task finishes only if the app reconnects. Tell the user; call task_result with task_id "${taskId ?? body?.taskId}" again once the app is back.`
+    else if (pending) lead += ` — still running. Call task_result with task_id "${taskId ?? body?.taskId}" in a few seconds.`
   }
   content.unshift({ type: "text", text: `${lead}\n${text}` })
   return { content, isError: res.status >= 400 || nativeError, ...(structured !== undefined ? { structuredContent: structured } : {}) }

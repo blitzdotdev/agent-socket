@@ -159,6 +159,18 @@ class SessionImpl implements Session {
   pendingFrameReplies: Map<string, PendingRequest> = new Map()
   // Tokens we've minted in *this* session (for autoReconnect remint)
   myTokens: Map<string, MintedTokenInfo> = new Map()  // keyed by full token string
+  // The app's own tasks (a handler's 202 with a taskId), named in the resume
+  // frame: the relay ends the session's other app-made tasks, which nobody
+  // will complete. Running: no completeTask yet.
+  runningTasks: Set<string> = new Set()
+  // Completed: the task_complete frame, kept until the answer to a heartbeat
+  // sent after it shows the relay has it. A socket can die without the SDK
+  // knowing (half-open), so these are named in the resume too, and sent again
+  // on the resumed socket.
+  sentResults: Map<string, { text: string; seq: number }> = new Map()
+  _resultSeq = 0
+  // The last result sent before the heartbeat now waiting for its answer.
+  _pingCovers = 0
 
   // updateTools calls run one at a time, in call order.
   toolsChain: Promise<unknown> = Promise.resolve()
@@ -189,6 +201,7 @@ class SessionImpl implements Session {
     if (opts.resume) {
       this._sessionId = opts.resume.sessionId
       this._resumeSecret = opts.resume.secret
+      for (const t of opts.resume.tasks ?? []) if (typeof t === "string") this.runningTasks.add(t)
     }
     this.heartbeatIntervalMs = opts.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS
     this.heartbeatTimeoutMs = opts.heartbeatTimeoutMs ?? DEFAULT_HEARTBEAT_TIMEOUT_MS
@@ -237,7 +250,7 @@ class SessionImpl implements Session {
       }
       // The secret goes in the first frame, not the URL, so it stays out of logs.
       this._sendFrame(resume
-        ? { type: "resume", sessionId: this._sessionId, secret: this._resumeSecret, ...registration, revokeTokens: [...this.pendingRevokes] }
+        ? { type: "resume", sessionId: this._sessionId, secret: this._resumeSecret, ...registration, revokeTokens: [...this.pendingRevokes], tasks: [...this.runningTasks, ...this.sentResults.keys()] }
         : { type: "register", ...registration })
       const reply = await this._waitForRegisterReply(ws, 10_000)
       if (!reply.ok) {
@@ -258,6 +271,15 @@ class SessionImpl implements Session {
     this._installHandlers(ws)
     this._lastSeenAt = Date.now()
     this.registered = true
+    if (resume) {
+      // Results the old socket may have lost: the relay drops one it already has.
+      for (const r of this.sentResults.values()) { try { ws.send(r.text) } catch {} }
+      if (this.sentResults.size) this._confirmResults()
+    } else {
+      // A fresh session: the old one's tasks ended with it.
+      this.runningTasks.clear()
+      this.sentResults.clear()
+    }
     this._scheduleNextPing()
     this._settleConnectedWaiters(null)
   }
@@ -397,7 +419,11 @@ class SessionImpl implements Session {
     if (result?.headers && typeof result.headers === "object") {
       frame.headers = result.headers
     }
-    this._sendFrame(frame)
+    const text = this._sendFrame(frame)
+    if (text !== null && this.runningTasks.delete(taskId)) {
+      this.sentResults.set(taskId, { text, seq: ++this._resultSeq })
+      this._confirmResults()
+    }
   }
 
   ping(): void {
@@ -468,6 +494,9 @@ class SessionImpl implements Session {
         if (msg.id === this.pendingPingId) {
           this.pendingPingId = null
           if (this.heartbeatTimeoutTimer) { clearTimeout(this.heartbeatTimeoutTimer); this.heartbeatTimeoutTimer = null }
+          // Frames arrive in order, so every result sent before this ping reached the relay.
+          for (const [id, r] of this.sentResults) if (r.seq <= this._pingCovers) this.sentResults.delete(id)
+          if (this.sentResults.size) this._confirmResults()
         }
         return
       default: {
@@ -531,7 +560,8 @@ class SessionImpl implements Session {
       if (headers && typeof headers === "object") {
         frame.headers = headers
       }
-      this._sendFrame(frame)
+      // A 202 that never left (the socket went meanwhile) started no task.
+      if (this._sendFrame(frame) !== null && frame.taskId) this.runningTasks.add(taskId!)
     } catch (e: unknown) {
       // Prefer a duck-typed `.message` over String(e) — handlers that throw
       // plain objects like `{message, code}` (idiomatic in older JS without
@@ -645,10 +675,11 @@ class SessionImpl implements Session {
     this.pendingFrameReplies.clear()
   }
 
-  _sendFrame(frame: unknown): void {
-    if (!this.ws) return
+  // The text sent, or null if it wasn't (no socket, or it can't be serialized).
+  _sendFrame(frame: unknown): string | null {
+    if (!this.ws) return null
     let text: string
-    try { text = JSON.stringify(frame) } catch { return }
+    try { text = JSON.stringify(frame) } catch { return null }
     // Every reply and task result, success or error, fits the relay's limits
     // (see fitResult); serialized once, re-serialized only when replaced.
     const f = frame as Record<string, unknown> | null
@@ -656,7 +687,13 @@ class SessionImpl implements Session {
       const fitted = fitResult(f, f.type === "tool_reply" ? "reply" : "task", text)
       if (fitted) text = JSON.stringify(fitted)
     }
-    try { this.ws.send(text) } catch {}
+    try { this.ws.send(text) } catch { return null }
+    return text
+  }
+
+  // Ask for a heartbeat answer now: it confirms every result sent before it.
+  _confirmResults(): void {
+    if (this.pendingPingId === null) this._sendPing()
   }
 
   _waitForRegisterReply(ws: MinWS, timeoutMs: number): Promise<any> {
@@ -711,6 +748,7 @@ class SessionImpl implements Session {
     // A fixed frame, so the relay's runtime can answer it without waking a
     // hibernated session (see heartbeat.ts).
     this.pendingPingId = HEARTBEAT_ID
+    this._pingCovers = this._resultSeq
     try { this.ws.send(HEARTBEAT_PING) } catch {}
     if (this.heartbeatTimeoutTimer) clearTimeout(this.heartbeatTimeoutTimer)
     this.heartbeatTimeoutTimer = setTimeout(() => {

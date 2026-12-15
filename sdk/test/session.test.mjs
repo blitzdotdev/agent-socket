@@ -677,3 +677,59 @@ test("updateTools rejects once the session is closed, including while waiting", 
   await assert.rejects(waiting, /session closed/)
   await assert.rejects(s.updateTools([tool("/c", "c")]), /session closed/)
 })
+
+// A tool that starts an app-made task: 202 with taskId t1, t2, … (asyncN counts them).
+const asyncTool = { path: "/slow", description: "slow", handler: () => ({ status: 202, taskId: `t${++asyncN}` }) }
+let asyncN = 0
+
+test("a resume names the app's running tasks; a completed one confirmed by a heartbeat answer isn't named", async () => {
+  reset(() => "ok")
+  asyncN = 0
+  const s = await connect({ ...base, onDisconnect: quickRetry, tools: [asyncTool], heartbeatIntervalMs: 60_000 })
+  assert.equal((await callTool(sockets[0], "/slow")).taskId, "t1")
+  assert.equal((await callTool(sockets[0], "/slow")).taskId, "t2")
+  s.completeTask("t2", { body: { done: true } })
+  // The completion asks for a heartbeat answer at once; the mock answers it.
+  await waitFor(() => sockets[0].frames.some((f) => f.type === "ping"))
+  await waitFor(() => s.sentResults.size === 0)
+  sockets[0].serverClose(1011, "blip")
+  await waitFor(() => s.connected && sockets.length === 2)
+  assert.deepEqual(sockets[1].frames[0].tasks, ["t1"])
+  assert.ok(!sockets[1].frames.some((f) => f.type === "task_complete"), "a confirmed result isn't sent again")
+  s.close()
+})
+
+test("a result sent on a socket that died unnoticed is named in the resume and sent again", async () => {
+  reset(() => "ok")
+  asyncN = 0
+  const s = await connect({ ...base, onDisconnect: quickRetry, tools: [asyncTool], heartbeatIntervalMs: 60_000 })
+  await callTool(sockets[0], "/slow")
+  // Half-open: frames leave the app and never arrive (no pong either).
+  sockets[0].send = () => {}
+  s.completeTask("t1", { status: 200, body: { n: 1 } })
+  assert.equal(s.sentResults.size, 1)
+  sockets[0].serverClose(1011, "dead")
+  await waitFor(() => s.connected && sockets.length === 2)
+  assert.deepEqual(sockets[1].frames[0].tasks, ["t1"])
+  const resent = sockets[1].frames.find((f) => f.type === "task_complete")
+  assert.deepEqual(resent, { type: "task_complete", taskId: "t1", status: 200, body: { n: 1 } })
+  await waitFor(() => s.sentResults.size === 0)
+  s.close()
+})
+
+test("a fresh session forgets the old one's tasks; connect({ resume: { tasks } }) names the ones given", async () => {
+  reset(() => "ok")
+  asyncN = 0
+  const s = await connect({ ...base, onDisconnect: quickRetry, tools: [asyncTool] })
+  await callTool(sockets[0], "/slow")
+  sockets[0].serverClose(1011, "blip")
+  expireSessions()
+  await waitFor(() => s.connected && s.sessionId === "S2")
+  assert.equal(s.runningTasks.size, 0)
+  const saved = { sessionId: s.sessionId, secret: s.resumeSecret }
+  sockets[sockets.length - 1].serverClose(1006, "process restart")
+  s.giveUpReconnect = true
+  const again = await connect({ ...base, resume: { ...saved, tasks: ["kept"] } })
+  assert.deepEqual(sockets[sockets.length - 1].frames[0].tasks, ["kept"])
+  again.close()
+})
