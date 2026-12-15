@@ -627,7 +627,7 @@ async function pageEndpoint(req: Request, env: Env, host: string, session: strin
   const body = JSON.stringify({ ...(t !== undefined ? { text: t } : {}), ...(data !== undefined ? { data } : {}) })
   // The page's first event starts the session's storage: the session's object counts it as a new session.
   // ?hold=<ms>: the page may hold an event nobody listens for that long, for the agent's next listen (the SDK's
-  // waitForListenMs), and says which it sends to the chat (fallback). Without it (the SDK before 0.2.5), it sends them at once.
+  // waitForListenMs), and says which it sends to the chat (fallback). Without it (SDK 0.2.4 and earlier), it sends them at once.
   const holdParam = new URL(req.url).searchParams.get("hold")
   const hold = holdParam === null ? null : Math.max(0, Number(holdParam) || 0)
   const r = await stub.post(host, kind, body, session, req.headers.get("cf-connecting-ip") ?? "", hold)

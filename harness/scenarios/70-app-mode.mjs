@@ -210,7 +210,7 @@ export default async function () {
       /newer counter_listen call, which is the live one/.test(textOf(gOlder.result)) && /don't call counter_listen because of it/.test(textOf(gOlder.result)),
       "the listen it replaced completes with a note (the newer one is live; don't listen for this), not the event again", { gOlder })
 
-    // ── A page that doesn't hold (an SDK before 0.2.5) sends unheard events as ui/message itself: no listen returns them ──
+    // ── A page that doesn't hold (SDK 0.2.4 and earlier) sends unheard events as ui/message itself: no listen returns them ──
     const oldPage = await postEvent(counter.host, session, { kind: "action", text: "from an old page" })
     const afterOld = await c.call("counter_listen", { session }, { tasks: true })
     a.ok(oldPage.json?.listening === false && oldPage.json?.hold === false && afterOld.resultType === "task",

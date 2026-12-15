@@ -311,7 +311,7 @@ export class AppSession extends DurableObject<Env> {
     }
     // Not listening: the page may hold the event for the agent's next listen (holdMs, the SDK's waitForListenMs) when
     // the latest listen ended within that time (the agent is answering, and listens again after); else it sends it to
-    // the chat now, and says so (fallback()). holdMs null: a page that doesn't hold (the SDK before 0.2.5) sends every
+    // the chat now, and says so (fallback()). holdMs null: a page that doesn't hold (SDK 0.2.4 and earlier) sends every
     // unheard event to the chat at once and never says so: no listen returns those.
     const ended = wake && !listening && holdMs ? this.listenEnded() : null
     const hold = ended !== null && now - ended <= Math.min(holdMs!, MAX_HOLD_MS)
