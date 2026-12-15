@@ -1,7 +1,8 @@
 // Worker entry. Routes incoming requests to the right Durable Object.
 //
 // URL surface:
-//   GET  /, /privacy                          → static pages from relay/public (served before the Worker runs)
+//   GET  /, /privacy                          → static pages from relay/public (the ASSETS binding; the Worker runs
+//                                                first, so a connector domain never gets them)
 //   GET  /download                            → latest Chrome extension zip on GitHub releases
 //   GET  /_debug/health                       → "ok" (DEBUG=1 only)
 //   POST /_debug/kill-ws/<sessionId>          → close that session's WS (DEBUG=1 only)
@@ -17,6 +18,11 @@
 //                                                and the approved apps (app-list.ts) to clients that show MCP Apps
 //   *    /apps/<host>/…                       → app mode: an app inside an AI chat (apps.ts; 300 requests per 10 s per IP);
 //                                                /apps/runtime.js is a static asset
+//
+// Connector domains (connectors.ts; CONNECTOR_DOMAINS=on, the hosted relay):
+// on a listed hostname only /mcp (its apps' door), /apps/* for its apps and
+// /apps/runtime.js; everything else there is 404, and so is any other host
+// that isn't the relay's own.
 //
 // APPS=only (self-hosting) serves the app door alone: everything under /v1/
 // answers 404, and /mcp serves only the approved apps.
@@ -42,6 +48,7 @@ import { handleMcp } from "./mcp"
 import { readBodyCapped } from "./body"
 import { saveFeedback } from "./feedback"
 import { EventStreams } from "./event-streams"
+import { type Connector, connectorOf } from "./connectors"
 
 export { RelayServer, SessionServer, AppSession, AppHost, LimitsServer, EventStreams }
 
@@ -54,6 +61,10 @@ const worker = {
     const url = new URL(req.url)
     const pathname = url.pathname
 
+    const connector = connectorOf(url, env)
+    if (connector instanceof Response) return connector
+    if (connector) return serveConnector(req, env, connector, pathname)
+
     if (pathname === "/download") return Response.redirect(EXTENSION_DOWNLOAD_URL, 302)
 
     if (env.APPS === "only" && pathname.startsWith("/v1/")) {
@@ -64,14 +75,9 @@ const worker = {
     // sent back through this same routing as /v1/t/<token>/….
     if (pathname === "/mcp") return handleMcp(req, (inner) => worker.fetch(inner, env), env)
 
-    // Apps inside an AI chat: their MCP endpoint and the page's event stream. Each request reaches an app's or a
-    // session's object, so an address gets a share (best effort: counted in each Cloudflare location).
-    if (pathname.startsWith("/apps/")) {
-      if (!(await env.APPS_RATE_LIMIT.limit({ key: req.headers.get("cf-connecting-ip") ?? "" })).success) {
-        return errorResponse("rate_limited", "too many app requests from this address: at most 300 in 10 s", 429, { "retry-after": "10" })
-      }
-      return handleApps(req, env)
-    }
+    // Apps inside an AI chat: their MCP endpoint and the page's event stream (appsLimited: a share per address).
+    if (pathname === RUNTIME_PATH) return env.ASSETS.fetch(req)
+    if (pathname.startsWith("/apps/")) return (await appsLimited(req, env)) ?? handleApps(req, env)
 
     if (pathname === "/v1/feedback") {
       const raw = req.body ? await readBodyCapped(req.body, MAX_REQUEST_BODY_BYTES) : new ArrayBuffer(0)
@@ -200,9 +206,34 @@ const worker = {
       return res
     }
 
+    // The site (relay/public), which the Worker runs before (wrangler.jsonc, assets.run_worker_first).
+    if (req.method === "GET" || req.method === "HEAD") {
+      const res = await env.ASSETS.fetch(req)
+      if (res.status !== 404) return res
+    }
     return errorResponse("not_found", "no route", 404)
   },
 } satisfies ExportedHandler<Env>
+
+const RUNTIME_PATH = "/apps/runtime.js"
+
+// /apps/*: each request reaches an app's or a session's object, so an address gets a share (best effort: counted in
+// each Cloudflare location). On a connector domain this assumes cf-connecting-ip is still the visitor's address, also
+// when the owner proxies the CNAME through their own Cloudflare zone (orange-to-orange): Cloudflare sets it to the
+// client's address when no Worker sits in between. If the owner put a Worker in front, its subrequests would all
+// carry Cloudflare's one Worker address (2a06:98c0:3600::103) and share one allowance.
+async function appsLimited(req: Request, env: Env): Promise<Response | null> {
+  if ((await env.APPS_RATE_LIMIT.limit({ key: req.headers.get("cf-connecting-ip") ?? "" })).success) return null
+  return errorResponse("rate_limited", "too many app requests from this address: at most 300 in 10 s", 429, { "retry-after": "10" })
+}
+
+// A connector domain: its apps' /mcp and /apps/*, as on the relay's own hosts (the same limits), and nothing else.
+async function serveConnector(req: Request, env: Env, connector: Connector, pathname: string): Promise<Response> {
+  if (pathname === "/mcp") return handleMcp(req, (inner) => worker.fetch(inner, env), env, connector)
+  if (pathname === RUNTIME_PATH) return env.ASSETS.fetch(req)
+  if (pathname.startsWith("/apps/")) return (await appsLimited(req, env)) ?? handleApps(req, env, connector)
+  return errorResponse("not_found", `no route: this host serves its apps' MCP connector at /mcp`, 404)
+}
 function stripLimitKey(req: Request): Request {
   if (!req.headers.has(LIMIT_KEY_HEADER)) return req
   const headers = new Headers(req.headers)

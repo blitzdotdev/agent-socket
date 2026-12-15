@@ -24,14 +24,18 @@ import { devHosts, hostOrigin } from "./app-manifest"
 export interface ApprovedApp {
   name: string
   host: string
-  integrity: string
+  /** Always set in this list; a connector domain's list (connectors.ts) may leave it out. */
+  integrity?: string
 }
 
 const NAME_RE = /^[a-z][a-z0-9_]{0,31}$/
 const INTEGRITY_RE = /^sha(?:256|384|512)-[A-Za-z0-9+/]{43,86}={0,2}$/
 
-/** The list, checked; throws with what is wrong. dev: the harness's 127.0.0.1:<port> hosts are allowed. */
-export function parseAppList(raw: unknown, dev: boolean): ApprovedApp[] {
+/**
+ * The list, checked; throws with what is wrong. dev: the harness's 127.0.0.1:<port> hosts are allowed. integrityOptional:
+ * a connector domain's list (connectors.ts), where an app without it runs its manifest's script as is.
+ */
+export function parseAppList(raw: unknown, dev: boolean, integrityOptional = false): ApprovedApp[] {
   if (!Array.isArray(raw)) throw new Error("the app list must be a JSON array")
   const hosts = new Set<string>()
   const tools = new Map<string, string>()
@@ -44,7 +48,9 @@ export function parseAppList(raw: unknown, dev: boolean): ApprovedApp[] {
     const { name, host, integrity } = o
     if (typeof name !== "string" || !NAME_RE.test(name)) throw new Error(`${at}: name must match [a-z][a-z0-9_]{0,31}, the manifest's name`)
     if (typeof host !== "string" || !hostOrigin(host, dev)) throw new Error(`${at} (${name}): host must be a lowercase domain name, like example.com`)
-    if (typeof integrity !== "string" || !INTEGRITY_RE.test(integrity)) throw new Error(`${at} (${name}): integrity must be sha256-, sha384- or sha512- and the base64 of the script's hash`)
+    if (!(integrityOptional && integrity === undefined) && (typeof integrity !== "string" || !INTEGRITY_RE.test(integrity))) {
+      throw new Error(`${at} (${name}): integrity must be sha256-, sha384- or sha512- and the base64 of the script's hash`)
+    }
     if (hosts.has(host)) throw new Error(`${at} (${name}): ${host} is listed twice`)
     hosts.add(host)
     for (const tool of [`open_${name}`, `${name}_listen`]) {
@@ -52,7 +58,7 @@ export function parseAppList(raw: unknown, dev: boolean): ApprovedApp[] {
       if (other !== undefined) throw new Error(`${at} (${name}): its tool ${tool} is also ${other}'s`)
       tools.set(tool, name)
     }
-    return { name, host, integrity }
+    return { name, host, ...(integrity !== undefined ? { integrity: integrity as string } : {}) }
   })
 }
 

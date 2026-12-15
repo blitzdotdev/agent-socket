@@ -20,11 +20,15 @@
 // cards as resources, and app.event. tools/list and resources/list name them
 // only to clients that show MCP Apps (declaresUi, mcp-core.ts); the others
 // see the link tools as before. With APPS=only the link tools are gone.
+//
+// On a connector domain (connectors.ts) it serves that hostname's apps alone,
+// as with APPS=only: no link tools, no feedback tool, no task.completed.
 
 import type { Env } from "./types"
 import { type Content, type Json, type McpServer, mcpContent, pullImages, RELAY_HOSTS, type Rpc, TASKS_EXT, UI_EXT, UI_MIME, declaresUi, offersTasks, openTaskId, rpcError, rpcResult, sealTaskId, serveMcp, taskKey, taskShape } from "./mcp-core"
 import { TASK_EVENT, type EventTarget, type EventType, type EventsFailure, answerEvents, busyPoll, failure, linkEventsReply } from "./events"
 import { type AppDoor, appDoor, isAppRequest } from "./apps"
+import type { Connector } from "./connectors"
 
 /** Sends a request through the Worker's normal routing (worker.ts). */
 export type Forward = (req: Request) => Promise<Response>
@@ -102,17 +106,18 @@ const TOOLS = [
 
 class ToolError extends Error {}
 
-export async function handleMcp(req: Request, forward: Forward, env: Env): Promise<Response> {
+/** connector: the request came to a connector domain, whose /mcp is its apps' door only. */
+export async function handleMcp(req: Request, forward: Forward, env: Env, connector?: Connector): Promise<Response> {
   const key = await taskKey(env.MCP_TASK_SECRET)
   const origin = new URL(req.url)
   // An invalid APPS_JSON turns off the app door only: the link tools keep working, and app requests get why.
   let apps: AppDoor | null = null
   let appsOff: string | null = null
-  try { apps = appDoor(req, env) } catch (e) {
+  try { apps = appDoor(req, env, connector) } catch (e) {
     appsOff = `This relay's app list is invalid, so it serves no apps: ${e instanceof Error ? e.message : String(e)}`
     console.error(appsOff)
   }
-  const linkDoor = env.APPS !== "only"
+  const linkDoor = env.APPS !== "only" && !connector
   // Several apps' pages share this server, and under SEP-1865 a page may call its server's tools: with apps here, no
   // page may call a link tool (the host refuses a view's call to a tool not visible to "app").
   const tools = !linkDoor ? [] : apps ? TOOLS.map((t) => ({ ...t, _meta: { ui: { visibility: ["model"] } } })) : TOOLS

@@ -9,13 +9,14 @@ The Cloudflare Worker and Durable Object behind agentsocket.dev. Apps hold a Web
 - `src/mcp.ts` and `src/apps.ts` are the two MCP servers: `/mcp` (the link door's tools, and the approved apps of `apps.json`, read by `src/app-list.ts`) and `/apps/<host>/mcp` (an app inside an AI chat). Both use `src/mcp-core.ts`: the two protocol eras and MCP tasks with sealed ids. App mode adds `src/app-manifest.ts` (the app's manifest, and `AppHost`, one Durable Object per app host that caches it in memory), `src/app-session.ts` (`AppSession`, one SQLite-backed Durable Object per session, holding its event stream); new app sessions per client address are counted in `src/limits.ts` (`LimitsServer`).
 - `src/events.ts` is the MCP Events extension on both servers (protocol 2026-07-28): `app.event` from an `AppSession`'s events, `task.completed` from a link session's `task_done` table. `src/event-hooks.ts` keeps webhook subscriptions in the session's own object and POSTs from it; `src/event-streams.ts` is `EventStreams`, one object (memory only) holding every open `events/stream`. See [protocol.md](../docs/protocol.md#events-mcp).
 - `src/tokens.ts` generates and parses session ids, tokens and resume secrets, and derives what is stored in their place: verifier hashes, sealed tokens, the resume check value.
-- `public/` holds the landing and privacy pages, served as static assets before the Worker runs. `public/privacy.html` is generated from `PRIVACY.md` by `npm run privacy:html` at the repo root.
+- `src/connectors.ts` reads `connectors.json`: the [connector domains](#connector-domains), owners' hostnames that serve their apps' `/mcp`.
+- `public/` holds the landing and privacy pages, static assets that the Worker serves through the `ASSETS` binding on the relay's own hosts (it runs first, `run_worker_first`, so a connector domain never gets them). `public/privacy.html` is generated from `PRIVACY.md` by `npm run privacy:html` at the repo root.
 
 ## Routes
 
 | Route | |
 |---|---|
-| `GET /`, `GET /privacy` | Static pages from `public/`. |
+| `GET /`, `GET /privacy` | Static pages from `public/`. On a [connector domain](#connector-domains) only `POST /mcp` and its apps' `/apps/*` routes exist; everything else, and every route on another host that isn't the relay's own, is `404`. |
 | `GET /download` | 302 to the latest GitHub release's `agent-socket-extension.zip`. |
 | `GET /v1/_ws` (WebSocket) | New app session. Rate-limited per IP. |
 | `GET /v1/_ws?session=<id>` (WebSocket) | Resume that session; the first frame must carry the resume secret. |
@@ -71,6 +72,8 @@ The Cloudflare Worker and Durable Object behind agentsocket.dev. Apps hold a Web
 | `EVENTS_SESSION_DELIVERIES_PER_MIN` | 600 | …and per session object, all its subscriptions together. `0`: no limit. |
 | `APPS_JSON` | unset | The approved apps as a JSON array, replacing `apps.json` ([below](#approved-apps)). Checked on the first request that reads it; an invalid one turns off the app door only (logged; `/apps/*` answers `500` with the reason, `/mcp`'s app requests `-32603` with it) and the link tools keep working. |
 | `APPS` | unset | `only`: serve the app door alone. `/v1/*` answers `404`, and `/mcp` serves only the approved apps (no link tools, no `feedback`, no `task.completed`). |
+| `CONNECTOR_DOMAINS` | unset | `on`: serve the [connector domains](#connector-domains) and answer `404` to any other host that isn't the relay's own (agentsocket.dev, aisocket.dev and their `www.`; with `DEBUG=1` also 127.0.0.1 and localhost). The production env sets it. Unset, every host is the relay. |
+| `CONNECTORS_JSON` | unset | The connector domains as a JSON array, replacing `connectors.json`. Checked on the first request that reads it; an invalid one turns off connector domains only (logged; every foreign host answers `500` with the reason). |
 | `DIRECT_APPS` | unset | `off`: no per-app connector. Every `/apps/<host>/mcp` answers `404`, the approved apps' too (they are reached through `/mcp`); their page endpoints and `script.js` stay. |
 | `MCP_TASK_SECRET` | unset (a secret) | Seals MCP task ids and app session ids. Without it `/mcp` offers no tasks and app mode answers an error. |
 | `DEBUG` | unset | `1` enables `/_debug/*`, `?force_session=` on `/v1/_ws` and extra logging. Local only: set it in `.dev.vars`, never in `wrangler.jsonc`. |
@@ -97,6 +100,20 @@ What approving means:
 - On `/mcp` no page may call the link tools or an open tool (`_meta.ui.visibility: ["model"]`), so an app's page can't use another app's or a link's tools through the shared server.
 
 When the app ships a new script, its pages fail to run it (the card says so) until its `integrity` is updated the same way. A new approval reaches open chats at once: the relay serves the pin from `/apps/<host>/script.js` with `no-cache`, not from the card that claude.ai keeps.
+
+## Connector domains
+
+`connectors.json` lists app owners' hostnames that serve their apps' connector from the hosted relay, such as `https://socket.example.com/mcp`. Each entry is `{hostname, apps}`; `apps` is checked like `apps.json`, per hostname, except that `integrity` is optional (the owner vouches for their own apps by the CNAME; with it the script is pinned). The list ships empty. It needs `CONNECTOR_DOMAINS=on` (the production env). What the hostname serves: [protocol.md](../docs/protocol.md#connector-domains).
+
+The routes: agentsocket.dev has Cloudflare for SaaS on, with the fallback origin `connect.agentsocket.dev` (an `AAAA 100::` record, proxied; the Worker answers, there is no origin server). The production env routes `connect.agentsocket.dev/*` to the Worker (for owners whose CNAME is proxied by their own Cloudflare zone; untested, so owners are asked for a DNS-only CNAME), and one route per listed hostname. There is no `*/*` route: a route takes precedence over a Custom Domain on the same host, so it would take `registry.agentsocket.dev` and `mail.agentsocket.dev` from their Workers. `npm run check -w relay` and `scripts/deploy.sh deploy` fail when a listed hostname has no route or a route has no listed hostname (`scripts/check-connector-routes.mjs`).
+
+To add a hostname:
+
+1. Check the owner's apps work through their own connector, `https://agentsocket.dev/apps/<host>/mcp`. For a pinned app, hash its script as in [Approved apps](#approved-apps).
+2. The owner adds a CNAME from their hostname to `connect.agentsocket.dev`, **DNS-only** (grey cloud) if their DNS is on Cloudflare. A proxied CNAME runs their own zone's settings first (bot challenges, WAF, cache) and reaches the Worker only through the `connect.agentsocket.dev/*` route; that path isn't tested yet.
+3. Add the hostname as a custom hostname on agentsocket.dev, and wait until it's active (before the deploy: the route for it most likely needs it): SSL/TLS, Custom Hostnames, Add (HTTP validation), or by the API with a token that has "SSL and Certificates: Edit" on the zone: `POST /zones/<zone id>/custom_hostnames` with `{"hostname": "socket.example.com", "ssl": {"method": "http", "type": "dv"}}`. Cloudflare issues the certificate once the CNAME is in place.
+4. Add `{"hostname": "socket.example.com", "apps": [{"name": "<manifest name>", "host": "<host>"}]}` to `connectors.json` (with `"integrity": "sha384-…"` to pin an app's script), and in the same change add `{ "pattern": "socket.example.com/*", "zone_name": "agentsocket.dev" }` to `env.production.routes` in `wrangler.jsonc`. A bad entry stops the Worker at startup, so a deploy with it fails.
+5. Open a pull request; it takes effect with the next deploy, whose smoke test checks each listed hostname (`POST /mcp` answers, `/` is 404). The owner's connector is then `https://socket.example.com/mcp`. A custom hostname without a route doesn't reach the Worker at all (Cloudflare answers from the empty fallback origin, a 52x error).
 
 ## Session classes
 
