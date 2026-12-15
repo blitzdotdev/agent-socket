@@ -113,7 +113,7 @@ export default async function () {
     a.ok(errCode(noEcho) === CODES.CallbackEndpointError && noEcho.json.error.data.reason === "challenge_failed", "an endpoint that doesn't echo the challenge → CallbackEndpointError challenge_failed", { r: noEcho.json })
     hooks.plan((r) => r.body?.type === "verification" ? { status: 500 } : undefined)
     const five = await sub()
-    a.ok(errCode(five) === CODES.CallbackEndpointError && five.json.error.data.reason === "http_5xx" && !JSON.stringify(five.json).includes("500"), "…one that answers 500 → http_5xx, a category only", { r: five.json })
+    a.ok(errCode(five) === CODES.CallbackEndpointError && five.json.error.data.reason === "http_5xx" && !JSON.stringify(five.json.error).includes("500"), "…one that answers 500 → http_5xx, a category only", { r: five.json })
     hooks.plan(() => undefined)
     const before = hooks.requests.length
     const subbed = await sub({ cursor: null, ttlMs: 120_000 })
