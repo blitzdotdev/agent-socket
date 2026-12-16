@@ -1,1 +1,4 @@
-[]
+[
+  { "hostname": "socket.threepipe.org", "apps": [{ "name": "threepipe_editor", "host": "threepipe-editor.apps.ijewel.info" }] },
+  { "hostname": "socket.ijewel.info", "apps": [{ "name": "ijewel_playground", "host": "ijewel-playground.apps.ijewel.info" }] }
+]
