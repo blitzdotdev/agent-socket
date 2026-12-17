@@ -132,7 +132,8 @@ export async function handleMcp(req: Request, forward: Forward, env: Env, connec
   }
   const extensions: { [k: string]: Json } = key ? { [TASKS_EXT]: {} } : {}
   const server: McpServer = {
-    serverInfo: SERVER_INFO,
+    // A connector domain is its owner's server: its own name, which a chat shows for the connector.
+    serverInfo: connector ? { name: connector.hostname, title: connector.title, version: SERVER_INFO.version } : SERVER_INFO,
     instructions: linkDoor ? INSTRUCTIONS : NO_APPS_HERE,
     capabilities: { tools: {}, ...(key ? { extensions } : {}) },
     // The apps, their cards and the UI extension only for clients that show MCP Apps.

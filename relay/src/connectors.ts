@@ -28,6 +28,8 @@ import { errorResponse } from "./errors"
 
 export interface Connector {
   hostname: string
+  /** The name its /mcp gives itself (a chat's connector name), else the hostname. */
+  title: string
   apps: ApprovedApp[]
 }
 
@@ -39,16 +41,17 @@ export function parseConnectors(raw: unknown, dev: boolean): Map<string, Connect
     const at = `connector ${i + 1}`
     if (!e || typeof e !== "object" || Array.isArray(e)) throw new Error(`${at}: must be an object {hostname, apps}`)
     const o = e as { [k: string]: unknown }
-    const extra = Object.keys(o).find((k) => !["hostname", "apps"].includes(k))
-    if (extra !== undefined) throw new Error(`${at}: unknown key ${JSON.stringify(extra)} (allowed: hostname, apps)`)
-    const { hostname, apps } = o
+    const extra = Object.keys(o).find((k) => !["hostname", "title", "apps"].includes(k))
+    if (extra !== undefined) throw new Error(`${at}: unknown key ${JSON.stringify(extra)} (allowed: hostname, title, apps)`)
+    const { hostname, title, apps } = o
+    if (title !== undefined && (typeof title !== "string" || !title.trim() || title.length > 64)) throw new Error(`${at}: title must be text of 1 to 64 characters`)
     if (typeof hostname !== "string" || !hostOrigin(hostname, false)) throw new Error(`${at}: hostname must be a lowercase domain name, like socket.example.com`)
     if (RELAY_HOSTS.has(hostname)) throw new Error(`${at}: ${hostname} is one of the relay's own hosts`)
     // A route for it would win over another Worker's Custom Domain (registry., mail.) or the fallback origin's.
     if (/(^|\.)(agentsocket|aisocket)\.dev$/.test(hostname)) throw new Error(`${at}: ${hostname} is under the relay's own domains; a connector hostname is the app owner's`)
     if (out.has(hostname)) throw new Error(`${at}: ${hostname} is listed twice`)
     if (!Array.isArray(apps) || !apps.length) throw new Error(`${at} (${hostname}): apps must be a non-empty array`)
-    try { out.set(hostname, { hostname, apps: parseAppList(apps, dev, true) }) } catch (err) {
+    try { out.set(hostname, { hostname, title: typeof title === "string" ? title.trim() : hostname, apps: parseAppList(apps, dev, true) }) } catch (err) {
       throw new Error(`${at} (${hostname}): ${err instanceof Error ? err.message : String(err)}`)
     }
   })
