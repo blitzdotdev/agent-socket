@@ -44,7 +44,7 @@ export default async function () {
   const counter = await serveApp({ dir: EXAMPLE })
   const integrity = sri(fs.readFileSync(path.join(EXAMPLE, "app.js")))
   const connectors = [
-    { hostname: SOCKET, apps: [{ name: "counter", host: counter.host }] },
+    { hostname: SOCKET, title: "Counter Co", apps: [{ name: "counter", host: counter.host }] },
     { hostname: PINNED, apps: [{ name: "counter", host: counter.host, integrity }] },
   ]
   const boot = async (vars) => bootRelay({ vars: { ...VARS, ...vars }, port: await freePort(), inspectorPort: await freePort() })
@@ -62,6 +62,10 @@ export default async function () {
     // ── A: the hostname's /mcp is its apps' door only ──
     const mcp = mcpClient(`${at(SOCKET)}/mcp`, send)
     a.equal(names(await mcp.modern("tools/list", {}, { meta: uiMeta() })), ["open_counter", "counter_listen"], "a listed hostname's /mcp lists its app to a UI client, and no link tools")
+    // The name a chat shows for the connector: the entry's title, else the hostname (never "Agent Socket").
+    const info = async (host) => (await mcpClient(`${at(host)}/mcp`, send).legacy("initialize", { protocolVersion: "2025-06-18", capabilities: {} }))?.result?.serverInfo
+    const titled = await info(SOCKET), plain = await info(PINNED)
+    a.ok(titled?.title === "Counter Co" && titled.name === SOCKET && plain?.title === PINNED, "its server name is the entry's title, else the hostname", { titled, plain })
     a.equal(names(await mcp.modern("tools/list")), [], "…and nothing to a client that doesn't show MCP Apps")
     for (const tool of ["agents_md", "feedback"]) {
       a.equal((await mcp.modern("tools/call", { name: tool, arguments: { link: "x", text: "x" } }, { meta: uiMeta() })).json?.error?.code, -32602, `…${tool} is an unknown tool there`)
