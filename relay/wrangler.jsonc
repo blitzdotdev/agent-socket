@@ -108,7 +108,10 @@
         { "pattern": "www.agentsocket.dev", "custom_domain": true },
         { "pattern": "aisocket.dev",        "custom_domain": true },
         { "pattern": "www.aisocket.dev",    "custom_domain": true },
-        { "pattern": "connect.agentsocket.dev/*", "zone_name": "agentsocket.dev" }
+        { "pattern": "connect.agentsocket.dev/*", "zone_name": "agentsocket.dev" },
+        // Connector domains (relay/connectors.json), one route each.
+        { "pattern": "socket.threepipe.org/*", "zone_name": "agentsocket.dev" },
+        { "pattern": "socket.ijewel.info/*", "zone_name": "agentsocket.dev" }
       ],
       "durable_objects": {
         "bindings": [
