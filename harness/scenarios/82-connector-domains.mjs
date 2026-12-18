@@ -61,15 +61,18 @@ export default async function () {
   try {
     // ── A: the hostname's /mcp is its apps' door only ──
     const mcp = mcpClient(`${at(SOCKET)}/mcp`, send)
-    a.equal(names(await mcp.modern("tools/list", {}, { meta: uiMeta() })), ["open_counter", "counter_listen"], "a listed hostname's /mcp lists its app to a UI client, and no link tools")
+    a.equal(names(await mcp.modern("tools/list", {}, { meta: uiMeta() })), ["feedback", "open_counter", "counter_listen"], "a listed hostname's /mcp lists its app and a feedback tool to a UI client, and no link tools")
     // The name a chat shows for the connector: the entry's title, else the hostname (never "Agent Socket").
     const info = async (host) => (await mcpClient(`${at(host)}/mcp`, send).legacy("initialize", { protocolVersion: "2025-06-18", capabilities: {} }))?.result?.serverInfo
     const titled = await info(SOCKET), plain = await info(PINNED)
     a.ok(titled?.title === "Counter Co" && titled.name === SOCKET && plain?.title === PINNED, "its server name is the entry's title, else the hostname", { titled, plain })
-    a.equal(names(await mcp.modern("tools/list")), [], "…and nothing to a client that doesn't show MCP Apps")
-    for (const tool of ["agents_md", "feedback"]) {
-      a.equal((await mcp.modern("tools/call", { name: tool, arguments: { link: "x", text: "x" } }, { meta: uiMeta() })).json?.error?.code, -32602, `…${tool} is an unknown tool there`)
-    }
+    a.equal(names(await mcp.modern("tools/list")), ["feedback"], "…and to a client that doesn't show MCP Apps only the feedback tool (so it can say so)")
+    a.equal((await mcp.modern("tools/call", { name: "agents_md", arguments: { link: "x" } }, { meta: uiMeta() })).json?.error?.code, -32602, "…agents_md is an unknown tool there")
+    // Feedback on a connector domain: kept about its apps (it serves no /v1/feedback of its own).
+    const fb = (await mcp.modern("tools/call", { name: "feedback", arguments: { text: "the counter's reset didn't work" } }, { meta: uiMeta() })).json?.result
+    const row = (await (await fetch(`${A.url}/_debug/feedback`)).json())[0]
+    a.ok(fb && !fb.isError && /HTTP 201/.test(fb.content?.[0]?.text ?? "") && row?.text === "the counter's reset didn't work" && row.app === `${SOCKET}: counter`,
+      "…feedback there is kept, about the hostname's apps", { fb, row })
     a.equal((await mcp.modern("events/list", {}, { meta: uiMeta() })).json?.result?.events?.map((e) => e.name), ["app.event"], "…its events are app.event only (no task.completed)")
 
     // ── A: the card names the hostname ──

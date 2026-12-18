@@ -22,13 +22,14 @@
 // see the link tools as before. With APPS=only the link tools are gone.
 //
 // On a connector domain (connectors.ts) it serves that hostname's apps alone,
-// as with APPS=only: no link tools, no feedback tool, no task.completed.
+// as with APPS=only: no link tools, no task.completed; one `feedback` tool about its apps.
 
 import type { Env } from "./types"
 import { type Content, type Json, type McpServer, mcpContent, pullImages, RELAY_HOSTS, type Rpc, TASKS_EXT, UI_EXT, UI_MIME, declaresUi, offersTasks, openTaskId, rpcError, rpcResult, sealTaskId, serveMcp, taskKey, taskShape } from "./mcp-core"
 import { TASK_EVENT, type EventTarget, type EventType, type EventsFailure, answerEvents, busyPoll, failure, linkEventsReply } from "./events"
 import { type AppDoor, appDoor, isAppRequest } from "./apps"
 import type { Connector } from "./connectors"
+import { saveFeedback } from "./feedback"
 
 /** Sends a request through the Worker's normal routing (worker.ts). */
 export type Forward = (req: Request) => Promise<Response>
@@ -44,6 +45,19 @@ const INSTRUCTIONS = `Agent Socket: the user gives you a link like https://agent
 
 const linkProp = { type: "string", description: "The Agent Socket link the user gave you (https://…/v1/t/as_…/agents.md), or just its as_… token." }
 const CALL_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"]
+
+// A connector domain's one tool besides its apps': feedback about them, for the people who build them. Model-only:
+// an app's page can't call it (SEP-1865 visibility).
+const CONNECTOR_FEEDBACK = {
+  name: "feedback",
+  title: "Send feedback about this app",
+  description: "Tell the people who build this app what went wrong, what was missing or what was confusing (a tool that failed, a step that didn't work). Text, at most 1 MB. It's kept for them to read; don't include secrets or personal data the user didn't ask you to send.",
+  inputSchema: { type: "object", properties: { text: { type: "string", description: "The feedback." } }, required: ["text"], additionalProperties: false },
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  _meta: { ui: { visibility: ["model"] } },
+}
+
+type ConnectorAt = { connector: Connector; env: Env }
 
 const TOOLS = [
   {
@@ -120,7 +134,7 @@ export async function handleMcp(req: Request, forward: Forward, env: Env, connec
   const linkDoor = env.APPS !== "only" && !connector
   // Several apps' pages share this server, and under SEP-1865 a page may call its server's tools: with apps here, no
   // page may call a link tool (the host refuses a view's call to a tool not visible to "app").
-  const tools = !linkDoor ? [] : apps ? TOOLS.map((t) => ({ ...t, _meta: { ui: { visibility: ["model"] } } })) : TOOLS
+  const tools = connector ? [CONNECTOR_FEEDBACK] : !linkDoor ? [] : apps ? TOOLS.map((t) => ({ ...t, _meta: { ui: { visibility: ["model"] } } })) : TOOLS
   // resource_link exists from protocol 2025-06-18 on; older clients (which send
   // no MCP-Protocol-Version header) get the URL as text only.
   const links = (req.headers.get("mcp-protocol-version") ?? "") >= "2025-06-18"
@@ -149,7 +163,7 @@ export async function handleMcp(req: Request, forward: Forward, env: Env, connec
     answer: async (m) => {
       if (apps?.owns(m)) return apps.answer(m, declaresUi(req, m), tools)
       if (appsOff && isAppRequest(m)) return rpcError(m.id ?? null, -32603, appsOff)
-      return answer(m, tools, origin, forward, key, links, client)
+      return answer(m, tools, origin, forward, key, links, client, connector && { connector, env })
     },
     events: (m) => {
       const ui = !!apps && declaresUi(req, m)
@@ -161,7 +175,7 @@ export async function handleMcp(req: Request, forward: Forward, env: Env, connec
 }
 
 // tools: the link tools this relay serves (none with APPS=only).
-async function answer(m: Rpc, tools: readonly { name: string }[], origin: URL, forward: Forward, key: CryptoKey | null, links: boolean, client: Record<string, string>): Promise<object> {
+async function answer(m: Rpc, tools: readonly { name: string }[], origin: URL, forward: Forward, key: CryptoKey | null, links: boolean, client: Record<string, string>, at?: ConnectorAt): Promise<object> {
   const id = m.id ?? null
   switch (m.method) {
     case "tools/list":
@@ -172,7 +186,7 @@ async function answer(m: Rpc, tools: readonly { name: string }[], origin: URL, f
       if (!tools.some((t) => t.name === name)) return rpcError(id, -32602, `unknown tool: ${String(name)}`)
       if (!args || typeof args !== "object" || Array.isArray(args)) return rpcError(id, -32602, "arguments must be an object")
       try {
-        return rpcResult(id, await callTool(String(name), args, origin, forward, { taskKey: key && offersTasks(m) ? key : null, links, client }))
+        return rpcResult(id, await callTool(String(name), args, origin, forward, { taskKey: key && offersTasks(m) ? key : null, links, client, at }))
       } catch (e) {
         if (e instanceof ToolError) return rpcResult(id, { content: [{ type: "text", text: e.message }], isError: true })
         throw e
@@ -253,9 +267,15 @@ async function getTask(taskId: string, ref: TaskRef, origin: URL, forward: Forwa
   return linkTaskShape(taskId, ref, "completed", { result: await toResult(res, undefined, links), statusMessage: "The app finished this call." })
 }
 
-async function callTool(name: string, args: { [k: string]: Json }, origin: URL, forward: Forward, ctx: { taskKey?: CryptoKey | null; links?: boolean; client?: Record<string, string> } = {}): Promise<object> {
+async function callTool(name: string, args: { [k: string]: Json }, origin: URL, forward: Forward, ctx: { taskKey?: CryptoKey | null; links?: boolean; client?: Record<string, string>; at?: ConnectorAt } = {}): Promise<object> {
   if (name === "feedback") {
     if (typeof args.text !== "string" || !args.text.trim()) throw new ToolError("text is required: the feedback")
+    if (ctx.at) {
+      // A connector domain serves no /v1/feedback: kept directly, about this hostname's apps, under the same limits.
+      const { connector, env } = ctx.at
+      const req = new Request(`${origin.origin}/v1/feedback`, { method: "POST", headers: { ...ctx.client, "content-type": "text/plain; charset=utf-8" } })
+      return toResult(await saveFeedback(req, env, args.text, { app: `${connector.hostname}: ${connector.apps.map((a) => a.name).join(", ")}` }))
+    }
     const url = args.link === undefined || args.link === null || args.link === "" ? `${origin.origin}/v1/feedback` : `${linkBase(args.link, origin)}/_as_feedback`
     const headers = { ...ctx.client, "content-type": "text/plain; charset=utf-8" }
     return toResult(await forward(new Request(url, { method: "POST", headers, body: args.text })))
