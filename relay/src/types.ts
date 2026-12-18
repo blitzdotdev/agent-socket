@@ -51,6 +51,8 @@ export interface Env {
   FEEDBACK_KEEP_DAYS?: string        // how long feedback is kept (90)
   FEEDBACK_PER_HOUR?: string         // feedback relay-wide in a rolling hour (1000); 0 = no limit
   FEEDBACK_MAX_DB_BYTES?: string     // past this database size new feedback is refused (2000000000); 0 = no limit
+  // Anonymous app-mode usage events (usage.ts), a Workers Analytics Engine dataset; unset = none are written.
+  USAGE?: AnalyticsEngineDataset
   // The approved apps the generic /mcp serves (app-list.ts): a JSON array that replaces relay/apps.json.
   APPS_JSON?: string
   // The site (relay/public); the Worker runs before it (worker.ts).

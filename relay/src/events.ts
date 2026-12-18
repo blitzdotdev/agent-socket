@@ -34,6 +34,8 @@ export type EventsErrorName = keyof typeof CODES
 export type EventsFailure = { error: { code: number; message: string; data?: { [k: string]: Json } } }
 export const failure = (name: EventsErrorName, detail: string, data?: { [k: string]: Json }): EventsFailure =>
   ({ error: { code: CODES[name], message: `${name}: ${detail}`, ...(data ? { data } : {}) } })
+/** The spec's name for an Events error code (Forbidden, CallbackEndpointError, …), if it is one. */
+export const errorName = (code: unknown): EventsErrorName | undefined => (Object.keys(CODES) as EventsErrorName[]).find((k) => CODES[k] === code)
 export const isFailure = (v: unknown): v is EventsFailure => !!v && typeof v === "object" && "error" in v
 
 // A poll returns this many events at most (maxEvents is clamped to it); a

@@ -46,7 +46,8 @@ import { type Manifest, AppHost, appOrigin, envNum } from "./app-manifest"
 import { type AppEvent, type AppSession, MAX_WAKE_EVENTS, PAGE_KINDS } from "./app-session"
 import { type ApprovedApp, approvedApps } from "./app-list"
 import { busySeconds } from "./limits"
-import { APP_EVENT, type EventTarget, type EventType, type EventsFailure, answerEvents, failure } from "./events"
+import { APP_EVENT, type EventTarget, type EventType, type EventsFailure, answerEvents, errorName, failure } from "./events"
+import { type Step, type Usage, type UsageEvent, usage } from "./usage"
 import {
   type Content, type Json, type McpServer, type Rpc, TASKS_EXT, UI_EXT, UI_MIME,
   offersTasks, mcpContent, openTaskId, pullImages, rpcError, rpcResult, sealTaskId, serveMcp, taskKey, taskShape,
@@ -74,31 +75,43 @@ export async function handleApps(req: Request, env: Env, connector?: Connector):
   const m = url.pathname.match(/^\/apps\/([^/]+)\/(?:(mcp)|(script\.js)|s\/([^/]+)\/(event|state|fallback))$/)
   if (!m) return errorResponse("not_found", "no route: app mode is /apps/<host>/mcp", 404)
   const host = m[1]!
-  if (!appOrigin(host, env)) return errorResponse("not_found", `not an app host: ${host.slice(0, 80)} (a lowercase domain name, like example.com)`, 404)
+  const page = m[5] as "event" | "state" | "fallback" | undefined
+  const use = usage(req, env, m[2] ? "app_mcp" : "page")
   let approved: ApprovedApp | undefined
+  // A refusal before the request reaches its endpoint, recorded with its outcome.
+  const refuse = (outcome: string, res: Response, at = host) => {
+    use({ step: page ? PAGE_STEP[page] : "request", detail: page ? undefined : m[2] ? "mcp" : "script", outcome, host: at, name: approved?.name })
+    return res
+  }
+  if (!appOrigin(host, env)) return refuse("not_an_app_host", errorResponse("not_found", `not an app host: ${host.slice(0, 80)} (a lowercase domain name, like example.com)`, 404), "(invalid)")
   if (connector) {
     approved = connector.apps.find((a) => a.host === host)
-    if (!approved || m[2]) return errorResponse("not_found", `this host serves its apps at ${url.origin}/mcp only`, 404)
+    if (!approved || m[2]) return refuse(approved ? "not_found" : "unlisted_app", errorResponse("not_found", `this host serves its apps at ${url.origin}/mcp only`, 404))
   } else try { approved = approvedApps(env).find((a) => a.host === host) } catch (e) {
     // Which hosts are approved is unknown, so the app door is off; /mcp's link tools keep working.
     const why = `This relay's app list is invalid, so it serves no apps: ${e instanceof Error ? e.message : String(e)}`
     console.error(why)
-    return errorResponse("internal_error", why, 500)
+    return refuse("app_list_invalid", errorResponse("internal_error", why, 500))
   }
   // DIRECT_APPS=off: no per-app connector, approved or not; an approved app's page still needs its script and endpoints.
   if (!connector && env.DIRECT_APPS === "off" && (m[2] || !approved)) {
-    return errorResponse("not_found", `this relay serves apps only through ${url.origin}/mcp${approved ? ` (${approved.name} is there)` : ", and only the ones it approved"}`, 404)
+    return refuse(approved ? "not_found" : "unlisted_app", errorResponse("not_found", `this relay serves apps only through ${url.origin}/mcp${approved ? ` (${approved.name} is there)` : ", and only the ones it approved"}`, 404))
   }
   const serverUrl = `${url.origin}/apps/${host}/mcp`
-  if (m[2]) return appMcp(req, env, host, serverUrl)
-  if (m[3]) return approved?.integrity ? pinnedScript(env, approved, approved.integrity) : errorResponse("not_found", `${host} isn't an app this relay pins`, 404)
+  if (m[2]) return appMcp(req, env, host, serverUrl, use)
+  if (m[3]) {
+    const res = approved?.integrity ? await pinnedScript(env, approved, approved.integrity) : errorResponse("not_found", `${host} isn't an app this relay pins`, 404)
+    return res.ok ? res : refuse(res.status === 429 ? "rate_limited" : res.status === 502 ? "manifest_failed" : "not_found", res)
+  }
   const session = m[4]!
-  if ((await sessionOk(session, host, await taskKey(env.MCP_TASK_SECRET), connector?.hostname)) === null) return errorResponse("not_found", "no such session (the id is wrong)", 404)
+  if ((await sessionOk(session, host, await taskKey(env.MCP_TASK_SECRET), connector?.hostname)) === null) return refuse("bad_session", errorResponse("not_found", "no such session (the id is wrong)", 404))
   // An approved app's page may also run under /mcp's connector URL (its own origin there); on a connector domain, only there.
   const origins = connector ? [] : await pageOrigins(serverUrl, env)
   if (approved) origins.push(...await pageOrigins(`${url.origin}/mcp`, env))
-  return pageEndpoint(req, env, host, session, m[5] as "event" | "state" | "fallback", [...new Set(origins)])
+  return pageEndpoint(req, env, host, session, page!, [...new Set(origins)], (e) => use({ host, name: approved?.name, ...e }))
 }
+
+export const PAGE_STEP = { event: "page_event", state: "state", fallback: "fallback" } as const
 
 // The MCP Apps hosts whose page origin we know, as a function of the connector
 // URL. Add a host here once its origin rule is known; until then a relay can
@@ -153,21 +166,24 @@ const hms = (at: number) => new Date(at).toISOString().slice(11, 19)
 
 // ── MCP ──────────────────────────────────────────────────────────────────
 
-async function appMcp(req: Request, env: Env, host: string, serverUrl: string): Promise<Response> {
+async function appMcp(req: Request, env: Env, host: string, serverUrl: string, use: Usage): Promise<Response> {
   // The client's address: an Events subscription or stream that starts a session's storage counts against it.
   const ip = req.headers.get("cf-connecting-ip") ?? ""
   return serveMcp(req, async (messages) => {
     // Each message of a batch counts; Events requests are counted by the session's object, which each of them reaches.
     const counted = messages.filter((m) => !(typeof m?.method === "string" && m.method.startsWith("events/"))).length
-    const app = await loadApp(env, host, serverUrl, counted)
-    if ("unavailable" in app) return app
+    const app = await loadApp(env, host, serverUrl, counted, use)
+    if ("unavailable" in app) {
+      use({ ...stepOf(messages[0]), outcome: app.code, host }, messages[0])
+      return app
+    }
     const { man } = app
     const server: McpServer = {
       serverInfo: { name: `agent-socket-app-${man.name}`, title: man.title, version: "v1" },
       instructions: `${man.title} is an app that opens inside this chat. When the person asks for it, call ${man.open.name}, ask them to click Open on its card, call ${app.listen} with the session, and end your turn: the listen call wakes you when the app is open. Then use the app through the page's own tools (list_widget_tools, call_widget_tool). The card stays where it was opened in the chat; if the person can't find it, calling ${man.open.name} again shows a fresh card at the end.`,
       capabilities: { tools: {}, resources: {}, extensions: { [UI_EXT]: { mimeTypes: [UI_MIME] }, [TASKS_EXT]: {} } },
       answer: (msg) => answer(msg, app),
-      events: (msg) => answerEvents(msg, env, [appEventType(man.title, man.open.name, app.listen)], (_name, args) => appEventTarget(app, args, ip), { host: new URL(req.url).host, ip }),
+      events: (msg) => eventsUsage(use, msg, { host, name: man.name }, answerEvents(msg, env, [appEventType(man.title, man.open.name, app.listen)], (_name, args) => appEventTarget(app, args, ip), { host: new URL(req.url).host, ip })),
     }
     return server
   })
@@ -176,28 +192,68 @@ async function appMcp(req: Request, env: Env, host: string, serverUrl: string): 
 /**
  * One app as an MCP server at serverUrl (its page's origin comes from it). count: how many requests this is toward
  * the relay-wide request count. approved: served under /mcp: it must be the app the list names, and its script is
- * pinned when the list gives its integrity. via: the connector domain serving it (its sessions are bound to it).
+ * pinned when the list gives its integrity. via: the connector domain serving it (its sessions are bound to it). use:
+ * the request's usage events. An app that is unavailable says why, and code names it for the usage events.
  */
-async function loadApp(env: Env, host: string, serverUrl: string, count: number, approved?: ApprovedApp, via?: string): Promise<App | { unavailable: string; busy?: true }> {
+async function loadApp(env: Env, host: string, serverUrl: string, count: number, use: Usage, approved?: ApprovedApp, via?: string): Promise<App | Unavailable> {
   const stub = appHost(env, host)
   const got = count ? await stub.serve(host, count) : await stub.manifest(host)
-  if ("busy" in got) return { unavailable: `The relay is busy: retry in ${got.busy} s.`, busy: true }
-  if ("error" in got) return { unavailable: `This app's manifest didn't load: ${got.error}` }
+  if ("busy" in got) return { unavailable: `The relay is busy: retry in ${got.busy} s.`, code: "rate_limited", busy: true }
+  if ("error" in got) return { unavailable: `This app's manifest didn't load: ${got.error}`, code: "manifest_failed" }
   const man = got.manifest
   if (approved && (man.name !== approved.name || man.open.name !== `open_${approved.name}`)) {
-    return { unavailable: `${host}'s manifest no longer matches its approval: its name must be ${approved.name} and its open tool open_${approved.name}.` }
+    return { unavailable: `${host}'s manifest no longer matches its approval: its name must be ${approved.name} and its open tool open_${approved.name}.`, code: "approval_mismatch" }
   }
   const key = await taskKey(env.MCP_TASK_SECRET)
-  if (!key) return { unavailable: "App mode needs the relay's MCP_TASK_SECRET (it seals session and task ids); this relay has none." }
+  if (!key) return { unavailable: "App mode needs the relay's MCP_TASK_SECRET (it seals session and task ids); this relay has none.", code: "no_task_secret" }
   const relay = new URL(serverUrl).origin
   return {
     env, host, man, key, relay, serverUrl, uri: `ui://${man.name}/app`, listen: `${man.name}_listen`, waitMs: envNum(env.APP_LISTEN_WAIT_MS, 25_000),
-    shared: !!approved, integrity: approved?.integrity, via,
+    shared: !!approved, integrity: approved?.integrity, via, use,
   }
 }
 
+type Unavailable = { unavailable: string; code: string; busy?: true }
+
 // shared: served on a /mcp with other apps. integrity: its script is pinned to it. via: the connector domain serving it.
-interface App { env: Env; host: string; man: Manifest; key: CryptoKey; relay: string; serverUrl: string; uri: string; listen: string; waitMs: number; shared: boolean; integrity?: string; via?: string }
+interface App { env: Env; host: string; man: Manifest; key: CryptoKey; relay: string; serverUrl: string; uri: string; listen: string; waitMs: number; shared: boolean; integrity?: string; via?: string; use: Usage }
+
+// One usage event of this app, for the MCP request m.
+const note = (app: App, m: Rpc, e: Omit<UsageEvent, "host" | "name">) => app.use({ ...e, host: app.host, name: app.man.name }, m)
+
+// The MCP methods a usage event names; any other is "other" (a client's method name is never recorded as sent).
+const MCP_METHODS = new Set(["initialize", "ping", "server/discover", "tools/list", "tools/call", "resources/list", "resources/templates/list", "resources/read",
+  "prompts/list", "prompts/get", "tasks/get", "tasks/update", "tasks/cancel", "notifications/initialized"])
+const EVENTS_METHODS = new Set(["list", "poll", "subscribe", "unsubscribe", "stream"])
+const eventsMethod = (method: string) => EVENTS_METHODS.has(method.slice("events/".length)) ? method.slice("events/".length) : "other"
+
+// The step an MCP request is part of, before its app is known (open_<name> or <name>_listen by the usual names).
+function stepOf(m: Rpc | undefined): { step: Step; detail?: string } {
+  const method = typeof m?.method === "string" ? m.method : ""
+  const tool = String(m?.params?.name ?? "")
+  if (method === "tools/call" && tool.startsWith("open_")) return { step: "open" }
+  if (method === "tools/call" && tool.endsWith("_listen")) return { step: "listen" }
+  if (method === "resources/read") return { step: "card" }
+  if (method.startsWith("tasks/")) return { step: "listen", detail: MCP_METHODS.has(method) ? method : "other" }
+  if (method.startsWith("events/")) return { step: "events", detail: eventsMethod(method) }
+  return { step: "request", detail: MCP_METHODS.has(method) ? method : "other" }
+}
+
+/**
+ * Records an Events request's outcome (each events/stream and events/subscribe, and every error; not events/list nor
+ * a poll that worked, which a client sends every few seconds) and returns its answer.
+ */
+async function eventsUsage(use: Usage, m: Rpc, at: { host: string; name?: string }, answered: Promise<object | Response>): Promise<object | Response> {
+  const out = await answered
+  const body = out instanceof Response
+    ? (out.headers.get("content-type") ?? "").startsWith("text/event-stream") ? {} : await out.clone().json().catch(() => ({ error: {} }))
+    : out
+  const code = (body as { error?: { code?: unknown } }).error?.code
+  const outcome = !(body as { error?: unknown }).error ? "ok" : errorName(code) ?? `rpc_${String(code)}`
+  const method = eventsMethod(String(m.method))
+  if (method !== "list" && !(method === "poll" && outcome === "ok")) use({ step: "events", detail: method, outcome, ...at }, m)
+  return out
+}
 
 /**
  * The app host a session id was sealed for, when it was opened, and the connector domain that opened it (undefined:
@@ -243,6 +299,16 @@ function tools(app: App): object[] {
 }
 
 async function answer(m: Rpc, app: App): Promise<object> {
+  try {
+    return await answerApp(m, app)
+  } catch (e) {
+    // mcp-core answers it as an internal error.
+    note(app, m, { ...stepOf(m), outcome: "internal_error" })
+    throw e
+  }
+}
+
+async function answerApp(m: Rpc, app: App): Promise<object> {
   const id = m.id ?? null
   switch (m.method) {
     case "tools/list":
@@ -252,7 +318,11 @@ async function answer(m: Rpc, app: App): Promise<object> {
     case "resources/templates/list":
       return rpcResult(id, { resourceTemplates: [] })
     case "resources/read": {
-      if (m.params?.uri !== app.uri) return rpcError(id, -32002, `resource not found: ${String(m.params?.uri).slice(0, 120)}`)
+      if (m.params?.uri !== app.uri) {
+        note(app, m, { step: "card", outcome: "not_found" })
+        return rpcError(id, -32002, `resource not found: ${String(m.params?.uri).slice(0, 120)}`)
+      }
+      note(app, m, { step: "card", outcome: "ok" })
       const { man, relay } = app
       const scriptOrigin = new URL(man.script).origin
       const csp = {
@@ -265,9 +335,14 @@ async function answer(m: Rpc, app: App): Promise<object> {
     case "tools/call": {
       const name = m.params?.name
       const args = m.params?.arguments ?? {}
-      if (!args || typeof args !== "object" || Array.isArray(args)) return rpcError(id, -32602, "arguments must be an object")
-      if (name === app.man.open.name) return rpcResult(id, await openTool(app, args))
-      if (name === app.listen) return rpcResult(id, await listenTool(app, args as { [k: string]: Json }, offersTasks(m)))
+      const step: Step = name === app.man.open.name ? "open" : name === app.listen ? "listen" : "request"
+      if (!args || typeof args !== "object" || Array.isArray(args)) {
+        note(app, m, { step, detail: step === "request" ? "tools/call" : undefined, outcome: "invalid_params" })
+        return rpcError(id, -32602, "arguments must be an object")
+      }
+      if (step === "open") return rpcResult(id, await openTool(app, args, m))
+      if (step === "listen") return rpcResult(id, await listenTool(app, args as { [k: string]: Json }, offersTasks(m), m))
+      note(app, m, { step, detail: "tools/call", outcome: "unknown_tool" })
       return rpcError(id, -32602, `unknown tool: ${String(name).slice(0, 80)}`)
     }
     case "tasks/get":
@@ -277,19 +352,33 @@ async function answer(m: Rpc, app: App): Promise<object> {
       const [session, after, created] = parts ?? []
       const made = await sessionOk(session, app.host, app.key, app.via)
       if (made === null || typeof session !== "string" || typeof after !== "number" || typeof created !== "number") {
+        note(app, m, { step: "listen", detail: m.method, outcome: "unknown_task" })
         return rpcError(id, -32602, `unknown task: ${String(m.params?.taskId).slice(0, 80)}`)
       }
       if (m.method === "tasks/update") return rpcResult(id, { resultType: "complete" })
-      if (m.method === "tasks/cancel") return rpcError(id, -32601, `A listen task can't be cancelled: it ends when something happens in ${app.man.title}, or after ${LISTEN_MAX_MS / 3_600_000} hours, and costs nothing meanwhile. The task keeps its status.`)
+      if (m.method === "tasks/cancel") {
+        note(app, m, { step: "listen", detail: m.method, outcome: "cancel_refused" })
+        return rpcError(id, -32601, `A listen task can't be cancelled: it ends when something happens in ${app.man.title}, or after ${LISTEN_MAX_MS / 3_600_000} hours, and costs nothing meanwhile. The task keeps its status.`)
+      }
       const taskId = String(m.params!.taskId)
       const stub = appSession(app.env, session)
       // created: also the id of a listen made before the page's first event (after 0).
-      const events = await stub.wake(app.host, after, made, created)
-      if (!events) return rpcError(id, -32602, `this listen task's session ended: open ${app.man.title} again`)
+      const { events, took } = await stub.wake(app.host, after, made, created)
+      const waited = Date.now() - created
+      if (!events) {
+        note(app, m, { step: "listen_end", detail: "task", outcome: "session_ended", ms: waited })
+        return rpcError(id, -32602, `this listen task's session ended: open ${app.man.title} again`)
+      }
       const shape = (status: "working" | "completed", extra: object) => rpcResult(id, { resultType: "complete", ...taskShape(taskId, created, status, LISTEN_TTL_MS, extra) })
-      if (events.length) return shape("completed", { statusMessage: events[0]!.kind === "replaced" ? "Replaced by a newer listen" : `Something happened in ${app.man.title}`, result: eventsResult(app, session, events) })
-      if (Date.now() - created >= LISTEN_MAX_MS) {
-        if (await stub.replaced(app.host, after, created)) return shape("completed", { statusMessage: "Replaced by a newer listen", result: replacedResult(app, session) })
+      if (events.length) {
+        // Recorded at the poll that took them; later polls return the same events. A replacement is recorded by the newer listen.
+        if (took) note(app, m, woken("task", events, waited))
+        return shape("completed", { statusMessage: events[0]!.kind === "replaced" ? "Replaced by a newer listen" : `Something happened in ${app.man.title}`, result: eventsResult(app, session, events) })
+      }
+      if (waited >= LISTEN_MAX_MS) {
+        const replaced = await stub.replaced(app.host, after, created)
+        if (!replaced) note(app, m, { step: "listen_end", detail: "task", outcome: "timeout", ms: waited })
+        if (replaced) return shape("completed", { statusMessage: "Replaced by a newer listen", result: replacedResult(app, session) })
         return shape("completed", { statusMessage: "Nothing for a while", result: { content: [text(`Nothing happened in ${app.man.title} for ${LISTEN_MAX_MS / 3_600_000} hours. Call ${app.listen} again to keep listening.`)], structuredContent: { events: [] } } })
       }
       return shape("working", { statusMessage: `Listening to ${app.man.title}` })
@@ -299,12 +388,16 @@ async function answer(m: Rpc, app: App): Promise<object> {
   }
 }
 
-async function openTool(app: App, options: object): Promise<object> {
+async function openTool(app: App, options: object, m: Rpc): Promise<object> {
   const { man, host } = app
   const json = JSON.stringify(options)
-  if (json.length > MAX_OPTIONS_BYTES) return toolError(`The options are too large (${json.length} characters; at most ${MAX_OPTIONS_BYTES}).`)
+  if (json.length > MAX_OPTIONS_BYTES) {
+    note(app, m, { step: "open", outcome: "options_too_large" })
+    return toolError(`The options are too large (${json.length} characters; at most ${MAX_OPTIONS_BYTES}).`)
+  }
   // Nothing is stored: the id is sealed, and the options go to the page in this result.
   const session = await sealTaskId(SESSION_PREFIX, [host, Date.now(), ...(app.via ? [app.via] : [])], app.key)
+  note(app, m, { step: "open", outcome: "ok" })
   const md = man.agentsMd.length > AGENTS_MD_IN_RESULT ? man.agentsMd.slice(0, AGENTS_MD_IN_RESULT) + "\n…(cut)" : man.agentsMd
   return {
     content: [text(
@@ -317,17 +410,27 @@ async function openTool(app: App, options: object): Promise<object> {
   }
 }
 
-async function listenTool(app: App, args: { [k: string]: Json }, task: boolean): Promise<object> {
+async function listenTool(app: App, args: { [k: string]: Json }, task: boolean, m: Rpc): Promise<object> {
   const { man, env, host, key } = app
   const session = args.session
   const made = typeof session === "string" ? await sessionOk(session, host, key, app.via) : null
-  if (typeof session !== "string" || made === null) return toolError(`session must be the session id ${man.open.name} returned.`)
+  if (typeof session !== "string" || made === null) {
+    note(app, m, { step: "listen", outcome: "bad_session" })
+    return toolError(`session must be the session id ${man.open.name} returned.`)
+  }
   const stub = appSession(env, session)
   const now = Date.now()
   // What came while nobody listened comes back at once, with or without tasks.
   const r = await stub.listen(host, now + (task ? LISTEN_MAX_MS : app.waitMs), task, now)
+  const mode = r.ok && r.events ? "at_once" : task ? "task" : "wait"
+  note(app, m, { step: "listen", detail: mode, outcome: r.ok ? "started" : "session_ended" })
   if (!r.ok) return toolError(r.message)
-  if (r.events) return eventsResult(app, session, r.events)
+  // The live listen this one replaced ends here (its own polls or wait then return a "replaced" note, not recorded).
+  if (r.replaced) note(app, m, { step: "listen_end", detail: r.replaced, outcome: "replaced" })
+  if (r.events) {
+    note(app, m, woken("at_once", r.events, 0))
+    return eventsResult(app, session, r.events)
+  }
   if (task) {
     // No host: the sealed session id carries it, and tasks/get checks it (a shorter id for long hosts).
     const taskId = await sealTaskId(LISTEN_PREFIX, [session, r.seq, now], key)
@@ -336,13 +439,22 @@ async function listenTool(app: App, args: { [k: string]: Json }, task: boolean):
   // No tasks: hold the call and wait on a WebSocket to the session's object,
   // which answers the moment a wake event is written (and sleeps meanwhile).
   const events = await waitForWake(stub, host, r.seq, made, app.waitMs, now)
-  if (!events) return toolError("This session ended. Open the app again.")
+  const waited = Date.now() - now
+  if (!events) {
+    note(app, m, { step: "listen_end", detail: "wait", outcome: "session_ended", ms: waited })
+    return toolError("This session ended. Open the app again.")
+  }
+  if (!events.length) note(app, m, { step: "listen_end", detail: "wait", outcome: "timeout", ms: waited })
+  else if (events[0]!.kind !== "replaced") note(app, m, woken("wait", events, waited))
   if (events.length) return eventsResult(app, session, events)
   return {
     content: [text(`Nothing happened in ${man.title} in ${Math.round(app.waitMs / 1000)} s. This chat didn't offer MCP tasks on the call, so ${app.listen} waited instead of running in the background: call it again to keep listening.`)],
     structuredContent: { events: [], task: false },
   }
 }
+
+// A listen that returned events (mode: how it waited).
+const woken = (mode: string, events: AppEvent[], ms: number): Omit<UsageEvent, "host" | "name"> => ({ step: "woken", detail: mode, outcome: "ok", ms, count: events.length })
 
 const resourceOf = (app: App) => ({ uri: app.uri, name: app.man.title, title: app.man.title, description: `${app.man.title}, inside the chat`, mimeType: UI_MIME })
 
@@ -432,6 +544,8 @@ export interface AppDoor {
   answer(m: Rpc, ui: boolean, links: object[]): Promise<object>
   eventType: EventType
   eventTarget(args: { [k: string]: Json }): Promise<EventTarget | EventsFailure>
+  /** Records an app.event request's outcome (its app from the session id) and returns its answer. */
+  eventsUsage(m: Rpc, answered: Promise<object | Response>): Promise<object | Response>
 }
 
 /** Whether an MCP request is for an app (a tool open_<name> or <name>_listen, a card, a listen task), whatever the list. */
@@ -453,14 +567,23 @@ export function appDoor(req: Request, env: Env, connector?: Connector): AppDoor 
   const relay = new URL(req.url).origin
   const serverUrl = `${relay}/mcp`
   const ip = req.headers.get("cf-connecting-ip") ?? ""
+  const use = usage(req, env, "mcp")
   const byTool = new Map<string, ApprovedApp>(list.flatMap((a) => [[`open_${a.name}`, a], [`${a.name}_listen`, a]]))
-  const load = (a: ApprovedApp, count: number) => loadApp(env, a.host, serverUrl, count, a, via)
+  const load = (a: ApprovedApp, count: number) => loadApp(env, a.host, serverUrl, count, use, a, via)
+  // An app that couldn't answer m, by why.
+  const unavailable = (m: Rpc, a: ApprovedApp, u: Unavailable) => use({ ...stepOf(m), outcome: u.code, host: a.host, name: a.name }, m)
   // A list request is one request: counted on the first app's object only. null while the count refuses it.
-  const all = async (): Promise<App[] | null> => {
+  const all = async (m: Rpc): Promise<App[] | null> => {
     const apps = await Promise.all(list.map((a, i) => load(a, i === 0 ? 1 : 0)))
-    if ("busy" in apps[0]!) return null
-    return apps.filter((app): app is App => {
-      if ("unavailable" in app) console.error(`approved app left out of /mcp: ${app.unavailable}`)
+    if ("busy" in apps[0]!) {
+      unavailable(m, list[0]!, apps[0])
+      return null
+    }
+    return apps.filter((app, i): app is App => {
+      if ("unavailable" in app) {
+        console.error(`approved app left out of /mcp: ${app.unavailable}`)
+        unavailable(m, list[i]!, app)
+      }
       return !("unavailable" in app)
     })
   }
@@ -484,31 +607,39 @@ export function appDoor(req: Request, env: Env, connector?: Connector): AppDoor 
       let a: ApprovedApp | undefined
       switch (m.method) {
         case "tools/list": {
-          const apps = ui ? await all() : []
+          const apps = ui ? await all(m) : []
           return apps ? rpcResult(id, { tools: [...links, ...apps.flatMap(tools)] }) : busy()
         }
         case "resources/list": {
-          const apps = ui ? await all() : []
+          const apps = ui ? await all(m) : []
           return apps ? rpcResult(id, { resources: apps.map(resourceOf) }) : busy()
         }
         case "resources/templates/list":
           return rpcResult(id, { resourceTemplates: [] })
         case "resources/read":
           a = list.find((x) => m.params?.uri === `ui://${x.name}/app`)
-          if (!a) return rpcError(id, -32002, `resource not found: ${String(m.params?.uri).slice(0, 120)}`)
+          if (!a) {
+            use({ step: "card", outcome: "not_found", host: UNKNOWN }, m)
+            return rpcError(id, -32002, `resource not found: ${String(m.params?.uri).slice(0, 120)}`)
+          }
           break
         case "tools/call":
           a = byTool.get(String(m.params?.name))
           break
         case "tasks/get": case "tasks/update": case "tasks/cancel":
           a = await byHost(await listenSession(m.params?.taskId))
-          if (!a) return rpcError(id, -32602, `unknown task: ${String(m.params?.taskId).slice(0, 80)}`)
+          if (!a) {
+            use({ step: "listen", detail: m.method, outcome: "unknown_task", host: UNKNOWN }, m)
+            return rpcError(id, -32602, `unknown task: ${String(m.params?.taskId).slice(0, 80)}`)
+          }
           break
         default:
           return rpcError(id, -32601, `method not found: ${m.method}`)
       }
       const app = await load(a!, 1)
-      return "unavailable" in app ? rpcError(id, -32603, app.unavailable) : answer(m, app)
+      if (!("unavailable" in app)) return answer(m, app)
+      unavailable(m, a!, app)
+      return rpcError(id, -32603, app.unavailable)
     },
     eventType: appEventType("an app", openName, "its listen tool (<name>_listen)"),
     async eventTarget(args) {
@@ -518,8 +649,16 @@ export function appDoor(req: Request, env: Env, connector?: Connector): AppDoor 
       const app = await load(a, 0)
       return "unavailable" in app ? failure("Forbidden", app.unavailable) : appEventTarget(app, args, ip)
     },
+    async eventsUsage(m, answered) {
+      const args = m.params?.arguments
+      const a = await byHost(args && typeof args === "object" && !Array.isArray(args) ? args.session : undefined)
+      return eventsUsage(use, m, a ? { host: a.host, name: a.name } : { host: UNKNOWN }, answered)
+    },
   }
 }
+
+// The app host of a usage event about no app this server knows (an unknown card or task).
+const UNKNOWN = "(unknown)"
 
 // An approved app's script, pinned: the loader on /mcp loads this from the
 // relay instead of the app's script, and it adds the app's script with the
@@ -585,44 +724,53 @@ export function loaderHtml(man: Manifest, relay: string, src: string): string {
 
 // ── The page's endpoints ─────────────────────────────────────────────────
 
-async function pageEndpoint(req: Request, env: Env, host: string, session: string, what: "event" | "state" | "fallback", allowed: string[]): Promise<Response> {
+// rec: records this request's usage event (its step and outcome; the app is known).
+async function pageEndpoint(req: Request, env: Env, host: string, session: string, what: "event" | "state" | "fallback", allowed: string[], rec: (e: Omit<UsageEvent, "host" | "name">) => void): Promise<Response> {
+  const step = PAGE_STEP[what]
+  // The answer, recorded: stored (an event), sent (a fallback, with how many), else the error's code. A state that
+  // worked isn't recorded (the page asks it often).
+  const done = async (res: Response, e: Partial<UsageEvent> = {}): Promise<Response> => {
+    const code = res.ok ? null : ((await res.clone().json().catch(() => null)) as { error?: { code?: string } } | null)?.error?.code ?? `http_${res.status}`
+    if (code || what !== "state") rec({ step, outcome: code ?? (what === "event" ? "stored" : "sent"), ...e })
+    return res
+  }
   // A form or a script on any other site could post here (text/plain needs no
   // preflight), so the origin is checked, not only left to the browser.
   const origin = req.headers.get("origin")
-  if (!origin || !allowed.includes(origin)) return errorResponse("csrf_denied", `only the app's own page may call this (from ${allowed.join(", ")})`, 403, { vary: "origin" })
+  if (!origin || !allowed.includes(origin)) return done(errorResponse("csrf_denied", `only the app's own page may call this (from ${allowed.join(", ")})`, 403, { vary: "origin" }))
   const cors = { "access-control-allow-origin": origin, vary: "origin" }
   const stub = appSession(env, session)
   if (what === "state") {
-    if (req.method !== "GET") return errorResponse("not_found", "GET only", 405, { ...cors, allow: "GET" })
+    if (req.method !== "GET") return done(errorResponse("not_found", "GET only", 405, { ...cors, allow: "GET" }))
     const listening = await stub.listening(host)
-    if (listening === null) return errorResponse("not_found", "no such session (it ended, or the id is wrong)", 404, cors)
-    if (listening === "busy") return errorResponse("rate_limited", `the relay is busy: retry in ${busySeconds()} s`, 429, { ...cors, "retry-after": String(busySeconds()) })
+    if (listening === null) return done(errorResponse("not_found", "no such session (it ended, or the id is wrong)", 404, cors))
+    if (listening === "busy") return done(errorResponse("rate_limited", `the relay is busy: retry in ${busySeconds()} s`, 429, { ...cors, "retry-after": String(busySeconds()) }))
     return Response.json({ listening }, { headers: { ...cors, "cache-control": "no-store" } })
   }
   if (what === "fallback") {
-    if (req.method !== "POST") return errorResponse("not_found", "POST only", 405, { ...cors, allow: "POST" })
+    if (req.method !== "POST") return done(errorResponse("not_found", "POST only", 405, { ...cors, allow: "POST" }))
     const raw = req.body ? await readBodyCapped(req.body, MAX_FALLBACK_BYTES) : new ArrayBuffer(0)
-    if (!raw) return errorResponse("body_too_large", `at most ${MAX_FALLBACK_BYTES} bytes`, 413, cors)
+    if (!raw) return done(errorResponse("body_too_large", `at most ${MAX_FALLBACK_BYTES} bytes`, 413, cors))
     let seqs: unknown
     try { seqs = (JSON.parse(new TextDecoder().decode(raw)) as { seqs?: unknown })?.seqs } catch { /* answered below */ }
     if (!Array.isArray(seqs) || !seqs.length || seqs.length > MAX_FALLBACK_SEQS || !seqs.every((s) => Number.isSafeInteger(s) && s > 0)) {
-      return errorResponse("protocol_error", `the body must be JSON {"seqs": [the events' seqs]}, 1-${MAX_FALLBACK_SEQS} of them`, 400, cors)
+      return done(errorResponse("protocol_error", `the body must be JSON {"seqs": [the events' seqs]}, 1-${MAX_FALLBACK_SEQS} of them`, 400, cors))
     }
     const sent = await stub.fallback(host, seqs as number[])
-    if (sent === null) return errorResponse("not_found", "no such session (it ended, or the id is wrong)", 404, cors)
+    if (sent === null) return done(errorResponse("not_found", "no such session (it ended, or the id is wrong)", 404, cors))
     // The page waits for Retry-After before it tries again: exposed to it.
-    if (sent === "busy") return errorResponse("rate_limited", `the relay is busy: retry in ${busySeconds()} s`, 429, { ...cors, "retry-after": String(busySeconds()), "access-control-expose-headers": "retry-after" })
-    return Response.json({ seqs: sent }, { headers: cors })
+    if (sent === "busy") return done(errorResponse("rate_limited", `the relay is busy: retry in ${busySeconds()} s`, 429, { ...cors, "retry-after": String(busySeconds()), "access-control-expose-headers": "retry-after" }))
+    return done(Response.json({ seqs: sent }, { headers: cors }), { count: sent.length })
   }
-  if (req.method !== "POST") return errorResponse("not_found", "POST only", 405, { ...cors, allow: "POST" })
+  if (req.method !== "POST") return done(errorResponse("not_found", "POST only", 405, { ...cors, allow: "POST" }))
   const max = envNum(env.APP_EVENT_MAX_BYTES, 65536) || 1024 * 1024
-  if (Number(req.headers.get("content-length") ?? 0) > max) return errorResponse("body_too_large", `an event is at most ${max} bytes`, 413, cors)
+  if (Number(req.headers.get("content-length") ?? 0) > max) return done(errorResponse("body_too_large", `an event is at most ${max} bytes`, 413, cors))
   const raw = req.body ? await readBodyCapped(req.body, max) : new ArrayBuffer(0)
-  if (!raw) return errorResponse("body_too_large", `an event is at most ${max} bytes`, 413, cors)
+  if (!raw) return done(errorResponse("body_too_large", `an event is at most ${max} bytes`, 413, cors))
   let ev: unknown
-  try { ev = JSON.parse(new TextDecoder().decode(raw)) } catch { return errorResponse("protocol_error", "the body must be JSON: {kind, text?, data?}", 400, cors) }
+  try { ev = JSON.parse(new TextDecoder().decode(raw)) } catch { return done(errorResponse("protocol_error", "the body must be JSON: {kind, text?, data?}", 400, cors)) }
   const bad = eventProblem(ev)
-  if (bad) return errorResponse("protocol_error", bad, 400, cors)
+  if (bad) return done(errorResponse("protocol_error", bad, 400, cors))
   const { kind, text: t, data } = ev as { kind: (typeof PAGE_KINDS)[number]; text?: string; data?: Json }
   const body = JSON.stringify({ ...(t !== undefined ? { text: t } : {}), ...(data !== undefined ? { data } : {}) })
   // The page's first event starts the session's storage: the session's object counts it as a new session.
@@ -631,8 +779,8 @@ async function pageEndpoint(req: Request, env: Env, host: string, session: strin
   const holdParam = new URL(req.url).searchParams.get("hold")
   const hold = holdParam === null ? null : Math.max(0, Number(holdParam) || 0)
   const r = await stub.post(host, kind, body, session, req.headers.get("cf-connecting-ip") ?? "", hold)
-  if (!r.ok) return errorResponse(r.code, r.message, r.status, { ...cors, ...(r.retryAfter ? { "retry-after": String(r.retryAfter) } : {}) })
-  return Response.json({ seq: r.seq, listening: r.listening, hold: r.hold }, { headers: cors })
+  if (!r.ok) return done(errorResponse(r.code, r.message, r.status, { ...cors, ...(r.retryAfter ? { "retry-after": String(r.retryAfter) } : {}) }), { detail: kind })
+  return done(Response.json({ seq: r.seq, listening: r.listening, hold: r.hold }, { headers: cors }), { detail: kind, listening: r.listening })
 }
 
 function eventProblem(ev: unknown): string | null {
