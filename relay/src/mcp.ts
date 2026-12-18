@@ -26,7 +26,7 @@
 
 import type { Env } from "./types"
 import { type Content, type Json, type McpServer, mcpContent, pullImages, RELAY_HOSTS, type Rpc, TASKS_EXT, UI_EXT, UI_MIME, declaresUi, offersTasks, openTaskId, rpcError, rpcResult, sealTaskId, serveMcp, taskKey, taskShape } from "./mcp-core"
-import { TASK_EVENT, type EventTarget, type EventType, type EventsFailure, answerEvents, busyPoll, failure, linkEventsReply } from "./events"
+import { APP_EVENT, TASK_EVENT, type EventTarget, type EventType, type EventsFailure, answerEvents, busyPoll, failure, linkEventsReply } from "./events"
 import { type AppDoor, appDoor, isAppRequest } from "./apps"
 import type { Connector } from "./connectors"
 import { saveFeedback } from "./feedback"
@@ -168,7 +168,9 @@ export async function handleMcp(req: Request, forward: Forward, env: Env, connec
     events: (m) => {
       const ui = !!apps && declaresUi(req, m)
       const types = [...(linkDoor ? [TASK_EVENT_TYPE] : []), ...(ui ? [apps!.eventType] : [])]
-      return answerEvents(m, env, types, (name, args) => name === TASK_EVENT ? taskEventTarget(m, args, origin, forward, key) : apps!.eventTarget(args), { host: origin.host, ip: client["cf-connecting-ip"] ?? "" })
+      const answered = answerEvents(m, env, types, (name, args) => name === TASK_EVENT ? taskEventTarget(m, args, origin, forward, key) : apps!.eventTarget(args), { host: origin.host, ip: client["cf-connecting-ip"] ?? "" })
+      // An app's events are app-mode usage (usage.ts); a link's aren't recorded.
+      return ui && m.params?.name === APP_EVENT ? apps!.eventsUsage(m, answered) : answered
     },
   }
   return serveMcp(req, async () => server)

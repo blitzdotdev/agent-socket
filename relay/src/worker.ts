@@ -5,6 +5,7 @@
 //                                                first, so a connector domain never gets them)
 //   GET  /download                            → latest Chrome extension zip on GitHub releases
 //   GET  /_debug/health                       → "ok" (DEBUG=1 only)
+//   GET  /_debug/usage                        → the app-mode usage events this isolate wrote last (usage.ts; DEBUG=1 only)
 //   POST /_debug/kill-ws/<sessionId>          → close that session's WS (DEBUG=1 only)
 //   GET  /_debug/state/<sessionId>            → what that session's DO holds (DEBUG=1 only)
 //   POST /_debug/evict/<sessionId>            → reset that session's DO (DEBUG=1 only)
@@ -39,7 +40,7 @@
 
 import { NO_SESSION_HEADER, RelayServer, SessionServer } from "./relay-do"
 import { AppSession } from "./app-session"
-import { AppHost, handleApps } from "./apps"
+import { AppHost, PAGE_STEP, handleApps } from "./apps"
 import { GLOBAL_KEY, LIMIT_KEY_HEADER, LimitsServer, addressKey, globalLimits, sessionLimits } from "./limits"
 import type { Env } from "./types"
 import { SESSION_ID_RE, generateSessionId, parseAgentToken } from "./tokens"
@@ -49,6 +50,7 @@ import { readBodyCapped } from "./body"
 import { saveFeedback } from "./feedback"
 import { EventStreams } from "./event-streams"
 import { type Connector, connectorOf } from "./connectors"
+import { recentUsage, usage } from "./usage"
 
 export { RelayServer, SessionServer, AppSession, AppHost, LimitsServer, EventStreams }
 
@@ -224,6 +226,8 @@ const RUNTIME_PATH = "/apps/runtime.js"
 // carry Cloudflare's one Worker address (2a06:98c0:3600::103) and share one allowance.
 async function appsLimited(req: Request, env: Env): Promise<Response | null> {
   if ((await env.APPS_RATE_LIMIT.limit({ key: req.headers.get("cf-connecting-ip") ?? "" })).success) return null
+  const m = new URL(req.url).pathname.match(/^\/apps\/([a-z0-9.-]{1,96})\/(?:(mcp)|script\.js|s\/[^/]+\/(event|state|fallback))$/)
+  if (m) usage(req, env, m[2] ? "app_mcp" : "page")({ step: m[3] ? PAGE_STEP[m[3] as keyof typeof PAGE_STEP] : "request", detail: m[3] ? undefined : m[2] ? "mcp" : "script", outcome: "rate_limited", host: m[1]! })
   return errorResponse("rate_limited", "too many app requests from this address: at most 300 in 10 s", 429, { "retry-after": "10" })
 }
 
@@ -260,6 +264,8 @@ async function handleDebug(req: Request, env: Env, pathname: string): Promise<Re
   if (pathname === "/_debug/health") {
     return new Response("ok", { status: 200, headers: { "content-type": "text/plain" } })
   }
+  // The app-mode usage events this isolate wrote last, for the harness.
+  if (pathname === "/_debug/usage") return Response.json(recentUsage())
   // The newest stored feedback, for the harness.
   if (pathname === "/_debug/feedback") {
     if (!env.FEEDBACK) return Response.json([])
