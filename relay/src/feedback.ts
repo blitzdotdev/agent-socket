@@ -6,7 +6,8 @@
 //   POST /v1/feedback                  about Agent Socket itself (no link)
 //   POST /v1/t/<token>/_as_feedback    about the app behind a link (relay-do.ts):
 //                                      its app id and the link's label are kept too
-//   /mcp tool `feedback`               either of the two (mcp.ts)
+//   /mcp tool `feedback`               either of the two (mcp.ts); on a connector domain (connectors.ts),
+//                                      about its apps, kept as "<hostname>: <app names>"
 //
 // The body is the feedback, as text (any content type), at most 1 MB (D1
 // holds at most 2 MB a row). Per client address at most FEEDBACK_PER_ADDRESS_HOUR
