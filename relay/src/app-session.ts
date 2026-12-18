@@ -61,7 +61,10 @@ export type AppEvent = { seq: number; kind: string; data: string; at: number }
 /** hold: the agent isn't listening but is likely to listen again soon, so the page waits for that (else it sends the event as a message now). */
 export type PostResult = { ok: true; seq: number; listening: boolean; hold: boolean } | { ok: false; status: number; code: "not_found" | "rate_limited"; message: string; retryAfter?: number }
 /** seq: the listen's (0 before the page's first event); events: what it returns at once (came since the last delivery). */
-export type ListenResult = { ok: true; seq: number; events?: AppEvent[] } | { ok: false; message: string }
+/** replaced: this listen replaced a live one (not woken, before its deadline) that ran as a task or a wait. */
+export type ListenResult = { ok: true; seq: number; events?: AppEvent[]; replaced?: "task" | "wait" } | { ok: false; message: string }
+/** took: this call took the events (the first after one came); later polls of the same listen return them again. */
+export type WakeResult = { events: AppEvent[] | null; took: boolean }
 
 type Row = { seq: number; kind: string; data: string; at: number }
 type Meta = { host?: string; paged?: boolean; opened?: boolean; trimmed?: number; delivered?: number; messaged?: number[]; lost?: number }
@@ -339,7 +342,7 @@ export class AppSession extends DurableObject<Env> {
     this.ctx.acceptWebSocket(server, ["wait"])
     server.serializeAttachment(wait)
     // Already something (or the session is gone): answer now.
-    const events = this.wake(wait.host, wait.after, wait.made, wait.id)
+    const { events } = this.wake(wait.host, wait.after, wait.made, wait.id)
     if (events === null || events.length) this.answer(server, events)
     return new Response(null, { status: 101, webSocket: client })
   }
@@ -348,7 +351,7 @@ export class AppSession extends DurableObject<Env> {
     for (const ws of this.ctx.getWebSockets("wait")) {
       const w = ws.deserializeAttachment() as { host: string; after: number; made: number; id?: number } | null
       if (!w) continue
-      const events = this.wake(w.host, w.after, w.made, w.id ?? 0)
+      const { events } = this.wake(w.host, w.after, w.made, w.id ?? 0)
       if (events === null || events.length) this.answer(ws, events)
     }
   }
@@ -371,6 +374,9 @@ export class AppSession extends DurableObject<Env> {
     if (owner === null) { this.early = { until, task, id }; return { ok: true, seq: 0 } }
     if (owner !== host) return { ok: false, message: "no such session: it ended, or the id is wrong. Open the app again." }
     const from = this.delivered()
+    const prev = this.sql.exec<Row>("SELECT data FROM events WHERE kind = 'listen'").toArray()[0]
+    const old = prev ? JSON.parse(prev.data) as Listen : null
+    const replaced = old && !old.woken && old.until > Date.now() ? { replaced: old.task ? "task" as const : "wait" as const } : {}
     const events = this.pending(from)
     // Events the window dropped before they reached the agent: it hears that something did.
     const lost = (this.meta().lost ?? 0) > from
@@ -378,9 +384,9 @@ export class AppSession extends DurableObject<Env> {
     // Written before the older one goes: a seq freed at the top would be given again, and a listen's seq names its task.
     const seq = this.append("listen", JSON.stringify({ until, task, from, ...(done ? { woken: true, wokenAt: Date.now(), took: events.map((e) => e.seq) } : {}) } satisfies Listen))
     this.sql.exec("DELETE FROM events WHERE kind = 'listen' AND seq <> ?", seq)
-    if (!done) return { ok: true, seq }
+    if (!done) return { ok: true, seq, ...replaced }
     this.advance(events)
-    return { ok: true, seq, events: lost ? [...events, note(seq, "trimmed", "Some of what happened since your last listen was dropped by the session's event window before it reached you. Look at the app.")] : events }
+    return { ok: true, seq, ...replaced, events: lost ? [...events, note(seq, "trimmed", "Some of what happened since your last listen was dropped by the session's event window before it reached you. Look at the app.")] : events }
   }
 
   // The wake events after `from` that the page didn't send as a message (at most MAX_WAKE_EVENTS).
@@ -418,18 +424,20 @@ export class AppSession extends DurableObject<Env> {
    * events it took (at most 20), taken at the first call after one came while it listened; [] while there are none. A
    * listen a newer one replaced returns nothing, and once a newer one has returned something, a "replaced" note. Null
    * when the session ended or is another app's: one that stores nothing yet (no page event) ends APP_UNOPENED_TTL_MS
-   * after `made`, when it was opened.
+   * after `made`, when it was opened. took: this call took them.
    */
-  wake(host: string, after: number, made: number, id: number): AppEvent[] | null {
+  wake(host: string, after: number, made: number, id: number): WakeResult {
+    const none = (events: AppEvent[] | null): WakeResult => ({ events, took: false })
     const owner = this.owner()
-    if (owner === null) return Date.now() < made + envNum(this.env.APP_UNOPENED_TTL_MS, HOUR_MS) ? [] : null
-    if (owner !== host) return null
+    if (owner === null) return none(Date.now() < made + envNum(this.env.APP_UNOPENED_TTL_MS, HOUR_MS) ? [] : null)
+    if (owner !== host) return none(null)
     const cur = this.latest(after, id)
-    if (!cur) return this.delivered() > after ? [note(after, "replaced", "A newer listen on this session is the live one.")] : []
+    if (!cur) return none(this.delivered() > after ? [note(after, "replaced", "A newer listen on this session is the live one.")] : [])
     const { seq, listen } = cur
-    if (!listen.woken) return []
+    if (!listen.woken) return none([])
     let events: AppEvent[]
-    if (listen.took) {
+    const took = !listen.took
+    if (!took) {
       events = this.sql.exec<Row>(`SELECT seq, kind, data, at FROM events WHERE seq IN (SELECT value FROM json_each(?)) AND kind IN (${WAKE_SQL}) ORDER BY seq`, JSON.stringify(listen.took))
         .toArray().map((r) => ({ seq: r.seq, kind: r.kind, data: r.data, at: r.at }))
     } else {
@@ -439,7 +447,7 @@ export class AppSession extends DurableObject<Env> {
       this.advance(events)
     }
     // This listen was woken, but the window has since dropped the event: still done.
-    return events.length ? events : [note(seq, "trimmed", "Something happened, but the session's event window has dropped it since. Look at the app.")]
+    return { events: events.length ? events : [note(seq, "trimmed", "Something happened, but the session's event window has dropped it since. Look at the app.")], took }
   }
 
   /** Whether a newer listen replaced the listen `after` (as in wake()). */

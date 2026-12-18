@@ -51,6 +51,7 @@ import { saveFeedback } from "./feedback"
 import { EventStreams } from "./event-streams"
 import { type Connector, connectorOf } from "./connectors"
 import { recentUsage, usage } from "./usage"
+import { appOrigin } from "./app-manifest"
 
 export { RelayServer, SessionServer, AppSession, AppHost, LimitsServer, EventStreams }
 
@@ -224,10 +225,21 @@ const RUNTIME_PATH = "/apps/runtime.js"
 // when the owner proxies the CNAME through their own Cloudflare zone (orange-to-orange): Cloudflare sets it to the
 // client's address when no Worker sits in between. If the owner put a Worker in front, its subrequests would all
 // carry Cloudflare's one Worker address (2a06:98c0:3600::103) and share one allowance.
+const LIMITED_EVERY_MS = 10_000
+const limitedAt = new Map<string, number>()
 async function appsLimited(req: Request, env: Env): Promise<Response | null> {
   if ((await env.APPS_RATE_LIMIT.limit({ key: req.headers.get("cf-connecting-ip") ?? "" })).success) return null
-  const m = new URL(req.url).pathname.match(/^\/apps\/([a-z0-9.-]{1,96})\/(?:(mcp)|script\.js|s\/[^/]+\/(event|state|fallback))$/)
-  if (m) usage(req, env, m[2] ? "app_mcp" : "page")({ step: m[3] ? PAGE_STEP[m[3] as keyof typeof PAGE_STEP] : "request", detail: m[3] ? undefined : m[2] ? "mcp" : "script", outcome: "rate_limited", host: m[1]! })
+  const url = new URL(req.url)
+  const m = url.pathname.match(/^\/apps\/([^/]+)\/(?:(mcp)|script\.js|s\/[^/]+\/(event|state|fallback))$/)
+  const host = m && appOrigin(m[1]!, env) ? m[1]! : "(invalid)"
+  // A flood is refused request by request: recorded at most once per serving host and app host per isolate every 10 s.
+  const key = `${url.host} ${host}`
+  const now = Date.now()
+  if (m && now - (limitedAt.get(key) ?? 0) >= LIMITED_EVERY_MS) {
+    if (limitedAt.size >= 1000) limitedAt.clear()
+    limitedAt.set(key, now)
+    usage(req, env, m[2] ? "app_mcp" : "page")({ step: m[3] ? PAGE_STEP[m[3] as keyof typeof PAGE_STEP] : "request", detail: m[3] ? undefined : m[2] ? "mcp" : "script", outcome: "rate_limited", host })
+  }
   return errorResponse("rate_limited", "too many app requests from this address: at most 300 in 10 s", 429, { "retry-after": "10" })
 }
 

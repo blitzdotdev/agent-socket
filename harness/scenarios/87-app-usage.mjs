@@ -85,6 +85,8 @@ export default async function () {
     a.equal(done?.status, "completed", "tasks/get completes with the event")
     e = one(await fresh(), "woken", "tasks/get")
     a.ok(e.detail === "task" && e.outcome === "ok" && e.count === 1 && e.ms >= 50, "woken: by a task, 1 event, how long it waited", { e })
+    for (let i = 0; i < 2; i++) await modern("tasks/get", { taskId: task.taskId }, { tasks: true })
+    a.equal((await fresh()).length, 0, "polling the completed task again records nothing more (one woken per wake)")
 
     // ── a page event nobody hears, its fallback, a listen at once, a listen that times out ──
     const action = await post(session, { kind: "action", text: TEXT, data: { secret: TEXT } }, { hold: 0 })
@@ -109,6 +111,13 @@ export default async function () {
     e = one(evs, "listen_end", "a listen with nothing waiting")
     a.ok(e.detail === "wait" && e.outcome === "timeout" && e.ms >= 1000, "listen_end: the wait timed out, with how long", { e })
 
+    // ── a listen replaced by a newer one: recorded once, by the newer listen ──
+    const older = (await modern("tools/call", { name: "counter_listen", arguments: { session } }, { tasks: true })).json?.result
+    ids.push(older?.taskId, (await modern("tools/call", { name: "counter_listen", arguments: { session } }, { tasks: true })).json?.result?.taskId)
+    for (let i = 0; i < 2; i++) await modern("tasks/get", { taskId: older.taskId }, { tasks: true })
+    evs = await fresh()
+    a.equal(evs.map((x) => `${x.step} ${x.detail} ${x.outcome}`), ["listen task started", "listen task started", "listen_end task replaced"], "listen_end: replaced once, by the newer listen; the older task's polls record nothing", { evs })
+
     // ── errors ──
     const unlisted = await send(`${origin}/apps/unlisted.example.com/s/${session}/event`, { method: "POST", headers: { origin: pageOrigin }, body: "{}" })
     a.equal(unlisted.status, 404, "an unlisted app host on the connector → 404")
@@ -132,6 +141,9 @@ export default async function () {
     a.ok(/manifest didn't load/.test(failed.json?.error?.message ?? ""), "a host that serves no manifest: the open fails", { r: failed.json })
     e = one(await fresh(), "open", "a manifest that doesn't load")
     a.ok(e.outcome === "manifest_failed" && e.door === "app_mcp" && e.host === "127.0.0.1:1" && e.client === "claude-ai/0.1.0", "open: manifest_failed, on /apps/<host>/mcp", { e })
+    await gone.modern("secret/method-name", {}, { meta: CLIENT })
+    e = one(await fresh(), "request", "an unknown MCP method")
+    a.ok(e.detail === "other" && e.outcome === "manifest_failed", "an MCP method the relay doesn't know is recorded as other", { e })
 
     const forged = "ass." + "A".repeat(60)
     await modern("events/poll", { name: "app.event", arguments: { session: forged }, cursor: null })
@@ -145,7 +157,7 @@ export default async function () {
 
     // ── nothing private ──
     const written = JSON.stringify(await all())
-    const leaks = [...ids.filter(Boolean), ...ids.filter(Boolean).map((s) => s.slice(4, 24)), TEXT.slice(0, 17), IP, "secret-ua-marker", SECRET, "ass.", "asl."]
+    const leaks = ["secret/method-name", ...ids.filter(Boolean), ...ids.filter(Boolean).map((s) => s.slice(4, 24)), TEXT.slice(0, 17), IP, "secret-ua-marker", SECRET, "ass.", "asl."]
       .filter((s) => written.includes(s))
     a.ok(!leaks.length, "no event holds a session or task id, the page's text, the client's address, the full User-Agent or the secret", { leaks })
   } finally {

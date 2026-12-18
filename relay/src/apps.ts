@@ -221,6 +221,12 @@ interface App { env: Env; host: string; man: Manifest; key: CryptoKey; relay: st
 // One usage event of this app, for the MCP request m.
 const note = (app: App, m: Rpc, e: Omit<UsageEvent, "host" | "name">) => app.use({ ...e, host: app.host, name: app.man.name }, m)
 
+// The MCP methods a usage event names; any other is "other" (a client's method name is never recorded as sent).
+const MCP_METHODS = new Set(["initialize", "ping", "server/discover", "tools/list", "tools/call", "resources/list", "resources/templates/list", "resources/read",
+  "prompts/list", "prompts/get", "tasks/get", "tasks/update", "tasks/cancel", "notifications/initialized"])
+const EVENTS_METHODS = new Set(["list", "poll", "subscribe", "unsubscribe", "stream"])
+const eventsMethod = (method: string) => EVENTS_METHODS.has(method.slice("events/".length)) ? method.slice("events/".length) : "other"
+
 // The step an MCP request is part of, before its app is known (open_<name> or <name>_listen by the usual names).
 function stepOf(m: Rpc | undefined): { step: Step; detail?: string } {
   const method = typeof m?.method === "string" ? m.method : ""
@@ -228,9 +234,9 @@ function stepOf(m: Rpc | undefined): { step: Step; detail?: string } {
   if (method === "tools/call" && tool.startsWith("open_")) return { step: "open" }
   if (method === "tools/call" && tool.endsWith("_listen")) return { step: "listen" }
   if (method === "resources/read") return { step: "card" }
-  if (method.startsWith("tasks/")) return { step: "listen", detail: method }
-  if (method.startsWith("events/")) return { step: "events", detail: method.slice(7) }
-  return { step: "request", detail: method }
+  if (method.startsWith("tasks/")) return { step: "listen", detail: MCP_METHODS.has(method) ? method : "other" }
+  if (method.startsWith("events/")) return { step: "events", detail: eventsMethod(method) }
+  return { step: "request", detail: MCP_METHODS.has(method) ? method : "other" }
 }
 
 /**
@@ -244,7 +250,7 @@ async function eventsUsage(use: Usage, m: Rpc, at: { host: string; name?: string
     : out
   const code = (body as { error?: { code?: unknown } }).error?.code
   const outcome = !(body as { error?: unknown }).error ? "ok" : errorName(code) ?? `rpc_${String(code)}`
-  const method = String(m.method).slice("events/".length)
+  const method = eventsMethod(String(m.method))
   if (method !== "list" && !(method === "poll" && outcome === "ok")) use({ step: "events", detail: method, outcome, ...at }, m)
   return out
 }
@@ -357,7 +363,7 @@ async function answerApp(m: Rpc, app: App): Promise<object> {
       const taskId = String(m.params!.taskId)
       const stub = appSession(app.env, session)
       // created: also the id of a listen made before the page's first event (after 0).
-      const events = await stub.wake(app.host, after, made, created)
+      const { events, took } = await stub.wake(app.host, after, made, created)
       const waited = Date.now() - created
       if (!events) {
         note(app, m, { step: "listen_end", detail: "task", outcome: "session_ended", ms: waited })
@@ -365,12 +371,13 @@ async function answerApp(m: Rpc, app: App): Promise<object> {
       }
       const shape = (status: "working" | "completed", extra: object) => rpcResult(id, { resultType: "complete", ...taskShape(taskId, created, status, LISTEN_TTL_MS, extra) })
       if (events.length) {
-        note(app, m, wakeUsage("task", events, waited))
+        // Recorded at the poll that took them; later polls return the same events. A replacement is recorded by the newer listen.
+        if (took) note(app, m, woken("task", events, waited))
         return shape("completed", { statusMessage: events[0]!.kind === "replaced" ? "Replaced by a newer listen" : `Something happened in ${app.man.title}`, result: eventsResult(app, session, events) })
       }
       if (waited >= LISTEN_MAX_MS) {
         const replaced = await stub.replaced(app.host, after, created)
-        note(app, m, { step: "listen_end", detail: "task", outcome: replaced ? "replaced" : "timeout", ms: waited })
+        if (!replaced) note(app, m, { step: "listen_end", detail: "task", outcome: "timeout", ms: waited })
         if (replaced) return shape("completed", { statusMessage: "Replaced by a newer listen", result: replacedResult(app, session) })
         return shape("completed", { statusMessage: "Nothing for a while", result: { content: [text(`Nothing happened in ${app.man.title} for ${LISTEN_MAX_MS / 3_600_000} hours. Call ${app.listen} again to keep listening.`)], structuredContent: { events: [] } } })
       }
@@ -384,11 +391,13 @@ async function answerApp(m: Rpc, app: App): Promise<object> {
 async function openTool(app: App, options: object, m: Rpc): Promise<object> {
   const { man, host } = app
   const json = JSON.stringify(options)
-  const tooLarge = json.length > MAX_OPTIONS_BYTES
-  note(app, m, { step: "open", outcome: tooLarge ? "options_too_large" : "ok" })
-  if (tooLarge) return toolError(`The options are too large (${json.length} characters; at most ${MAX_OPTIONS_BYTES}).`)
+  if (json.length > MAX_OPTIONS_BYTES) {
+    note(app, m, { step: "open", outcome: "options_too_large" })
+    return toolError(`The options are too large (${json.length} characters; at most ${MAX_OPTIONS_BYTES}).`)
+  }
   // Nothing is stored: the id is sealed, and the options go to the page in this result.
   const session = await sealTaskId(SESSION_PREFIX, [host, Date.now(), ...(app.via ? [app.via] : [])], app.key)
+  note(app, m, { step: "open", outcome: "ok" })
   const md = man.agentsMd.length > AGENTS_MD_IN_RESULT ? man.agentsMd.slice(0, AGENTS_MD_IN_RESULT) + "\n…(cut)" : man.agentsMd
   return {
     content: [text(
@@ -416,8 +425,10 @@ async function listenTool(app: App, args: { [k: string]: Json }, task: boolean, 
   const mode = r.ok && r.events ? "at_once" : task ? "task" : "wait"
   note(app, m, { step: "listen", detail: mode, outcome: r.ok ? "started" : "session_ended" })
   if (!r.ok) return toolError(r.message)
+  // The live listen this one replaced ends here (its own polls or wait then return a "replaced" note, not recorded).
+  if (r.replaced) note(app, m, { step: "listen_end", detail: r.replaced, outcome: "replaced" })
   if (r.events) {
-    note(app, m, wakeUsage("at_once", r.events, 0))
+    note(app, m, woken("at_once", r.events, 0))
     return eventsResult(app, session, r.events)
   }
   if (task) {
@@ -433,7 +444,8 @@ async function listenTool(app: App, args: { [k: string]: Json }, task: boolean, 
     note(app, m, { step: "listen_end", detail: "wait", outcome: "session_ended", ms: waited })
     return toolError("This session ended. Open the app again.")
   }
-  note(app, m, events.length ? wakeUsage("wait", events, waited) : { step: "listen_end", detail: "wait", outcome: "timeout", ms: waited })
+  if (!events.length) note(app, m, { step: "listen_end", detail: "wait", outcome: "timeout", ms: waited })
+  else if (events[0]!.kind !== "replaced") note(app, m, woken("wait", events, waited))
   if (events.length) return eventsResult(app, session, events)
   return {
     content: [text(`Nothing happened in ${man.title} in ${Math.round(app.waitMs / 1000)} s. This chat didn't offer MCP tasks on the call, so ${app.listen} waited instead of running in the background: call it again to keep listening.`)],
@@ -441,9 +453,8 @@ async function listenTool(app: App, args: { [k: string]: Json }, task: boolean, 
   }
 }
 
-// A listen that returned events (mode: how it waited): woken, or ended by a newer listen.
-const wakeUsage = (mode: string, events: AppEvent[], ms: number): Omit<UsageEvent, "host" | "name"> =>
-  events[0]?.kind === "replaced" ? { step: "listen_end", detail: mode, outcome: "replaced", ms } : { step: "woken", detail: mode, outcome: "ok", ms, count: events.length }
+// A listen that returned events (mode: how it waited).
+const woken = (mode: string, events: AppEvent[], ms: number): Omit<UsageEvent, "host" | "name"> => ({ step: "woken", detail: mode, outcome: "ok", ms, count: events.length })
 
 const resourceOf = (app: App) => ({ uri: app.uri, name: app.man.title, title: app.man.title, description: `${app.man.title}, inside the chat`, mimeType: UI_MIME })
 

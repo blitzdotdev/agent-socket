@@ -61,14 +61,6 @@
     { "binding": "FEEDBACK", "database_name": "agent-socket-feedback" }
   ],
 
-  // Anonymous app-mode usage events (src/usage.ts): which steps of an app inside
-  // an AI chat happen and which fail, never content, ids, tokens or addresses.
-  // Workers Analytics Engine creates the dataset on the first write; `wrangler
-  // dev` takes the binding and keeps nothing. Remove it to record nothing.
-  "analytics_engine_datasets": [
-    { "binding": "USAGE", "dataset": "agent_socket_app_events" }
-  ],
-
   "vars": {
     // App socket silent this long ⇒ closed as dead. The SDK pings every 25 s.
     "HEARTBEAT_TIMEOUT_MS": "50000",
@@ -134,6 +126,10 @@
       "d1_databases": [
         { "binding": "FEEDBACK", "database_name": "agent-socket-feedback", "database_id": "77990430-f519-4f70-b7f2-f559d140f7c8" }
       ],
+      // Anonymous app-mode usage events (src/usage.ts): which steps of an app
+      // inside an AI chat happen and which fail, never content, ids, tokens or
+      // addresses. Opt-in: only the hosted relay has the binding. Workers
+      // Analytics Engine creates the dataset on the first write.
       "analytics_engine_datasets": [
         { "binding": "USAGE", "dataset": "agent_socket_app_events" }
       ],

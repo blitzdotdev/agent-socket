@@ -1,6 +1,6 @@
 // Anonymous usage events for app mode, so the operator sees which steps of an
 // app inside an AI chat work and which fail. One data point per step in Workers
-// Analytics Engine (the USAGE binding; a relay without it writes nothing):
+// Analytics Engine (the USAGE binding, the hosted relay's only: opt-in; a relay without it writes nothing):
 //
 //   blob1  serving host   the host the request came to (a connector domain, or the relay's own)
 //   blob2  door           app_mcp (/apps/<host>/mcp), mcp (/mcp: approved or connector apps), page (the page's endpoints)
@@ -17,8 +17,8 @@
 //   double3               1 when a page event came while an agent listened
 //
 // Never content, event text or data, session or task ids, tokens, IP addresses
-// or full user agents. With DEBUG=1 the last RECENT_MAX written are also kept
-// in memory for GET /_debug/usage (worker.ts).
+// or full user agents. With DEBUG=1 the last RECENT_MAX are also kept in memory
+// for GET /_debug/usage (worker.ts), with or without the binding.
 
 import type { Env } from "./types"
 import type { Json, Rpc } from "./mcp-core"
@@ -65,10 +65,10 @@ function eraOf(req: Request, m: Rpc | undefined): string {
   return typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : ""
 }
 
-/** The recorder for one request; a no-op without the USAGE binding. */
+/** The recorder for one request: to the USAGE binding, and with DEBUG=1 to memory; a no-op with neither. */
 export function usage(req: Request, env: Env, door: Door): Usage {
   const out = env.USAGE
-  if (!out) return () => {}
+  if (!out && env.DEBUG !== "1") return () => {}
   const serving = new URL(req.url).host.slice(0, 100)
   return (e, m) => {
     const host = e.host.slice(0, 96)
@@ -78,7 +78,7 @@ export function usage(req: Request, env: Env, door: Door): Usage {
       indexes: [host],
     }
     // Analytics must never fail a request.
-    try { out.writeDataPoint(point) } catch (err) { console.error(`usage event not written: ${err instanceof Error ? err.message : String(err)}`) }
+    try { out?.writeDataPoint(point) } catch (err) { console.error(`usage event not written: ${err instanceof Error ? err.message : String(err)}`) }
     if (env.DEBUG === "1") {
       recent.push(point)
       if (recent.length > RECENT_MAX) recent.shift()
