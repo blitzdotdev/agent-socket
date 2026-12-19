@@ -314,12 +314,14 @@ export default async function () {
       "a listen after events nobody heard returns those the window kept, at once, and says some were dropped", { usedEvents })
     const usedTask = await c.call("counter_listen", { session: used }, { tasks: true })
     await sleep(9500)
-    const gone = (await c.modern("tasks/get", { taskId: quietTask.taskId })).json
-    a.ok(gone?.error?.code === -32602 && /session ended/.test(gone.error.message), "a session never opened is deleted after APP_UNOPENED_TTL_MS: its listen task → -32602", { gone })
+    const gone = (await c.modern("tasks/get", { taskId: quietTask.taskId })).json?.result
+    // Completed with an error result, not a JSON-RPC error: a poller stops at "completed" (claude.ai's kept polling an error).
+    a.ok(gone?.status === "completed" && gone.result?.isError === true && /session ended/.test(textOf(gone.result)) && gone.result.structuredContent?.ended === true,
+      "a session never opened is deleted after APP_UNOPENED_TTL_MS: its listen task completes, saying the session ended", { gone })
     a.equal((await c.modern("tasks/get", { taskId: usedTask.taskId })).json?.result?.status, "working", "an opened session is still there, though the window dropped its opened event")
     await sleep(6500)
-    const gone2 = (await c.modern("tasks/get", { taskId: usedTask.taskId })).json
-    a.ok(gone2?.error?.code === -32602, "an opened session is deleted APP_SESSION_TTL_MS after its last event: its listen task → -32602", { gone2 })
+    const gone2 = (await c.modern("tasks/get", { taskId: usedTask.taskId })).json?.result
+    a.ok(gone2?.status === "completed" && gone2.result?.isError === true && gone2.result.structuredContent?.ended === true, "an opened session is deleted APP_SESSION_TTL_MS after its last event: its listen task completes, saying the session ended", { gone2 })
   } finally {
     await Promise.all(servers.map((s) => s.close()))
   }
