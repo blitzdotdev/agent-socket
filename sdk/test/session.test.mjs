@@ -867,7 +867,7 @@ test("GET /_as_seal_key answers the app's key (one per session); ctx.unseal open
   reset(() => "ok")
   const got = []
   const s = await connect({ ...base, tools: [{ path: "/login", description: "", handler: async (ctx) => { got.push(await ctx.unseal(JSON.parse(ctx.body).sealed)); return { ok: true } } }] })
-  assert.ok(s.sealKeys.keys instanceof Promise, "connect() already started making the key pair")
+  assert.equal(s.sealKeys.keys, null, "connect() doesn't make the key pair (Workers CPU)")
   const r1 = await callWith(sockets[0], "GET", "/_as_seal_key", {}, "")
   assert.equal(r1.status, 200)
   assert.equal(r1.headers["content-type"], "text/plain; charset=utf-8")
@@ -882,5 +882,24 @@ test("GET /_as_seal_key answers the app's key (one per session); ctx.unseal open
   assert.equal(bad.body.error.code, "unseal_failed")
   // Only GET: another method is an ordinary unknown route.
   assert.equal((await callWith(sockets[0], "POST", "/_as_seal_key", {})).status, 404)
+  s.close()
+})
+
+test("a resume with over 100 running tasks and an unconfirmed result names the running ones, the result first to go", async () => {
+  reset(() => "ok")
+  asyncN = 0
+  let retry
+  const s = await connect({ ...base, tools: [asyncTool], onDisconnect: (i) => { retry = i.reconnect } })
+  for (let i = 0; i < 101; i++) await callTool(sockets[0], "/slow")
+  sockets[0].serverClose(1011, "blip")
+  await waitFor(() => !s.connected && retry)
+  s.completeTask("t1", { status: 200, body: {} })  // unconfirmed: 100 still running (t2..t101)
+  retry()
+  await waitFor(() => s.connected && sockets.length === 2)
+  const tasks = sockets[1].frames[0].tasks
+  assert.equal(tasks.length, 100)
+  assert.deepEqual([...tasks].sort(), Array.from({ length: 100 }, (_, i) => `t${i + 2}`).sort(), "every running task is named; the unconfirmed result is the one cut")
+  // The result itself is still sent again after the resume.
+  assert.ok(sockets[1].frames.some((f) => f.type === "task_complete" && f.taskId === "t1"))
   s.close()
 })

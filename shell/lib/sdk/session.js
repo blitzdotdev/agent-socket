@@ -70,8 +70,6 @@ function fitResult(frame, kind, text) {
 export async function connect(opts) {
     const session = new SessionImpl(opts);
     const { resumed } = await session._connectAndRegister();
-    // Start the key pair for sealed secrets now; GET /_as_seal_key awaits the same promise.
-    void session.sealKeys.publicKey().catch(() => { });
     // Resumed from a saved secret: adopt the session's live tokens so a later
     // fallback to a fresh session can re-mint them.
     if (resumed)
@@ -182,9 +180,10 @@ class SessionImpl {
     // connect({ resume }) without resume.tasks: this instance doesn't know
     // which tasks the one before it still has.
     _reportTasks = true;
-    // The app's key pair for secrets agents seal to it (GET $BASE/_as_seal_key). connect() starts
-    // making it in the background, so the key answers at once (RSA-3072 keygen can take
-    // seconds on a slow device, which would turn that call into a 202 task).
+    // The app's key pair for secrets agents seal to it (GET $BASE/_as_seal_key), made on the
+    // first of that request or ctx.unseal(), not at connect: RSA-3072 keygen costs CPU that
+    // Workers limit. A first generation over the relay's 5 s answers 202, and the agent's retry
+    // (in the recipe) gets the key from the same promise.
     sealKeys = new SealKeyPair();
     // updateTools calls run one at a time, in call order.
     toolsChain = Promise.resolve();
@@ -272,7 +271,9 @@ class SessionImpl {
                     type: "resume", sessionId: this._sessionId, secret: this._resumeSecret, ...registration, revokeTokens: [...this.pendingRevokes],
                     // The relay reads at most MAX_REPORTED of each: the newest.
                     calls: [...this.runningCalls, ...this.heldReplies.keys()].slice(-MAX_REPORTED),
-                    ...(this._reportTasks ? { tasks: [...this.runningTasks, ...this.sentResults.keys()].slice(-MAX_REPORTED) } : {}),
+                    // Running tasks last, so a cut drops unconfirmed results (sent again below
+                    // anyway) before tasks that would otherwise end as task_lost.
+                    ...(this._reportTasks ? { tasks: [...this.sentResults.keys(), ...this.runningTasks].slice(-MAX_REPORTED) } : {}),
                 }
                 : { type: "register", ...registration });
             const reply = await this._waitForRegisterReply(ws, 10_000);

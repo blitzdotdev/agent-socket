@@ -41,7 +41,7 @@ export interface ToolCallContext {
   seal(secret: string): Promise<string>
   /**
    * Open a secret the agent sealed to this app's key (served to it at
-   * `GET $BASE/_as_seal_key`, made in the background after connect). Rejects with a SealError
+   * `GET $BASE/_as_seal_key`, made on first use). Rejects with a SealError
    * (`unseal_failed`) when it doesn't decrypt: a 400 if let through.
    */
   unseal(sealed: string): Promise<string>
