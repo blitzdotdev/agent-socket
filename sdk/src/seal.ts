@@ -10,7 +10,7 @@
 // To the agent: it sends its public key in the `x-as-seal-to` header and the
 // handler answers `{ sealed: await ctx.seal(secret) }`.
 // From the agent: it fetches the app's public key at `GET $BASE/_as_seal_key`
-// (answered by the SDK, from a key pair it starts making at connect) and the handler
+// (answered by the SDK, from a key pair made on first use) and the handler
 // reads `await ctx.unseal(sealed)`.
 
 /** Request header carrying the agent's public key (base64 SPKI DER). */

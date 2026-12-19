@@ -74,12 +74,14 @@ A handler also gets `ctx.seal(secret)` and `ctx.unseal(sealed)`, so a secret cro
 ```
 
 - `ctx.seal(secret)` encrypts to the key in the call's `x-as-seal-to` header and returns base64. It rejects with a `SealError` whose `code` is `seal_required` (no header), `seal_key_invalid` (not an RSA key of 2048–8192 bits) or `seal_too_large`.
-- `ctx.unseal(sealed)` decrypts base64 sealed to this app's key, or rejects with `unseal_failed`. The SDK starts making the key pair (RSA 3072) in the background once `connect()` succeeds, answers `GET $BASE/_as_seal_key` itself (waiting for the key if it isn't ready), and keeps it for the session object's life: after a restart the agent fetches the new one.
+- `ctx.unseal(sealed)` decrypts base64 sealed to this app's key, or rejects with `unseal_failed`. The SDK makes the key pair (RSA 3072) on the first `GET $BASE/_as_seal_key` or `ctx.unseal()`, not at connect (generating it costs CPU, which Workers limit), answers that request itself, and keeps the key for the session object's life: after a restart the agent fetches the new one. A first generation slower than the relay's 5 s answers `202`; the agent's recipe retries and gets the key.
 - A `SealError` has `status` (400) and `body` (`{error: {code, message}}`), so a handler can also return it. `checkSealKey(ctx.headers["x-as-seal-to"])` checks the agent's key without sealing, before work whose result will be sealed.
 - A request with `x-as-seal-to` asks for the secret sealed: a tool that can return one should never answer it in plaintext then.
 - It keeps secrets out of the chat and out of a relay that only passes traffic on; a relay that rewrites traffic could swap in its own keys. Anyone with the link can send a sealed value again, the same trust as the link.
 
-[protocol.md](../docs/protocol.md#sealed-secrets) has the agent's commands.
+- `GET $BASE/_as_seal_key` is a reserved path: the relay refuses a tool of yours there, and the SDK answers it itself.
+
+[protocol.md](https://github.com/blitzdotdev/agent-socket/blob/master/docs/protocol.md#sealed-secrets) has the agent's commands.
 
 ## Session
 
@@ -98,7 +100,7 @@ A handler also gets `ctx.seal(secret)` and `ctx.unseal(sealed)`, so a secret cro
 
 ## Async tools
 
-The relay waits up to 30 s for a reply. For longer work, return `202` with a task id and finish later:
+A handler can take as long as it needs: a call it hasn't answered within 5 s becomes a task the relay keeps (the agent gets `202 {"taskId"}` and polls), and its reply, whenever it comes, is the result ([stored results](https://github.com/blitzdotdev/agent-socket/blob/master/docs/protocol.md#async-calls)). To run work outside the handler and finish it later, return `202` with a task id of your own:
 
 ```js
 {
@@ -143,7 +145,7 @@ To keep links across a page reload or a service-worker restart, save `{ sessionI
 
 ## Inside a chat: `@agent-socket/sdk/mcp-app`
 
-The same app can also open inside an AI chat that supports MCP Apps (claude.ai, for one), as an MCP App, with the same tools and no server of yours. Use `connect` from `@agent-socket/sdk/mcp-app`: inside an AI chat that supports MCP Apps (claude.ai, for one) (a parent frame that answers the MCP Apps handshake) it serves the app there; anywhere else it opens the link door as above.
+The same app can also open inside an AI chat that supports MCP Apps (claude.ai, for one), as an MCP App, with the same tools and no server of yours. Use `connect` from `@agent-socket/sdk/mcp-app`: inside such a chat (a parent frame that answers the MCP Apps handshake) it serves the app there; anywhere else it opens the link door as above.
 
 ```js
 import { connect } from "@agent-socket/sdk/mcp-app"   // or window.AgentSocket from the relay's /apps/runtime.js

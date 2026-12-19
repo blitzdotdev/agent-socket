@@ -86,8 +86,6 @@ function fitResult(frame: Record<string, unknown>, kind: "reply" | "task", text:
 export async function connect(opts: ConnectOptions): Promise<Session> {
   const session = new SessionImpl(opts)
   const { resumed } = await session._connectAndRegister()
-  // Start the key pair for sealed secrets now; GET /_as_seal_key awaits the same promise.
-  void session.sealKeys.publicKey().catch(() => {})
   // Resumed from a saved secret: adopt the session's live tokens so a later
   // fallback to a fresh session can re-mint them.
   if (resumed) await session._adoptTokens().catch(() => {})
@@ -188,9 +186,10 @@ class SessionImpl implements Session {
   // which tasks the one before it still has.
   _reportTasks = true
 
-  // The app's key pair for secrets agents seal to it (GET $BASE/_as_seal_key). connect() starts
-  // making it in the background, so the key answers at once (RSA-3072 keygen can take
-  // seconds on a slow device, which would turn that call into a 202 task).
+  // The app's key pair for secrets agents seal to it (GET $BASE/_as_seal_key), made on the
+  // first of that request or ctx.unseal(), not at connect: RSA-3072 keygen costs CPU that
+  // Workers limit. A first generation over the relay's 5 s answers 202, and the agent's retry
+  // (in the recipe) gets the key from the same promise.
   sealKeys = new SealKeyPair()
 
   // updateTools calls run one at a time, in call order.
@@ -277,7 +276,12 @@ class SessionImpl implements Session {
           type: "resume", sessionId: this._sessionId, secret: this._resumeSecret, ...registration, revokeTokens: [...this.pendingRevokes],
           // The relay reads at most MAX_REPORTED of each: the newest.
           calls: [...this.runningCalls, ...this.heldReplies.keys()].slice(-MAX_REPORTED),
-          ...(this._reportTasks ? { tasks: [...this.runningTasks, ...this.sentResults.keys()].slice(-MAX_REPORTED) } : {}),
+          // Running tasks last, so past MAX_REPORTED a cut drops unconfirmed results
+          // first. The relay then ends a dropped one as task_lost before its resent
+          // result arrives: fine for a result that reached the relay before the
+          // drop, lost for one finished while disconnected. Only past 100
+          // outstanding tasks; running tasks are never the ones cut.
+          ...(this._reportTasks ? { tasks: [...this.sentResults.keys(), ...this.runningTasks].slice(-MAX_REPORTED) } : {}),
         }
         : { type: "register", ...registration })
       const reply = await this._waitForRegisterReply(ws, 10_000)

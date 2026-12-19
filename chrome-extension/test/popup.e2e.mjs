@@ -11,13 +11,21 @@
 //      connecting it gives it its own working link; each tab's popup shows
 //      its own link.
 //   4. Update from an older build with a live session (OLD_REF, default
-//      86bafd1, the single-tab build): the files on disk change but Chrome
-//      keeps running the old background worker until the extension is
-//      reloaded, while the popup always loads from disk. The popup must still
-//      show the link or say to reload, never a half-drawn page; its Reload
-//      button finishes the update, after which Connect works. Reloading
-//      clears chrome.storage.session, so the new worker can't end the old
-//      one's session: Reload must end it first, or its link keeps answering.
+//      v0.5.0, which shipped extension 0.7.0: what users have). The files on
+//      disk change but Chrome keeps running the old background worker until
+//      the extension is reloaded, while the popup always loads from disk. The
+//      popup must still show the link or say to reload, never a half-drawn
+//      page. Which one depends on the snapshot API (lib/messages.js):
+//      - a different one (86bafd1, the single-tab build): the popup offers
+//        Reload, which ends the old worker's sessions first (a reload clears
+//        chrome.storage.session, so the new worker couldn't) and reloads;
+//        Connect then works and the old link is dead.
+//      - the same one (v0.5.0): the popup keeps showing the old worker's
+//        link and Stop, with no Reload. When Chrome reloads the extension (a
+//        store update does), chrome.storage.session is cleared, so the new
+//        worker starts with no session: Connect gives a new link, and the old
+//        link answers 503 app_offline until the relay's hold ends. Users with
+//        a connected tab need a new link after updating (CHANGELOG says so).
 //   5. Connect feels fast: the button says "Connecting…" with a spinner at
 //      once and keeps saying it until the link shows (a relay slowed by a
 //      proxy makes that state last); with reduced motion it doesn't spin. The
@@ -53,7 +61,7 @@ const REGISTRY_BASE = `http://127.0.0.1:${STATIC_PORT}/registry`
 const SLOW_HOST = "slow-site.test"
 const FAST_HOST = "fast-site.test"
 const REGISTRY_SLOW_MS = 2500
-const OLD_REF = process.env.OLD_REF ?? "86bafd1"
+const OLD_REF = process.env.OLD_REF ?? "v0.5.0"
 const SHOT_DIR = process.env.SHOT_DIR ?? ""
 const LINK_RE = /^http:\/\/127\.0\.0\.1:\d+\/v1\/t\/as_[0-9A-Za-z]{8}_[\w-]+\/agents\.md$/
 
@@ -171,6 +179,14 @@ function oldBuild() {
     throw new Error(`can't read ${OLD_REF} from git (a shallow clone needs fetch-depth: 0): ${e.message}`)
   }
   return path.join(dir, "chrome-extension")
+}
+
+// SNAPSHOT_VERSION of the extension at OLD_REF, or null (a build before it).
+function oldSnapshotVersion() {
+  try {
+    const src = execFileSync("git", ["-C", ROOT, "show", `${OLD_REF}:chrome-extension/lib/messages.js`], { stdio: ["ignore", "pipe", "ignore"] }).toString()
+    return Number(src.match(/export const SNAPSHOT_VERSION = (\d+)/)?.[1] ?? NaN) || null
+  } catch { return null }
 }
 
 // ── chromium with the extension, and its real popup ───────────────────
@@ -540,39 +556,70 @@ try {
   })
 
   testExtensionDir(EXT_DIR, dir)  // the folder now holds this build; Chrome isn't told
+  const { SNAPSHOT_VERSION } = await import("../lib/messages.js")
+  const stale = oldSnapshotVersion() !== SNAPSHOT_VERSION
+  console.log(`       ${OLD_REF}'s snapshot API: ${oldSnapshotVersion() ?? "none"}, this build's: ${SNAPSHOT_VERSION} → ${stale ? "Reload prompt" : "the old worker keeps serving"}`)
   await step("update, not reloaded yet: popup shows the link or says to reload", async () => {
     const p = await openPopup(old, "8-updated-not-reloaded")
     const v = await view(p)
     await p.close()
     noErrors(p)
-    if (!(v.link === oldLink && v.stop) && !v.reload) throw new Error(`neither the link nor a reload prompt: ${JSON.stringify(v)}`)
+    if (stale ? !v.reload : !(v.link === oldLink && v.stop && !v.reload)) throw new Error(`expected ${stale ? "a reload prompt" : "the old link and Stop, no reload"}: ${JSON.stringify(v)}`)
   })
 
-  let savedBefore = []
-  await step("update: Reload finishes it; the popup works and Connect gives a link", async () => {
-    const p = await openPopup(old)
-    if (!(await view(p)).reload) throw new Error("no reload button")
-    savedBefore = Object.keys(await old.worker.evaluate(() => chrome.storage.session.get(null)))
-    const oldTarget = old.browser.targets().find((t) => t.type() === "service_worker" && t.url().endsWith("/background.js"))
-    await p.page.click("#reload-ext").catch(() => {})  // the popup closes as the extension reloads
-    await sleep(1500)
-    await newWorker(old, oldTarget)
-    const savedAfter = Object.keys(await old.worker.evaluate(() => chrome.storage.session.get(null)))
-    if (!savedBefore.length || savedAfter.length) throw new Error(`chrome.storage.session before the reload: ${savedBefore}; after: ${savedAfter}`)
-    const q = await openPopup(old, "9-after-reload")
-    const v = await view(q)
-    if (v.status !== "Not connected" || !v.connect || v.reload || v.font !== "Inter") throw new Error(JSON.stringify(v))
-    const c = await connectInPopup(q)
-    await q.shot("10-after-reload-connected")
-    await q.close()
-    noErrors(q)
-    await linkWorks(c.link)
-  })
+  if (stale) {
+    let savedBefore = []
+    await step("update: Reload finishes it; the popup works and Connect gives a link", async () => {
+      const p = await openPopup(old)
+      if (!(await view(p)).reload) throw new Error("no reload button")
+      savedBefore = Object.keys(await old.worker.evaluate(() => chrome.storage.session.get(null)))
+      const oldTarget = old.browser.targets().find((t) => t.type() === "service_worker" && t.url().endsWith("/background.js"))
+      await p.page.click("#reload-ext").catch(() => {})  // the popup closes as the extension reloads
+      await sleep(1500)
+      await newWorker(old, oldTarget)
+      const savedAfter = Object.keys(await old.worker.evaluate(() => chrome.storage.session.get(null)))
+      if (!savedBefore.length || savedAfter.length) throw new Error(`chrome.storage.session before the reload: ${savedBefore}; after: ${savedAfter}`)
+      const q = await openPopup(old, "9-after-reload")
+      const v = await view(q)
+      if (v.status !== "Not connected" || !v.connect || v.reload || v.font !== "Inter") throw new Error(JSON.stringify(v))
+      const c = await connectInPopup(q)
+      await q.shot("10-after-reload-connected")
+      await q.close()
+      noErrors(q)
+      await linkWorks(c.link)
+    })
 
-  await step("update: Reload ended the old build's session, its link is dead", async () => {
-    const st = await waitFor(async () => { const r = await fetch(oldLink); return r.status !== 200 && r.status }, 5000, "the old link to stop answering")
-    console.log(`       old link → ${st}`)
-  })
+    await step("update: Reload ended the old build's session, its link is dead", async () => {
+      const st = await waitFor(async () => { const r = await fetch(oldLink); return r.status !== 200 && r.status }, 5000, "the old link to stop answering")
+      console.log(`       old link → ${st}`)
+    })
+  } else {
+    await step("update: Chrome reloads the extension; the new worker starts clean and Connect gives a new link", async () => {
+      const oldTarget = old.browser.targets().find((t) => t.type() === "service_worker" && t.url().endsWith("/background.js"))
+      if (!Object.keys(await old.worker.evaluate(() => chrome.storage.session.get(null))).length) throw new Error("the old worker kept no session")
+      await old.worker.evaluate(() => chrome.runtime.reload()).catch(() => {})  // what an installed update does
+      await sleep(1500)
+      await newWorker(old, oldTarget)
+      const saved = Object.keys(await old.worker.evaluate(() => chrome.storage.session.get(null)))
+      if (saved.length) throw new Error(`chrome.storage.session after the reload: ${saved}`)
+      const q = await openPopup(old, "9-after-update")
+      const v = await view(q)
+      if (v.status !== "Not connected" || !v.connect || v.reload || v.font !== "Inter") throw new Error(JSON.stringify(v))
+      const c = await connectInPopup(q)
+      await q.shot("10-after-update-connected")
+      await q.close()
+      noErrors(q)
+      await linkWorks(c.link)
+      if (c.link === oldLink) throw new Error("the new session reused the old link")
+    })
+
+    await step("update: the old link answers 503 app_offline (held until the relay's hold ends): the tab needs a new link", async () => {
+      const r = await fetch(oldLink.replace(/\/agents\.md$/, "/page_info"), { method: "POST", body: "{}" })
+      const body = await r.json().catch(() => null)
+      if (r.status !== 503 || body?.error?.code !== "app_offline") throw new Error(`old link → ${r.status} ${JSON.stringify(body)}`)
+      console.log(`       old link → ${r.status} ${body.error.code}`)
+    })
+  }
 } catch (e) {
   failed++
   failures.push({ name: "setup", error: e })

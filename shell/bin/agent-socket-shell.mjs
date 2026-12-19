@@ -143,21 +143,12 @@ let busy = false
 let current = null      // the call on screen, from shown until answered
 let cancelPrompt = null // ends the prompt the current call is waiting on
 let endsAt = forMs ? Date.now() + forMs : null
-// Results sent as async task answers. completeTask throws while the relay link
-// is down and is fire-and-forget otherwise, so answers are kept and sent again
-// after each reconnect (the relay keeps the same answer if it gets it twice).
-const answered = []
-
+// A result sent as an async task answer. The SDK keeps it while the relay link
+// is down and sends it after the resume (and again until the relay confirms it).
 function complete(taskId, text) {
-  answered.push([taskId, text])
-  if (answered.length > 100) answered.shift()
+  if (!session.connected && !ending) out(dim("  (the relay link is down; the result goes to the agent when it reconnects)"))
   try { session.completeTask(taskId, { status: 200, body: text, headers: { "content-type": "text/plain; charset=utf-8" } }) }
-  catch { if (!ending) out(dim("  (the relay link is down; the result goes to the agent when it reconnects)")) }
-}
-function resendAnswers() {
-  for (const [taskId, text] of answered) {
-    try { session.completeTask(taskId, { status: 200, body: text, headers: { "content-type": "text/plain; charset=utf-8" } }) } catch { return }
-  }
+  catch { /* only after close(): the session is ending */ }
 }
 
 const tools = [
@@ -494,7 +485,6 @@ try {
     appDescription: "Shell commands on the user's machine, each approved by them.",
     agentsMd: AGENTS_MD,
     tools,
-    onReconnect: () => resendAnswers(),
     onSessionChanged: ({ tokensRemapped }) => { const next = [...tokensRemapped.values()][0]; if (next) showLink(next, true) },
     onDisconnect: (info) => {
       // Calls still held open by the relay just failed with 503 on the agent's
