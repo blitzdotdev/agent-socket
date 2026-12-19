@@ -85,6 +85,8 @@ import { HEARTBEAT_PING, HEARTBEAT_PONG } from "../../sdk/src/heartbeat"
 
 const RESERVED_PATHS = new Set(["/agents.md", "/tools.json"])
 const RESERVED_PREFIX = "_as_"
+// Sealed secrets: the app's public key, answered by the app's SDK (sdk/src/seal.ts), never stored here.
+const SEAL_KEY_PATH = "/_as_seal_key"
 const MAX_INFLIGHT = 100
 const MAX_TOKENS_PER_SESSION = 50
 const MAX_AGENTS_MD_BYTES = 64 * 1024
@@ -1636,7 +1638,7 @@ export class RelayServer extends Server<Env> {
     }
     if (this.db && userPath.startsWith("/_as_results/")) return this.serveStored(userPath.slice("/_as_results/".length), false, base, false)
     if (userPath === "/_as_feedback") return saveFeedback(req, this.env, body, { app: this.reg.appId, linkLabel: link.label })
-    if (userPath.startsWith("/_as_") && !userPath.startsWith("/_as_events/")) {
+    if (userPath.startsWith("/_as_") && !userPath.startsWith("/_as_events/") && userPath !== SEAL_KEY_PATH) {
       return errorResponse("not_found", "unknown internal path", 404)
     }
 
@@ -1681,8 +1683,8 @@ export class RelayServer extends Server<Env> {
     }
 
     const method = req.method.toUpperCase()
-    const tool = this.toolByRoute.get(`${method} ${userPath}`)
-    if (!tool) {
+    // GET /_as_seal_key goes to every app: the SDK answers it with the app's public key.
+    if (!this.toolByRoute.has(`${method} ${userPath}`) && !(method === "GET" && userPath === SEAL_KEY_PATH)) {
       return errorResponse("not_found", `no tool for ${method} ${userPath}`, 404)
     }
 

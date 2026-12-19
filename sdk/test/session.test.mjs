@@ -832,3 +832,55 @@ test("connect({ resume }) without resume.tasks doesn't name tasks on that first 
   assert.deepEqual(sockets[2].frames[0].tasks, [])
   s.close()
 })
+
+// ── Sealed secrets ─────────────────────────────────────────────────────
+
+// Delivers a tool_call with these headers and resolves with the app's tool_reply.
+async function callWith(ws, method, path, headers, body = "{}") {
+  const id = `call_${Math.random().toString(36).slice(2, 8)}`
+  ws._fire("message", { data: JSON.stringify({ type: "tool_call", id, method, path, body, headers }) })
+  await waitFor(() => ws.frames.some((f) => f.type === "tool_reply" && f.id === id), 10_000)
+  return ws.frames.find((f) => f.type === "tool_reply" && f.id === id)
+}
+
+const OAEP = { name: "RSA-OAEP", hash: "SHA-1" }
+const b64 = (buf) => Buffer.from(buf).toString("base64")
+
+test("ctx.seal encrypts to the x-as-seal-to key; without one the call is 400 seal_required", async () => {
+  reset(() => "ok")
+  const agent = await crypto.subtle.generateKey({ ...OAEP, modulusLength: 3072, publicExponent: new Uint8Array([1, 0, 1]) }, false, ["encrypt", "decrypt"])
+  const key = b64(await crypto.subtle.exportKey("spki", agent.publicKey))
+  const s = await connect({ ...base, tools: [{ path: "/token", description: "", handler: async (ctx) => ({ sealed: await ctx.seal("tok_123") }) }] })
+  const ok = await callWith(sockets[0], "POST", "/token", { "x-as-seal-to": key })
+  assert.equal(ok.status, 200)
+  assert.ok(!JSON.stringify(ok).includes("tok_123"))
+  assert.equal(new TextDecoder().decode(await crypto.subtle.decrypt(OAEP, agent.privateKey, Buffer.from(ok.body.sealed, "base64"))), "tok_123")
+  const none = await callWith(sockets[0], "POST", "/token", {})
+  assert.equal(none.status, 400)
+  assert.equal(none.body.error.code, "seal_required")
+  const bad = await callWith(sockets[0], "POST", "/token", { "x-as-seal-to": "AAAA" })
+  assert.equal(bad.body.error.code, "seal_key_invalid")
+  s.close()
+})
+
+test("GET /_as_seal_key answers the app's key (one per session); ctx.unseal opens what was sealed to it", async () => {
+  reset(() => "ok")
+  const got = []
+  const s = await connect({ ...base, tools: [{ path: "/login", description: "", handler: async (ctx) => { got.push(await ctx.unseal(JSON.parse(ctx.body).sealed)); return { ok: true } } }] })
+  assert.ok(s.sealKeys.keys instanceof Promise, "connect() already started making the key pair")
+  const r1 = await callWith(sockets[0], "GET", "/_as_seal_key", {}, "")
+  assert.equal(r1.status, 200)
+  assert.equal(r1.headers["content-type"], "text/plain; charset=utf-8")
+  const r2 = await callWith(sockets[0], "GET", "/_as_seal_key", {}, "")
+  assert.equal(r2.body, r1.body)
+  const pub = await crypto.subtle.importKey("spki", Buffer.from(r1.body, "base64"), OAEP, false, ["encrypt"])
+  const sealed = b64(await crypto.subtle.encrypt(OAEP, pub, new TextEncoder().encode("s3cret")))
+  const ok = await callWith(sockets[0], "POST", "/login", {}, JSON.stringify({ sealed }))
+  assert.deepEqual([ok.status, ok.body, got], [200, { ok: true }, ["s3cret"]])
+  const bad = await callWith(sockets[0], "POST", "/login", {}, JSON.stringify({ sealed: b64(new Uint8Array(384)) }))
+  assert.equal(bad.status, 400)
+  assert.equal(bad.body.error.code, "unseal_failed")
+  // Only GET: another method is an ordinary unknown route.
+  assert.equal((await callWith(sockets[0], "POST", "/_as_seal_key", {})).status, 404)
+  s.close()
+})
