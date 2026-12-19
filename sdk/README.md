@@ -64,7 +64,7 @@ A handler that throws produces `500 {"error": {"code": "handler_error", "message
 
 ### Sealed secrets
 
-A handler also gets `ctx.seal(secret)` and `ctx.unseal(sealed)`, so a secret crosses between the app and the agent's machine without entering the model's context or passing the relay in plaintext. RSA-OAEP with SHA-256 through WebCrypto here, stock openssl on the agent's side; the agents.md preamble gives the agent the commands. A secret is at most 318 bytes of UTF-8.
+A handler also gets `ctx.seal(secret)` and `ctx.unseal(sealed)`, so a secret crosses between the app and the agent's machine without entering the model's context or passing the relay in plaintext. RSA-OAEP (SHA-1, the OAEP that both OpenSSL and macOS's LibreSSL speak) through WebCrypto here, stock openssl on the agent's side; the agents.md preamble gives the agent the commands. A secret is at most 342 bytes of UTF-8.
 
 ```ts
 // To the agent: it sends its public key in the x-as-seal-to header.
@@ -74,7 +74,7 @@ A handler also gets `ctx.seal(secret)` and `ctx.unseal(sealed)`, so a secret cro
 ```
 
 - `ctx.seal(secret)` encrypts to the key in the call's `x-as-seal-to` header and returns base64. It rejects with a `SealError` whose `code` is `seal_required` (no header), `seal_key_invalid` (not an RSA key of 2048–8192 bits) or `seal_too_large`.
-- `ctx.unseal(sealed)` decrypts base64 sealed to this app's key, or rejects with `unseal_failed`. The SDK makes the key pair (RSA 3072) on the first `GET $BASE/_as_seal_key`, which it answers itself, and keeps it for the session object's life: after a restart the agent fetches the new one.
+- `ctx.unseal(sealed)` decrypts base64 sealed to this app's key, or rejects with `unseal_failed`. The SDK starts making the key pair (RSA 3072) in the background once `connect()` succeeds, answers `GET $BASE/_as_seal_key` itself (waiting for the key if it isn't ready), and keeps it for the session object's life: after a restart the agent fetches the new one.
 - A `SealError` has `status` (400) and `body` (`{error: {code, message}}`), so a handler can also return it.
 
 [protocol.md](../docs/protocol.md#sealed-secrets) has the agent's commands.

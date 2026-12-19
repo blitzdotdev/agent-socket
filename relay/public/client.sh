@@ -42,9 +42,8 @@ esac
 headers=(-H 'content-type: application/json' -H 'prefer: images=link')
 [ -n "${WHY:-}" ] && headers+=(-H "x-why: $WHY")
 
-# Sealed secrets: RSA-OAEP with SHA-256, one key per machine (delete it to rotate).
+# Sealed secrets: RSA-OAEP (SHA-1, the only OAEP LibreSSL has), one key per machine (delete it to rotate).
 key=$HOME/.agent-socket/seal.pem
-oaep=(-pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256)
 if [ -n "$seal_out" ]; then
   command -v openssl >/dev/null || { echo "--seal needs openssl" >&2; exit 1; }
   if [ ! -f "$key" ]; then
@@ -52,7 +51,7 @@ if [ -n "$seal_out" ]; then
     (umask 077 && openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$key" 2>/dev/null) \
       || { echo "couldn't make $key with openssl" >&2; exit 1; }
   fi
-  headers+=(-H "x-as-seal-to: $(openssl pkey -in "$key" -pubout -outform DER | openssl base64 -A)")
+  headers+=(-H "x-as-seal-to: $(openssl pkey -in "$key" -pubout -outform DER | openssl enc -base64 -A)")
 fi
 
 tmp=$(mktemp)
@@ -79,7 +78,7 @@ if [ -n "$seal_out" ]; then
   fi
   plain=$(mktemp "$(dirname "$seal_out")/.as-seal.XXXXXX")
   trap 'rm -f "$tmp" "$plain"' EXIT
-  printf '%s' "$sealed" | openssl base64 -d -A | openssl pkeyutl -decrypt -inkey "$key" "${oaep[@]}" > "$plain" 2>/dev/null \
+  printf '%s' "$sealed" | openssl enc -d -base64 -A | openssl pkeyutl -decrypt -inkey "$key" -pkeyopt rsa_padding_mode:oaep > "$plain" 2>/dev/null \
     || { echo "couldn't decrypt the sealed reply with $key" >&2; exit 1; }
   chmod 600 "$plain"
   mv "$plain" "$seal_out"

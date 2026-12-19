@@ -99,27 +99,26 @@ The relay reads these `Prefer` values: `respond-async` (Async calls), `return=li
 
 ### Sealed secrets
 
-A secret (a password, an API key, a session cookie) can cross between the app and the agent's machine without entering the model's context or passing the relay in plaintext. The agent is trusted (whoever holds the link can already call every tool); this keeps the secret out of the chat and the relay. Stock openssl on the agent's side, WebCrypto on the app's: RSA-OAEP with SHA-256 for both the hash and MGF1. Keys travel as base64 of SPKI DER, ciphertext as base64 (whitespace ignored). One RSA block, so a secret is at most 318 bytes of UTF-8 with a 3072-bit key (`modulus bytes − 66`; keys of 2048 to 8192 bits are accepted).
+A secret (a password, an API key, a session cookie) can cross between the app and the agent's machine without entering the model's context or passing the relay in plaintext. The agent is trusted (whoever holds the link can already call every tool); this keeps the secret out of the chat and the relay. Stock openssl on the agent's side, WebCrypto on the app's: RSA-OAEP with SHA-1 for both the hash and MGF1, openssl's `-pkeyopt rsa_padding_mode:oaep` with no digest options. That is the one OAEP both OpenSSL and LibreSSL (macOS's `openssl`) speak: LibreSSL's `pkeyutl` has no option to pick another hash. SHA-1's collision attacks don't weaken OAEP. Keys travel as base64 of SPKI DER, ciphertext as base64 (whitespace ignored). One RSA block, so a secret is at most 342 bytes of UTF-8 with a 3072-bit key (`modulus bytes − 42`; keys of 2048 to 8192 bits are accepted).
 
 **To the agent.** The agent keeps one key per machine, `~/.agent-socket/seal.pem` (mode 600; delete it to rotate), and sends its public key with the call in `x-as-seal-to` (an `x-` header, so the relay and `/mcp`'s `call` pass it on). A tool that returns a secret answers `{"sealed": "<base64>"}`; the agent decrypts it into a file and uses the file:
 
 ```sh
-OAEP="-pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256"   # bash; zsh: ${=OAEP}
 mkdir -p ~/.agent-socket && [ -f ~/.agent-socket/seal.pem ] || (umask 077 && openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out ~/.agent-socket/seal.pem)
-curl -s -X POST -H "x-as-seal-to: $(openssl pkey -in ~/.agent-socket/seal.pem -pubout -outform DER | openssl base64 -A)" $BASE/<path>   # → {"sealed": "…"}
-echo '<sealed>' | openssl base64 -d -A | openssl pkeyutl -decrypt -inkey ~/.agent-socket/seal.pem $OAEP > secret.txt
+curl -s -X POST -H "x-as-seal-to: $(openssl pkey -in ~/.agent-socket/seal.pem -pubout -outform DER | openssl enc -base64 -A)" $BASE/<path>   # → {"sealed": "…"}
+echo '<sealed>' | openssl enc -d -base64 -A | openssl pkeyutl -decrypt -inkey ~/.agent-socket/seal.pem -pkeyopt rsa_padding_mode:oaep > secret.txt
 ```
 
 `bash client.sh --seal secret.txt $BASE <path> [body]` does the same (it makes the key if missing) and prints only the file's path. In a handler, `ctx.seal(secret)` (SDK) encrypts to the caller's key. Without the header the SDK answers `400 seal_required`; a header that isn't an RSA key of 2048–8192 bits, `400 seal_key_invalid`; a longer secret, `400 seal_too_large` (all `{"error": {"code", "message"}}`).
 
-**From the agent.** The app has a key pair too, made by the SDK on the first `GET $BASE/_as_seal_key` (RSA-OAEP 3072, the private key not extractable) and kept for that `connect()`: a restarted app has a new one. The relay passes that request to the app like a tool call (it isn't in `tools.json`, and the relay keeps nothing); the SDK answers `200`, `text/plain`, the base64 SPKI. An app whose SDK doesn't have it (0.2.4 and earlier) answers `404`. The agent seals the secret's exact bytes, from a file, and sends the base64 where the tool takes it (`sealed`, by convention):
+**From the agent.** The app has a key pair too (RSA-OAEP 3072, the private key not extractable), which the SDK starts making in the background as `connect()` succeeds, so `GET $BASE/_as_seal_key` answers at once (a request while it is still being made waits for it), and keeps for that `connect()`: a restarted app has a new one. The relay passes that request to the app like a tool call (it isn't in `tools.json`, and the relay keeps nothing); the SDK answers `200`, `text/plain`, the base64 SPKI. An app whose SDK doesn't have it (0.2.4 and earlier) answers `404`. The agent seals the secret's exact bytes, from a file, and sends the base64 where the tool takes it (`sealed`, by convention):
 
 ```sh
-curl -s $BASE/_as_seal_key | openssl base64 -d -A | openssl pkey -pubin -inform DER -out app.pem
-openssl pkeyutl -encrypt -pubin -inkey app.pem $OAEP -in secret.txt | openssl base64 -A   # → the sealed value
+curl -s $BASE/_as_seal_key | openssl enc -d -base64 -A | openssl pkey -pubin -inform DER -out app.pem
+openssl pkeyutl -encrypt -pubin -inkey app.pem -pkeyopt rsa_padding_mode:oaep -in secret.txt | openssl enc -base64 -A   # → the sealed value
 ```
 
-The handler opens it with `ctx.unseal(sealed)`; one that doesn't decrypt with the app's current key (sealed to an earlier one, or not base64 or not UTF-8) is `400 unseal_failed`. The commands are tested with OpenSSL 3. macOS's own `openssl` is LibreSSL; if it refuses the OAEP options, use Homebrew's `openssl@3`.
+The handler opens it with `ctx.unseal(sealed)`; one that doesn't decrypt with the app's current key (sealed to an earlier one, or not base64 or not UTF-8) is `400 unseal_failed`. Every command and option here is in both OpenSSL's and LibreSSL's manuals (base64 through `enc -base64 -A`, which both document on its own); they are tested with OpenSSL 3.
 
 ### CSRF
 

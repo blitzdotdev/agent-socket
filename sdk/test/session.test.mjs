@@ -843,7 +843,7 @@ async function callWith(ws, method, path, headers, body = "{}") {
   return ws.frames.find((f) => f.type === "tool_reply" && f.id === id)
 }
 
-const OAEP = { name: "RSA-OAEP", hash: "SHA-256" }
+const OAEP = { name: "RSA-OAEP", hash: "SHA-1" }
 const b64 = (buf) => Buffer.from(buf).toString("base64")
 
 test("ctx.seal encrypts to the x-as-seal-to key; without one the call is 400 seal_required", async () => {
@@ -867,6 +867,7 @@ test("GET /_as_seal_key answers the app's key (one per session); ctx.unseal open
   reset(() => "ok")
   const got = []
   const s = await connect({ ...base, tools: [{ path: "/login", description: "", handler: async (ctx) => { got.push(await ctx.unseal(JSON.parse(ctx.body).sealed)); return { ok: true } } }] })
+  assert.ok(s.sealKeys.keys instanceof Promise, "connect() already started making the key pair")
   const r1 = await callWith(sockets[0], "GET", "/_as_seal_key", {}, "")
   assert.equal(r1.status, 200)
   assert.equal(r1.headers["content-type"], "text/plain; charset=utf-8")

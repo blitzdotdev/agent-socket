@@ -1,15 +1,16 @@
 // Sealed secrets: a secret crosses between the app and the agent's machine
 // encrypted, so it never enters the model's context or the relay in plaintext.
-// RSA-OAEP with SHA-256 (and MGF1-SHA-256), the scheme stock openssl speaks:
-//   openssl pkeyutl -decrypt|-encrypt … -pkeyopt rsa_padding_mode:oaep
-//     -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256
+// RSA-OAEP with SHA-1 (OAEP and MGF1), the one OAEP that both OpenSSL and
+// LibreSSL (macOS's openssl) speak: `openssl pkeyutl -decrypt|-encrypt …
+// -pkeyopt rsa_padding_mode:oaep`; LibreSSL has no option for another hash.
+// SHA-1's collisions don't weaken OAEP.
 // Keys travel as base64 SPKI DER (`openssl pkey -pubout -outform DER`), the
 // ciphertext as base64. WebCrypto only, so it runs in browsers, Workers and Node.
 //
 // To the agent: it sends its public key in the `x-as-seal-to` header and the
 // handler answers `{ sealed: await ctx.seal(secret) }`.
 // From the agent: it fetches the app's public key at `GET $BASE/_as_seal_key`
-// (answered by the SDK, from a key pair made on first use) and the handler
+// (answered by the SDK, from a key pair it starts making at connect) and the handler
 // reads `await ctx.unseal(sealed)`.
 
 /** Request header carrying the agent's public key (base64 SPKI DER). */
@@ -17,8 +18,8 @@ export const SEAL_HEADER = "x-as-seal-to"
 /** Reserved path where the SDK serves the app's public key (base64 SPKI DER, text/plain). */
 export const SEAL_KEY_PATH = "/_as_seal_key"
 
-const OAEP = { name: "RSA-OAEP", hash: "SHA-256" } as const
-const HASH_BYTES = 32
+const OAEP = { name: "RSA-OAEP", hash: "SHA-1" } as const
+const HASH_BYTES = 20
 const APP_KEY_BITS = 3072
 const MIN_KEY_BITS = 2048
 const MAX_KEY_BITS = 8192
@@ -66,7 +67,7 @@ function toBase64(bytes: ArrayBuffer): string {
   return btoa(bin)
 }
 
-/** The most UTF-8 bytes one RSA-OAEP-SHA-256 block holds for a key of this size (318 for 3072 bits). */
+/** The most UTF-8 bytes one RSA-OAEP (SHA-1) block holds for a key of this size (342 for 3072 bits). */
 export function maxSealBytes(modulusBits: number): number {
   return Math.floor(modulusBits / 8) - 2 * HASH_BYTES - 2
 }
@@ -74,7 +75,7 @@ export function maxSealBytes(modulusBits: number): number {
 /**
  * Encrypt `secret` to `publicKey` (base64 SPKI DER of an RSA key): base64
  * ciphertext that `openssl pkeyutl -decrypt` with the matching private key and
- * the OAEP/SHA-256 options turns back into the secret's UTF-8 bytes.
+ * `-pkeyopt rsa_padding_mode:oaep` turns back into the secret's UTF-8 bytes.
  */
 export async function sealTo(publicKey: string | undefined | null, secret: string): Promise<string> {
   if (typeof secret !== "string") throw new TypeError("seal: the secret must be a string")
@@ -106,8 +107,8 @@ export function sealKeyOf(headers: Record<string, string> | undefined): string |
 }
 
 /**
- * The app's key pair for secrets sealed to it, made on first use (RSA-OAEP
- * 3072, SHA-256). The private key can't be exported; it lives as long as this
+ * The app's key pair for secrets sealed to it (RSA-OAEP 3072, SHA-1), made
+ * once, on the first call. The private key can't be exported; it lives as long as this
  * object, so a restarted app has a new key and the agent fetches it again.
  */
 export class SealKeyPair {
@@ -137,7 +138,7 @@ export class SealKeyPair {
 
   /** Decrypt base64 ciphertext sealed to `publicKey()`; the result must be UTF-8. */
   async unseal(sealed: string): Promise<string> {
-    const fail = (why: string) => new SealError("unseal_failed", `${why} Seal it to the app's current key from GET $BASE${SEAL_KEY_PATH} (a new one after the app restarts), with RSA-OAEP SHA-256.`)
+    const fail = (why: string) => new SealError("unseal_failed", `${why} Seal it to the app's current key from GET $BASE${SEAL_KEY_PATH} (a new one after the app restarts), with RSA-OAEP (openssl's rsa_padding_mode:oaep).`)
     if (typeof sealed !== "string") throw fail("The sealed value must be a base64 string.")
     const data = fromBase64(sealed)
     if (!data) throw fail("The sealed value isn't base64.")

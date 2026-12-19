@@ -70,6 +70,8 @@ function fitResult(frame, kind, text) {
 export async function connect(opts) {
     const session = new SessionImpl(opts);
     const { resumed } = await session._connectAndRegister();
+    // Start the key pair for sealed secrets now; GET /_as_seal_key awaits the same promise.
+    void session.sealKeys.publicKey().catch(() => { });
     // Resumed from a saved secret: adopt the session's live tokens so a later
     // fallback to a fresh session can re-mint them.
     if (resumed)
@@ -180,7 +182,9 @@ class SessionImpl {
     // connect({ resume }) without resume.tasks: this instance doesn't know
     // which tasks the one before it still has.
     _reportTasks = true;
-    // The app's key pair for secrets agents seal to it (GET $BASE/_as_seal_key), made on first use.
+    // The app's key pair for secrets agents seal to it (GET $BASE/_as_seal_key). connect() starts
+    // making it in the background, so the key answers at once (RSA-3072 keygen can take
+    // seconds on a slow device, which would turn that call into a 202 task).
     sealKeys = new SealKeyPair();
     // updateTools calls run one at a time, in call order.
     toolsChain = Promise.resolve();
