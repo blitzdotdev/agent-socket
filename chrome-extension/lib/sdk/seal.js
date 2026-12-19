@@ -67,14 +67,8 @@ function toBase64(bytes) {
 export function maxSealBytes(modulusBits) {
     return Math.floor(modulusBits / 8) - 2 * HASH_BYTES - 2;
 }
-/**
- * Encrypt `secret` to `publicKey` (base64 SPKI DER of an RSA key): base64
- * ciphertext that `openssl pkeyutl -decrypt` with the matching private key and
- * `-pkeyopt rsa_padding_mode:oaep` turns back into the secret's UTF-8 bytes.
- */
-export async function sealTo(publicKey, secret) {
-    if (typeof secret !== "string")
-        throw new TypeError("seal: the secret must be a string");
+// The agent's key from x-as-seal-to, imported; SealError when missing or unusable.
+async function importSealKey(publicKey) {
     if (publicKey === undefined || publicKey === null || publicKey.trim() === "") {
         throw new SealError("seal_required", `This returns a secret, so it is only sent sealed: send your public key (base64 SPKI DER of an RSA key) in the ${SEAL_HEADER} header.`);
     }
@@ -90,13 +84,32 @@ export async function sealTo(publicKey, secret) {
     }
     const bits = key?.algorithm?.modulusLength ?? 0;
     if (!key || bits < MIN_KEY_BITS || bits > MAX_KEY_BITS) {
-        throw new SealError("seal_key_invalid", `The ${SEAL_HEADER} header must be the base64 SPKI DER of an RSA key of ${MIN_KEY_BITS}–${MAX_KEY_BITS} bits (openssl pkey -in key.pem -pubout -outform DER | openssl base64 -A).`);
+        throw new SealError("seal_key_invalid", `The ${SEAL_HEADER} header must be the base64 SPKI DER of an RSA key of ${MIN_KEY_BITS}–${MAX_KEY_BITS} bits (openssl pkey -in key.pem -pubout -outform DER | openssl enc -base64 -A).`);
     }
+    return { key, bits };
+}
+/**
+ * Check a key for sealTo() without sealing anything, e.g. before running work
+ * whose result will be sealed: rejects with the same SealError sealTo() would
+ * (`seal_required`, `seal_key_invalid`).
+ */
+export async function checkSealKey(publicKey) {
+    await importSealKey(publicKey);
+}
+/**
+ * Encrypt `secret` to `publicKey` (base64 SPKI DER of an RSA key): base64
+ * ciphertext that `openssl pkeyutl -decrypt` with the matching private key and
+ * `-pkeyopt rsa_padding_mode:oaep` turns back into the secret's UTF-8 bytes.
+ */
+export async function sealTo(publicKey, secret) {
+    if (typeof secret !== "string")
+        throw new TypeError("seal: the secret must be a string");
+    const { key, bits } = await importSealKey(publicKey);
     const data = new TextEncoder().encode(secret);
     const max = maxSealBytes(bits);
-    if (data.byteLength > max) {
-        throw new SealError("seal_too_large", `The secret is ${data.byteLength} bytes of UTF-8; a sealed secret holds at most ${max} (with a ${bits}-bit key).`);
-    }
+    // Not the secret's own length: that would tell its reader something about it.
+    if (data.byteLength > max)
+        throw new SealError("seal_too_large", `The secret is too long: a sealed secret holds at most ${max} bytes of UTF-8 (with a ${bits}-bit key).`);
     return toBase64(await subtle().encrypt(OAEP, key, data));
 }
 /** Read the agent's key from a call's headers (any case). */

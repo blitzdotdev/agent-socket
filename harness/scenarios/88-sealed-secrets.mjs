@@ -97,9 +97,9 @@ export default async function () {
     const pick = (re) => { const c = spans.find((x) => re.test(x)); if (!c) throw new Error(`no command matching ${re} in the preamble`); return c }
     const makeKey = pick(/^mkdir -p ~\/\.agent-socket/)
     const header = pick(/^x-as-seal-to: \$\(/).slice("x-as-seal-to: ".length)
-    const open = pick(/^echo <sealed> \|/)
-    const fetchKey = pick(/^curl -s \$BASE\/_as_seal_key/)
-    const sealCmd = pick(/^openssl pkeyutl -encrypt/)
+    const open = pick(/^\(umask 077; printf %s '<sealed>' \|/)
+    const fetchKey = pick(/^for i in .*\$BASE\/_as_seal_key/)
+    const sealCmd = pick(/^\(set -o pipefail; openssl pkeyutl -encrypt/)
     a.ok(!/rsa_oaep_md|rsa_mgf1_md/.test(bullet) && /rsa_padding_mode:oaep/.test(open) && /rsa_padding_mode:oaep/.test(sealCmd), "the preamble's recipe has only rsa_padding_mode:oaep (LibreSSL has no digest options)")
     const agentHome = fs.mkdtempSync(path.join(os.tmpdir(), "as-seal-preamble-"))
     // Async: the app answering $BASE/_as_seal_key runs in this process.
@@ -109,11 +109,17 @@ export default async function () {
     const pre = await fetch(`${base}/api_key`, { method: "POST", headers: { "x-as-seal-to": await sh(`printf %s "${header}"`) }, body: "{}" })
     await sh(open.replace("<sealed>", (await pre.json()).sealed))
     a.equal(fs.readFileSync(path.join(agentHome, "secret.txt"), "utf8"), SECRET, "preamble receive: header + open command give the secret in secret.txt")
+    a.equal((fs.statSync(path.join(agentHome, "secret.txt")).mode & 0o777).toString(8), "600", "preamble receive: secret.txt is mode 600")
+    a.ok(/delete it when done/.test(bullet), "the preamble says to delete the file when done")
     await sh(fetchKey)
     const preSealed = await sh(sealCmd)
     received = null
     const preLogin = await fetch(`${base}/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sealed: preSealed }) })
     a.ok(preLogin.status === 200 && received === SECRET, "preamble send: fetch-key + seal commands; ctx.unseal gives the secret", { status: preLogin.status })
+    fs.writeFileSync(path.join(agentHome, "secret.txt"), "x".repeat(343))
+    let tooLong = null
+    try { await sh(sealCmd) } catch (e) { tooLong = e }
+    a.ok(tooLong && tooLong.code !== 0, "preamble send: a file over 342 bytes makes the seal command fail", { stdout: tooLong?.stdout })
     fs.rmSync(agentHome, { recursive: true, force: true })
 
     // /mcp's call: the header passes; the reply has the sealed value, never the secret.

@@ -75,7 +75,9 @@ A handler also gets `ctx.seal(secret)` and `ctx.unseal(sealed)`, so a secret cro
 
 - `ctx.seal(secret)` encrypts to the key in the call's `x-as-seal-to` header and returns base64. It rejects with a `SealError` whose `code` is `seal_required` (no header), `seal_key_invalid` (not an RSA key of 2048–8192 bits) or `seal_too_large`.
 - `ctx.unseal(sealed)` decrypts base64 sealed to this app's key, or rejects with `unseal_failed`. The SDK starts making the key pair (RSA 3072) in the background once `connect()` succeeds, answers `GET $BASE/_as_seal_key` itself (waiting for the key if it isn't ready), and keeps it for the session object's life: after a restart the agent fetches the new one.
-- A `SealError` has `status` (400) and `body` (`{error: {code, message}}`), so a handler can also return it.
+- A `SealError` has `status` (400) and `body` (`{error: {code, message}}`), so a handler can also return it. `checkSealKey(ctx.headers["x-as-seal-to"])` checks the agent's key without sealing, before work whose result will be sealed.
+- A request with `x-as-seal-to` asks for the secret sealed: a tool that can return one should never answer it in plaintext then.
+- It keeps secrets out of the chat and out of a relay that only passes traffic on; a relay that rewrites traffic could swap in its own keys. Anyone with the link can send a sealed value again, the same trust as the link.
 
 [protocol.md](../docs/protocol.md#sealed-secrets) has the agent's commands.
 

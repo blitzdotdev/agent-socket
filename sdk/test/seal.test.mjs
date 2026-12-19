@@ -8,7 +8,7 @@ import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { SealError, SealKeyPair, maxSealBytes, sealTo } from "../dist/seal.js"
+import { SealError, SealKeyPair, checkSealKey, maxSealBytes, sealTo } from "../dist/seal.js"
 
 // The only OAEP option LibreSSL (macOS) has: SHA-1 for the hash and MGF1.
 const OAEP = ["-pkeyopt", "rsa_padding_mode:oaep"]
@@ -46,7 +46,8 @@ test("sealTo: 342 bytes of UTF-8 fit a 3072-bit key, 343 don't", async () => {
   const max = "é".repeat(171)  // 342 bytes
   assert.equal(openssl_decrypt(await sealTo(agentKey, max)), max)
   await rejectsWith(sealTo(agentKey, max + "a"), "seal_too_large")
-  await assert.rejects(sealTo(agentKey, max + "a"), /343 bytes .* at most 342/)
+  // The error names the limit, never the secret's own length.
+  await assert.rejects(sealTo(agentKey, max + "a"), (e) => /at most 342 bytes/.test(e.message) && !/343/.test(e.message))
 })
 
 test("sealTo: no key, a bad key, or a non-RSA key is a clear error", async () => {
@@ -59,6 +60,12 @@ test("sealTo: no key, a bad key, or a non-RSA key is a clear error", async () =>
   const small = ssl(["enc", "-base64", "-A"], ssl(["pkey", "-pubout", "-outform", "DER"], ssl(["genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:1024"]))).toString()
   await rejectsWith(sealTo(small, "s"), "seal_key_invalid")
   await assert.rejects(sealTo(agentKey, 42), TypeError)
+})
+
+test("checkSealKey: the same key checks as sealTo, without sealing", async () => {
+  await checkSealKey(agentKey)
+  await rejectsWith(checkSealKey(undefined), "seal_required")
+  await rejectsWith(checkSealKey("not base64!"), "seal_key_invalid")
 })
 
 test("SealKeyPair: the agent seals with openssl to the app's key; unseal gives the secret", async () => {
