@@ -1315,6 +1315,60 @@ async function main() {
       if (badFill.status !== 400 || badFill.json.error?.code !== "unseal_failed") throw new Error(`bad sealed: ${badFill.text}`)
       const both = await callSealed("/fill", { selector: "#pw-input", value: "x", sealed: "AAAA" })
       if (both.status !== 400 || both.json.error?.code !== "bad_input") throw new Error(`value + sealed: ${both.text}`)
+    })
+
+    await step("sealed secrets: the header alone seals; errors don't leak the value; a sealed fill isn't read back", async () => {
+      const token = await testPage.evaluate(() => document.querySelector("#api-token").value)
+      const key = { "x-as-seal-to": agentKey }
+      // A forgotten seal: true with the header still seals.
+      const noFlag = await callSealed("/eval", { code: "return document.querySelector('#api-token').value" }, key)
+      if (noFlag.status !== 200 || typeof noFlag.json.sealed !== "string" || noFlag.text.includes(token)) throw new Error(`header without seal: ${noFlag.text.slice(0, 200)}`)
+      if (ssl(["pkeyutl", "-decrypt", "-inkey", agentPem, ...OAEP], ssl(["enc", "-d", "-base64", "-A"], noFlag.json.sealed)).toString("utf8") !== token) throw new Error("header without seal: openssl gave something else")
+      const notBool = await callSealed("/eval", { code: "return 1", seal: "yes" }, key)
+      if (notBool.status !== 400 || notBool.json.error?.code !== "bad_input") throw new Error(`seal: "yes": ${notBool.text}`)
+      // A bad key is refused before the code runs.
+      const badKey = await callSealed("/eval", { code: "window.__sealRan2 = true; return 'x'", seal: true }, { "x-as-seal-to": "bm9wZQ==" })
+      if (badKey.json.error?.code !== "seal_key_invalid" || await testPage.evaluate(() => window.__sealRan2 === true)) throw new Error(`bad key ran the code: ${badKey.text}`)
+      // A sealed call whose code throws the value gets a generic message.
+      const threw = await callSealed("/eval", { code: "throw new Error(document.querySelector('#api-token').value)", seal: true }, key)
+      if (threw.status !== 500 || threw.json.error?.code !== "runtime_error" || threw.text.includes(token)) throw new Error(`throw: ${threw.text.slice(0, 200)}`)
+      const long = await callSealed("/eval", { code: "return 'x'.repeat(400)", seal: true }, key)
+      if (long.json.error?.code !== "seal_too_large" || /400/.test(long.json.error.message)) throw new Error(`too long names the length: ${long.text}`)
+
+      // Sealed fills into a text input, a contenteditable and the password field; the
+      // page then reflects values into attributes and text, as React does.
+      await testPage.evaluate(() => document.body.insertAdjacentHTML("beforeend", "<div id=ce-box><div id=ce contenteditable=true></div></div>"))
+      const appKey = await (await fetch(`${activeTokenBase}/_as_seal_key`)).text()
+      const appPem = path.join(sealDir, "app3.pem")
+      ssl(["pkey", "-pubin", "-inform", "DER", "-out", appPem], ssl(["enc", "-d", "-base64", "-A"], appKey))
+      const sealFor = (v) => ssl(["enc", "-base64", "-A"], ssl(["pkeyutl", "-encrypt", "-pubin", "-inkey", appPem, ...OAEP], Buffer.from(v))).toString()
+      const secrets = { "#name-input": `nm-${Math.random().toString(36).slice(2, 10)}`, "#ce": `ce-${Math.random().toString(36).slice(2, 10)}`, "#pw-input": `pw-${Math.random().toString(36).slice(2, 10)}` }
+      for (const [selector, v] of Object.entries(secrets)) {
+        const r = await callSealed("/fill", { selector, sealed: sealFor(v) })
+        if (r.status !== 200 || r.json.filled !== true) throw new Error(`fill ${selector}: ${r.text}`)
+      }
+      const typed = await testPage.evaluate(() => {
+        for (const id of ["#name-input", "#pw-input"]) { const el = document.querySelector(id); el.setAttribute("value", el.value) }
+        return [document.querySelector("#name-input").value, document.querySelector("#ce").textContent, document.querySelector("#pw-input").value]
+      })
+      if (typed.join() !== Object.values(secrets).join()) throw new Error("the fields don't hold the secrets")
+      const reads = [
+        await callTool("/dom_query", { selector: "#name-input, #pw-input, #ce, #ce-box", attrs: ["value", "id"] }),
+        await callTool("/get_html", {}),
+        await callTool("/get_html", { selector: "#ce" }),
+        await callTool("/get_text", {}),
+        await callTool("/get_text", { selector: "#ce-box" }),
+      ]
+      for (const r of reads) {
+        if (r.status !== 200) throw new Error(`read: ${r.status} ${r.text.slice(0, 200)}`)
+        for (const v of Object.values(secrets)) if (r.text.includes(v)) throw new Error(`a read showed a sealed value: ${r.text.slice(0, 300)}`)
+      }
+      if (!reads[0].text.includes("[hidden]") || !reads[4].text.includes("[hidden]")) throw new Error(`no [hidden] marker: ${reads[0].text.slice(0, 300)}`)
+      // The page itself is untouched, and a plain fill unmarks the field.
+      if (await testPage.evaluate(() => document.querySelector("#ce").textContent) !== secrets["#ce"]) throw new Error("masking changed the page")
+      await callTool("/fill", { selector: "#name-input", value: "Ada again" })
+      await testPage.evaluate(() => { const el = document.querySelector("#name-input"); el.setAttribute("value", el.value) })
+      if ((await callTool("/dom_query", { selector: "#name-input" })).text.includes("[hidden]") || await testPage.evaluate(() => document.querySelector("#name-input").hasAttribute("data-as-sealed"))) throw new Error("a plain fill didn't unmark the field")
       fs.rmSync(sealDir, { recursive: true, force: true })
     })
 

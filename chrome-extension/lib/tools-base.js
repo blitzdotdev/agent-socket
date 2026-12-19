@@ -6,7 +6,7 @@
 // With a site lock (`pinTab`), code only runs in the document the lock checked.
 
 import { normalizeLocalHost, validateProfile } from "./profiles.js"
-import { SEAL_HEADER, SealError } from "./sdk/index.js"
+import { SEAL_HEADER, SealError, checkSealKey } from "./sdk/index.js"
 
 // ── helpers ─────────────────────────────────────────────────────────
 
@@ -18,6 +18,12 @@ function parseBody(body) {
 function bad(msg, extra) {
   return { status: 400, body: { error: { code: "bad_input", message: msg, ...(extra ?? {}) } } }
 }
+
+// Reading back what a sealed /fill typed: /fill marks the field with
+// data-as-sealed, and /dom_query, /get_text and /get_html read such fields
+// (and password fields' value attribute) from a masked copy. Each page
+// function carries its own copy of the masking: they run in the page, apart.
+const MASKED = "[hidden]"
 
 // `e.response`: a ready error response, e.g. the site lock's 403.
 function runtimeError(e) {
@@ -227,19 +233,29 @@ export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusa
         properties: {
           code: { type: "string", description: "JS body. Last expression value is NOT returned automatically — use `return`." },
           timeout_ms: { type: "integer", minimum: 100, maximum: 30000, default: 5000 },
-          seal: { type: "boolean", default: false, description: "For a secret (a password, a token): the code must return a string of at most 342 bytes, and the reply is { sealed } encrypted to the public key in your x-as-seal-to header, so the secret never enters your context. See Secrets in agents.md." },
+          seal: { type: "boolean", default: false, description: "For a secret (a password, a token): the code must return a string of at most 342 bytes, and the reply is { sealed } encrypted to the public key in your x-as-seal-to header, so the secret never enters your context. Sending that header seals the result even without this flag. A failing sealed call returns only its error code. See Secrets in agents.md." },
         },
       },
       handler: async (ctx) => {
         const args = parseBody(ctx.body)
         if (typeof args.code !== "string") return bad("expected { code: string }")
         const timeoutMs = Math.min(Math.max(args.timeout_ms ?? 5000, 100), 30000)
-        const seal = args.seal === true
-        // Before the code runs: a seal without a key would only throw its result away.
-        if (seal && !ctx.headers?.[SEAL_HEADER]) return runtimeError(new SealError("seal_required", `seal: true needs your public key in the ${SEAL_HEADER} header (see Secrets in agents.md).`))
+        if (args.seal !== undefined && typeof args.seal !== "boolean") return bad("seal must be true or false")
+        // A key in x-as-seal-to asks for the result sealed, with or without seal: true:
+        // a forgotten flag must not send the secret in plaintext.
+        const key = ctx.headers?.[SEAL_HEADER]
+        const seal = args.seal === true || !!key
         try {
+          // Before the code runs: a seal without a usable key would only throw its result away.
+          if (seal) await checkSealKey(key)
           const r = await runPageCode(await target(), args.code, null, timeoutMs)
-          if (!seal || !(r && typeof r === "object" && r.ok === true)) return r
+          if (!seal) return r
+          if (!(r && typeof r === "object" && r.ok === true)) {
+            // The page's own error message could quote the value: keep only the code.
+            const failed = r && typeof r === "object" && typeof r.status === "number" ? r : { status: 500 }
+            const code = failed.body?.error?.code ?? "runtime_error"
+            return { status: failed.status, body: { error: { code, message: code === "csp_blocked_enable_user_scripts" ? CSP_HINT : "The code failed. With seal, its error message isn't returned (it could quote the secret): debug without seal, on data that isn't secret." } } }
+          }
           if (typeof r.value !== "string") {
             return { status: 400, body: { error: { code: "seal_not_string", message: `With seal: true the code must return a string; it returned ${r.value === null ? "null" : Array.isArray(r.value) ? "an array" : typeof r.value}.` } } }
           }
@@ -292,14 +308,25 @@ export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusa
           : ["href", "name", "type", "value", "aria-label", "role", "placeholder", "alt", "title"]
         const text_max = Math.min(Math.max(args.text_max ?? 200, 0), 5000)
         try {
-          const result = await execInPage(target, (selector, limit, attrs, textMax) => {
+          const result = await execInPage(target, (selector, limit, attrs, textMax, masked) => {
+            const SEALED = "[data-as-sealed], input[type=password]"
+            const mask = (root) => {
+              const c = root.cloneNode(true)
+              for (const s of [c, ...c.querySelectorAll(SEALED)]) {
+                if (!s.matches(SEALED)) continue
+                if (s.hasAttribute("value")) s.setAttribute("value", masked)
+                if (s.matches("[data-as-sealed]") && !(s instanceof HTMLInputElement)) s.textContent = masked
+              }
+              return c
+            }
             let nodes
             try { nodes = document.querySelectorAll(selector) }
             catch (e) { return { __err: `bad selector: ${e.message}` } }
             const total = nodes.length
             const out = []
             for (let i = 0; i < Math.min(nodes.length, limit); i++) {
-              const n = nodes[i]
+              const real = nodes[i]
+              const n = real.matches(SEALED) || real.querySelector(SEALED) ? mask(real) : real
               const a = {}
               for (const k of attrs) { const v = n.getAttribute(k); if (v != null) a[k] = v }
               out.push({
@@ -308,11 +335,11 @@ export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusa
                 classes: n.className && typeof n.className === "string" ? n.className : undefined,
                 attrs: Object.keys(a).length ? a : undefined,
                 text: ((n.textContent || "").replace(/\s+/g, " ").trim()).slice(0, textMax),
-                visible: !!(n.offsetParent || n === document.body),
+                visible: !!(real.offsetParent || real === document.body),
               })
             }
             return { total, truncated: total > limit, matches: out }
-          }, [args.selector, limit, attrs, text_max])
+          }, [args.selector, limit, attrs, text_max, MASKED])
           return result
         } catch (e) { return runtimeError(e) }
       },
@@ -399,6 +426,8 @@ export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusa
               el.dispatchEvent(ev)
               if (el.form) { try { el.form.requestSubmit ? el.form.requestSubmit() : el.form.submit() } catch {} }
             }
+            // Marks a sealed fill so the read tools mask it; a plain fill unmarks.
+            if (hideValue) el.setAttribute("data-as-sealed", ""); else el.removeAttribute("data-as-sealed")
             const filled = { filled: true, tag: el.tagName.toLowerCase(), input_type: el instanceof HTMLInputElement ? el.type : null }
             // A sealed value never comes back.
             return hideValue ? { ...filled, sealed: true } : { ...filled, value_now: el.value ?? el.textContent }
@@ -542,12 +571,19 @@ export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusa
         const args = parseBody(body)
         const max = Math.min(Math.max(args.max ?? 4000, 1), 200000)
         try {
-          const result = await execInPage(target, (selector, max) => {
+          const result = await execInPage(target, (selector, max, masked) => {
             const root = selector ? document.querySelector(selector) : document.body
             if (!root) return { text: null, reason: "no match" }
-            const text = (root.innerText || root.textContent || "").replace(/\n{3,}/g, "\n\n")
+            const SEALED = "[data-as-sealed]"
+            let from = root
+            if (root.matches(SEALED) || root.querySelector(SEALED)) {
+              // A detached copy has no layout, so its innerText is its textContent.
+              from = root.cloneNode(true)
+              for (const s of [from, ...from.querySelectorAll(SEALED)]) if (s.matches(SEALED) && !(s instanceof HTMLInputElement)) s.textContent = masked
+            }
+            const text = (from.innerText || from.textContent || "").replace(/\n{3,}/g, "\n\n")
             return { text: text.slice(0, max), truncated: text.length > max, length: text.length }
-          }, [args.selector ?? null, max])
+          }, [args.selector ?? null, max, MASKED])
           return result
         } catch (e) { return runtimeError(e) }
       },
@@ -568,12 +604,22 @@ export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusa
         const args = parseBody(body)
         const max = Math.min(Math.max(args.max ?? 8000, 1), 200000)
         try {
-          const result = await execInPage(target, (selector, max) => {
+          const result = await execInPage(target, (selector, max, masked) => {
             const root = selector ? document.querySelector(selector) : document.documentElement
             if (!root) return { html: null, reason: "no match" }
-            const h = root.outerHTML
+            const SEALED = "[data-as-sealed], input[type=password]"
+            let from = root
+            if (root.matches(SEALED) || root.querySelector(SEALED)) {
+              from = root.cloneNode(true)
+              for (const s of [from, ...from.querySelectorAll(SEALED)]) {
+                if (!s.matches(SEALED)) continue
+                if (s.hasAttribute("value")) s.setAttribute("value", masked)
+                if (s.matches("[data-as-sealed]") && !(s instanceof HTMLInputElement)) s.textContent = masked
+              }
+            }
+            const h = from.outerHTML
             return { html: h.slice(0, max), truncated: h.length > max, length: h.length }
-          }, [args.selector ?? null, max])
+          }, [args.selector ?? null, max, MASKED])
           return result
         } catch (e) { return runtimeError(e) }
       },
