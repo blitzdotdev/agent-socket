@@ -38,6 +38,10 @@ const LOCATOR_KEYS = new Set([
 // Values under these keys are masked even at the full level.
 const SECRET_KEY = /pass(word|wd|code)?$|secret|token|otp|^pin$|cvv|cvc|card.?number/i
 
+// A sealed secret (/eval seal: true, /fill sealed, any `sealed` value): the
+// log keeps this marker, never the ciphertext, at every level.
+export const SEALED = "[sealed]"
+
 const LOCATOR_MAX = 120
 const EVAL_SUMMARY_MAX = 200
 const REPLY_MAX = 1000
@@ -80,7 +84,8 @@ function shrinkValue(v, max) {
 function maskSummaryArgs(args, path) {
   const out = {}
   for (const [k, v] of Object.entries(args)) {
-    if (path === "/eval" && k === "code" && typeof v === "string") out[k] = trunc(v, EVAL_SUMMARY_MAX)
+    if (k === "sealed" && v === SEALED) out[k] = SEALED
+    else if (path === "/eval" && k === "code" && typeof v === "string") out[k] = trunc(v, EVAL_SUMMARY_MAX)
     else if (LOCATOR_KEYS.has(k) && !SECRET_KEY.test(k)) out[k] = typeof v === "string" ? trunc(v, LOCATOR_MAX) : shrinkValue(v, LOCATOR_MAX)
     else if (typeof v === "string") out[k] = chars(v)
     else if (typeof v === "boolean" || v == null) out[k] = v
@@ -99,7 +104,12 @@ function maskSecrets(v, password) {
 }
 
 // A short one-line description of the call, for the list.
-function summaryLine(path, args, reply, level, password, hide) {
+function summaryLine(path, args, reply, level, password, hide, sealed) {
+  const line = summaryText(path, args, reply, level, password, hide)
+  return sealed ? `${line} ${SEALED}` : line
+}
+
+function summaryText(path, args, reply, level, password, hide) {
   const tool = path.replace(/^\//, "")
   if (level === "minimal") return tool
   const b = reply.body && typeof reply.body === "object" ? reply.body : {}
@@ -110,7 +120,7 @@ function summaryLine(path, args, reply, level, password, hide) {
       if (b.clicked && b.text) return `click "${trunc(oneLine(b.text), 60)}"`
       return `click ${sel}${b.clicked === false && b.reason ? ` (${trunc(b.reason, 60)})` : ""}`
     case "/fill":
-      return `fill ${sel} ${typeof args.value === "string" ? typed(args.value) : ""}${args.submit ? " and submit" : ""}`.replace(/\s+$/, "")
+      return [`fill ${sel}`, typeof args.value === "string" ? typed(args.value) : "", args.submit ? "and submit" : ""].filter(Boolean).join(" ")
     case "/navigate": return `navigate ${typeof args.url === "string" ? trunc(args.url, 100) : ""}`.trim()
     case "/eval": return `eval: ${typeof args.code === "string" ? trunc(oneLine(args.code), 80) : ""}`
     case "/wait_for": return `wait_for ${sel}${args.absent ? " (gone)" : ""}`
@@ -125,6 +135,7 @@ function summaryLine(path, args, reply, level, password, hide) {
   // Generic: the locator args, then the size of the rest.
   const parts = []
   for (const [k, v] of Object.entries(args)) {
+    if (k === "sealed") continue  // the line ends with the marker
     if (LOCATOR_KEYS.has(k) && !SECRET_KEY.test(k) && (typeof v === "string" || typeof v === "number" || typeof v === "boolean")) {
       parts.push(k === "selector" ? sel : `${k}=${trunc(oneLine(String(v)), 40)}`)
     } else if (typeof v === "string") parts.push(level === "full" && !SECRET_KEY.test(k) ? `${k}="${trunc(oneLine(v), 40)}"` : `${k}: ${v.length} chars`)
@@ -158,13 +169,19 @@ export function describeCall({ method = "POST", path, args = {}, result, status,
     ? { status: 500, body: { error: { code: "handler_error", message: String(error?.message ?? error) } } }
     : replyOf(result)
   if (status != null) reply.status = status
+  // Sealed values, sent or answered: only the marker is kept.
+  const sealedArg = typeof args.sealed === "string"
+  if (sealedArg) args = { ...args, sealed: SEALED }
+  const sealedReply = !!reply.body && typeof reply.body === "object" && typeof reply.body.sealed === "string"
+  if (sealedReply) reply.body = { ...reply.body, sealed: SEALED }
+  const sealed = sealedArg || sealedReply || (path === "/eval" && args.seal === true)
   const type = path === "/fill" ? filledType(reply.body) : null
   const password = type === "password"
   const hide = path === "/fill" && (type === undefined || password)
   const out = {
     tool: path.replace(/^\//, ""),
     method: String(method).toUpperCase(),
-    summary: summaryLine(path, args, reply, level, password, hide),
+    summary: summaryLine(path, args, reply, level, password, hide, sealed),
     status: reply.status,
     error: errorCodeOf(reply.body),
   }

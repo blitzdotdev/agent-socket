@@ -6,6 +6,7 @@
 // With a site lock (`pinTab`), code only runs in the document the lock checked.
 
 import { normalizeLocalHost, validateProfile } from "./profiles.js"
+import { SEAL_HEADER, SealError } from "./sdk/index.js"
 
 // ── helpers ─────────────────────────────────────────────────────────
 
@@ -21,6 +22,7 @@ function bad(msg, extra) {
 // `e.response`: a ready error response, e.g. the site lock's 403.
 function runtimeError(e) {
   if (e?.response) return e.response
+  if (e instanceof SealError) return { status: e.status, body: e.body }
   // The document a call was pinned to is gone: the tab navigated meanwhile.
   if (/^No document with id/.test(e?.message ?? "")) {
     return { status: 409, body: { error: { code: "page_changed", message: "The tab navigated as this call started, so nothing ran. Call again (or /page_info to see where it went)." } } }
@@ -225,13 +227,24 @@ export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusa
         properties: {
           code: { type: "string", description: "JS body. Last expression value is NOT returned automatically — use `return`." },
           timeout_ms: { type: "integer", minimum: 100, maximum: 30000, default: 5000 },
+          seal: { type: "boolean", default: false, description: "For a secret (a password, a token): the code must return a string of at most 318 bytes, and the reply is { sealed } encrypted to the public key in your x-as-seal-to header, so the secret never enters your context. See Secrets in agents.md." },
         },
       },
-      handler: async ({ body }) => {
-        const args = parseBody(body)
+      handler: async (ctx) => {
+        const args = parseBody(ctx.body)
         if (typeof args.code !== "string") return bad("expected { code: string }")
         const timeoutMs = Math.min(Math.max(args.timeout_ms ?? 5000, 100), 30000)
-        try { return await runPageCode(await target(), args.code, null, timeoutMs) } catch (e) { return runtimeError(e) }
+        const seal = args.seal === true
+        // Before the code runs: a seal without a key would only throw its result away.
+        if (seal && !ctx.headers?.[SEAL_HEADER]) return runtimeError(new SealError("seal_required", `seal: true needs your public key in the ${SEAL_HEADER} header (see Secrets in agents.md).`))
+        try {
+          const r = await runPageCode(await target(), args.code, null, timeoutMs)
+          if (!seal || !(r && typeof r === "object" && r.ok === true)) return r
+          if (typeof r.value !== "string") {
+            return { status: 400, body: { error: { code: "seal_not_string", message: `With seal: true the code must return a string; it returned ${r.value === null ? "null" : Array.isArray(r.value) ? "an array" : typeof r.value}.` } } }
+          }
+          return { sealed: await ctx.seal(r.value) }
+        } catch (e) { return runtimeError(e) }
       },
     },
 
@@ -342,24 +355,27 @@ export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusa
     // ── 5. Fill (input/textarea/contenteditable) ────────────────────
     {
       path: "/fill",
-      description: "Fill a text input, textarea, or contenteditable. Dispatches input+change events so React/Vue see it. Replaces existing value unless append:true.",
+      description: "Fill a text input, textarea, or contenteditable. Dispatches input+change events so React/Vue see it. Replaces existing value unless append:true. For a secret, send `sealed` (sealed to GET $BASE/_as_seal_key, see Secrets in agents.md) instead of `value`: the extension types the plaintext and never returns or logs it.",
       input_schema: {
         type: "object",
-        required: ["selector", "value"],
+        required: ["selector"],
         properties: {
           selector: { type: "string" },
-          value: { type: "string" },
+          value: { type: "string", description: "The text to type. Give this or `sealed`." },
+          sealed: { type: "string", description: "The text sealed to this session's key (base64 RSA-OAEP SHA-256 from GET $BASE/_as_seal_key): typed as plaintext, never returned or logged." },
           append: { type: "boolean", default: false },
           submit: { type: "boolean", default: false, description: "Press Enter after filling." },
         },
       },
-      handler: async ({ body }) => {
-        const args = parseBody(body)
-        if (typeof args.selector !== "string" || typeof args.value !== "string") {
-          return bad("expected { selector: string, value: string }")
+      handler: async (ctx) => {
+        const args = parseBody(ctx.body)
+        const sealed = args.sealed !== undefined
+        if (typeof args.selector !== "string" || (sealed ? typeof args.sealed !== "string" || args.value !== undefined : typeof args.value !== "string")) {
+          return bad("expected { selector: string, value: string } or { selector: string, sealed: string }")
         }
         try {
-          const result = await execInPage(target, (selector, value, append, submit) => {
+          const value = sealed ? await ctx.unseal(args.sealed) : args.value
+          const result = await execInPage(target, (selector, value, append, submit, hideValue) => {
             const el = document.querySelector(selector)
             if (!el) return { filled: false, reason: "no match" }
             try { el.scrollIntoView({ block: "center", behavior: "instant" }) } catch {}
@@ -383,8 +399,10 @@ export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusa
               el.dispatchEvent(ev)
               if (el.form) { try { el.form.requestSubmit ? el.form.requestSubmit() : el.form.submit() } catch {} }
             }
-            return { filled: true, tag: el.tagName.toLowerCase(), input_type: el instanceof HTMLInputElement ? el.type : null, value_now: el.value ?? el.textContent }
-          }, [args.selector, args.value, !!args.append, !!args.submit])
+            const filled = { filled: true, tag: el.tagName.toLowerCase(), input_type: el instanceof HTMLInputElement ? el.type : null }
+            // A sealed value never comes back.
+            return hideValue ? { ...filled, sealed: true } : { ...filled, value_now: el.value ?? el.textContent }
+          }, [args.selector, value, !!args.append, !!args.submit, sealed])
           return result
         } catch (e) { return runtimeError(e) }
       },

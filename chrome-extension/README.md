@@ -58,6 +58,8 @@ How much is kept is the **Activity log detail** setting:
   hidden.
 - **Tool + result only**: the tool, status and timing.
 
+At every level a sealed secret (`/eval` with `seal: true`, `/fill` with `sealed`, any `sealed` value) is recorded as `[sealed]`, never its value or ciphertext.
+
 The session URL, token and resume secret are never logged; entries carry the
 session id (the public part) to group them. The pure formatting and storage
 code is `lib/activity.js`.
@@ -123,11 +125,11 @@ connection events (drops, close codes, resumes), kept in memory only.
 
 | Path | What it does |
 | --- | --- |
-| `POST /eval` | Run arbitrary JS in the page's main world. The escape hatch — use this first on unfamiliar sites to find selectors. |
+| `POST /eval` | Run arbitrary JS in the page's main world. The escape hatch — use this first on unfamiliar sites to find selectors. With `seal: true`, the returned string comes back sealed (below). |
 | `POST /page_info` | URL, title, host, viewport, scroll position, short text excerpt; `session_ends_at` and `allowed_origins`. |
 | `POST /dom_query` | `querySelectorAll`, returns tag/id/classes/text/attrs of matches. |
 | `POST /click` | Click first element matching a selector. |
-| `POST /fill` | Fill an `<input>` / `<textarea>` / `contenteditable`. Dispatches input+change so React/Vue notice. |
+| `POST /fill` | Fill an `<input>` / `<textarea>` / `contenteditable`. Dispatches input+change so React/Vue notice. Takes `sealed` instead of `value` for a secret (below). |
 | `POST /wait_for` | Poll a selector until present (or absent), with timeout. |
 | `POST /navigate` | Navigate the connected tab to an http(s) URL; refuses sites outside the allowed set (403 `origin_not_allowed`, and the user gets a one-click **Allow** that opens the page) and local/private-network hosts. Waits for load by default. |
 | `POST /scroll` | Scroll into view by selector, or to absolute/relative pixels. |
@@ -138,6 +140,12 @@ connection events (drops, close codes, resumes), kept in memory only.
 | `POST /registry_search` | Search the shared registry (hosts, notes, tool names/descriptions); compact hits. |
 | `POST /registry_get` | A site's approved registry profile: notes + tool list (code only with `include_code: true`). Defaults to the tab's host. |
 | `POST /registry_submit` | Send `{ host, notes, tools }` to the registry as a submission (validated locally first); pending maintainer review. |
+
+**Sealed secrets.** A secret on the page (a token, an API key) or one the AI types (a password) can cross between the tab and the AI's machine without entering the AI's context or passing the relay in plaintext ([protocol.md, Sealed secrets](../docs/protocol.md#sealed-secrets); the agents.md preamble gives the openssl commands).
+
+- `/eval` with `"seal": true` and the AI's public key in the `x-as-seal-to` header: the code must return a string of at most 318 bytes, and the reply is `{ sealed }`, encrypted to that key. No key: `400 seal_required` and the code doesn't run. A value that isn't a string: `400 seal_not_string`; too long: `400 seal_too_large`; a bad key: `400 seal_key_invalid`. There is no extra prompt: the AI could already read the page with `/eval`, and this only keeps the value out of the chat.
+- `/fill` with `{ selector, sealed }`: `sealed` is the text encrypted to the session's key (`GET <link>/_as_seal_key`, made by the SDK on first use and kept in memory until the session ends). The extension decrypts it and types it; the reply says `sealed: true` and has no `value_now`. A value that doesn't decrypt: `400 unseal_failed`.
+- The activity log, the popup's card included, records `[sealed]` for both, at every detail level, never the value or the ciphertext.
 
 **Site-specific tools** come from two places:
 
