@@ -365,11 +365,14 @@ async function answerApp(m: Rpc, app: App): Promise<object> {
       // created: also the id of a listen made before the page's first event (after 0).
       const { events, took } = await stub.wake(app.host, after, made, created)
       const waited = Date.now() - created
+      const shape = (status: "working" | "completed", extra: object) => rpcResult(id, { resultType: "complete", ...taskShape(taskId, created, status, LISTEN_TTL_MS, extra) })
       if (!events) {
         note(app, m, { step: "listen_end", detail: "task", outcome: "session_ended", ms: waited })
-        return rpcError(id, -32602, `this listen task's session ended: open ${app.man.title} again`)
+        // Completed, not an error: a client's background poller (claude.ai's) treats an error as retryable and
+        // kept polling an ended session's task every 30 s; a completed task with an error result ends its polling.
+        const ended = `${app.man.title}'s session ended (its card was closed long ago, or never opened). Call ${app.man.open.name} again to show a fresh card.`
+        return shape("completed", { statusMessage: "The app's session ended", result: { content: [text(ended)], isError: true, structuredContent: { events: [], ended: true } } })
       }
-      const shape = (status: "working" | "completed", extra: object) => rpcResult(id, { resultType: "complete", ...taskShape(taskId, created, status, LISTEN_TTL_MS, extra) })
       if (events.length) {
         // Recorded at the poll that took them; later polls return the same events. A replacement is recorded by the newer listen.
         if (took) note(app, m, woken("task", events, waited))
