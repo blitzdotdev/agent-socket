@@ -899,7 +899,8 @@ test("a resume with over 100 running tasks and an unconfirmed result names the r
   const tasks = sockets[1].frames[0].tasks
   assert.equal(tasks.length, 100)
   assert.deepEqual([...tasks].sort(), Array.from({ length: 100 }, (_, i) => `t${i + 2}`).sort(), "every running task is named; the unconfirmed result is the one cut")
-  // The result itself is still sent again after the resume.
+  // The SDK still sends the result again; a real relay has already ended t1 as task_lost by then
+  // (it wasn't named), so past 100 outstanding tasks a result finished offline is lost (session.ts says so).
   assert.ok(sockets[1].frames.some((f) => f.type === "task_complete" && f.taskId === "t1"))
   s.close()
 })

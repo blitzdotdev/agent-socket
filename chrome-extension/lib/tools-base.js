@@ -641,8 +641,10 @@ export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusa
               }
               return c
             }
-            // A copy has no layout, so its innerText is its textContent.
-            const from = view(root)
+            // A copy has no layout, so its innerText is its textContent (script source, hidden text, no line
+            // breaks): copy only when a sealed field is involved. A password field has no text to hide here.
+            const sealed = "[data-as-sealed]"
+            const from = root.closest(sealed) || root.querySelector(sealed) ? view(root) : root
             const text = (from.innerText || from.textContent || "").replace(/\n{3,}/g, "\n\n")
             return { text: text.slice(0, max), truncated: text.length > max, length: text.length }
           }, [args.selector ?? null, max, MASKED])

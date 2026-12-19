@@ -276,8 +276,11 @@ class SessionImpl implements Session {
           type: "resume", sessionId: this._sessionId, secret: this._resumeSecret, ...registration, revokeTokens: [...this.pendingRevokes],
           // The relay reads at most MAX_REPORTED of each: the newest.
           calls: [...this.runningCalls, ...this.heldReplies.keys()].slice(-MAX_REPORTED),
-          // Running tasks last, so a cut drops unconfirmed results (sent again below
-          // anyway) before tasks that would otherwise end as task_lost.
+          // Running tasks last, so past MAX_REPORTED a cut drops unconfirmed results
+          // first. The relay then ends a dropped one as task_lost before its resent
+          // result arrives: fine for a result that reached the relay before the
+          // drop, lost for one finished while disconnected. Only past 100
+          // outstanding tasks; running tasks are never the ones cut.
           ...(this._reportTasks ? { tasks: [...this.sentResults.keys(), ...this.runningTasks].slice(-MAX_REPORTED) } : {}),
         }
         : { type: "register", ...registration })
