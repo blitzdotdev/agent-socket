@@ -1366,6 +1366,30 @@ async function main() {
       if (!reads[0].text.includes("[hidden]") || !reads[4].text.includes("[hidden]")) throw new Error(`no [hidden] marker: ${reads[0].text.slice(0, 300)}`)
       // The page itself is untouched, and a plain fill unmarks the field.
       if (await testPage.evaluate(() => document.querySelector("#ce").textContent) !== secrets["#ce"]) throw new Error("masking changed the page")
+
+      // A rich editor puts the typed text in an inner <p>: every read aimed at that
+      // <p>, and the activity log at Full detail, still shows only [hidden].
+      await setLevel("full")
+      await testPage.evaluate(() => document.body.insertAdjacentHTML("beforeend", "<div id=ce2 contenteditable=true></div>"))
+      const inner = `in-${Math.random().toString(36).slice(2, 10)}`
+      const r2 = await callSealed("/fill", { selector: "#ce2", sealed: sealFor(inner) })
+      if (r2.status !== 200) throw new Error(`fill #ce2: ${r2.text}`)
+      await testPage.evaluate(() => { const ce = document.querySelector("#ce2"); ce.innerHTML = `<p id=ce2p>${ce.textContent}</p>` })
+      const innerReads = [
+        await callTool("/click", { selector: "#ce2p" }),
+        await callTool("/wait_for", { selector: "#ce2p" }),
+        await callTool("/dom_query", { selector: "#ce2p, #ce2", attrs: ["id"] }),
+        await callTool("/get_text", { selector: "#ce2p" }),
+        await callTool("/get_html", { selector: "#ce2p" }),
+      ]
+      for (const r of innerReads) {
+        if (r.status !== 200 || r.text.includes(inner)) throw new Error(`a read of the inner <p> showed the value: ${r.status} ${r.text.slice(0, 300)}`)
+        if (!r.text.includes("[hidden]")) throw new Error(`no [hidden] marker: ${r.text.slice(0, 300)}`)
+      }
+      const logged = JSON.stringify(await actEntries())
+      if (logged.includes(inner) || Object.values(secrets).some((v) => logged.includes(v))) throw new Error("the activity log kept a sealed value")
+      if (!callsOf(await actEntries(), "click").some((e) => e.summary === 'click "[hidden]"')) throw new Error("the click's log line isn't masked")
+      await setLevel("summary")
       await callTool("/fill", { selector: "#name-input", value: "Ada again" })
       await testPage.evaluate(() => { const el = document.querySelector("#name-input"); el.setAttribute("value", el.value) })
       if ((await callTool("/dom_query", { selector: "#name-input" })).text.includes("[hidden]") || await testPage.evaluate(() => document.querySelector("#name-input").hasAttribute("data-as-sealed"))) throw new Error("a plain fill didn't unmark the field")

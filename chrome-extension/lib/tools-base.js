@@ -20,9 +20,10 @@ function bad(msg, extra) {
 }
 
 // Reading back what a sealed /fill typed: /fill marks the field with
-// data-as-sealed, and /dom_query, /get_text and /get_html read such fields
-// (and password fields' value attribute) from a masked copy. Each page
-// function carries its own copy of the masking: they run in the page, apart.
+// data-as-sealed, and /dom_query, /get_text, /get_html, /click and /wait_for
+// read such fields, anything inside them, and password fields' value
+// attribute from a masked copy (view()). Each page function carries its own
+// copy of view(): they run in the page, apart, and MV3 allows no eval to share it.
 const MASKED = "[hidden]"
 
 // `e.response`: a ready error response, e.g. the site lock's 403.
@@ -309,13 +310,22 @@ export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusa
         const text_max = Math.min(Math.max(args.text_max ?? 200, 0), 5000)
         try {
           const result = await execInPage(target, (selector, limit, attrs, textMax, masked) => {
-            const SEALED = "[data-as-sealed], input[type=password]"
-            const mask = (root) => {
-              const c = root.cloneNode(true)
-              for (const s of [c, ...c.querySelectorAll(SEALED)]) {
-                if (!s.matches(SEALED)) continue
+            // view(el): el itself, or a copy with sealed fills and password values masked.
+            // Inside a sealed field (its inner <p>, say), the copy holds only the marker.
+            const view = (el) => {
+              const S = "[data-as-sealed]", H = "[data-as-sealed], input[type=password]"
+              if (el.parentElement?.closest(S)) {
+                const c = el.cloneNode(false)
+                c.textContent = masked
+                if (c.hasAttribute("value")) c.setAttribute("value", masked)
+                return c
+              }
+              if (!el.matches(H) && !el.querySelector(H)) return el
+              const c = el.cloneNode(true)
+              for (const s of [c, ...c.querySelectorAll(H)]) {
+                if (!s.matches(H)) continue
                 if (s.hasAttribute("value")) s.setAttribute("value", masked)
-                if (s.matches("[data-as-sealed]") && !(s instanceof HTMLInputElement)) s.textContent = masked
+                if (s.matches(S) && !(s instanceof HTMLInputElement)) s.textContent = masked
               }
               return c
             }
@@ -326,7 +336,7 @@ export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusa
             const out = []
             for (let i = 0; i < Math.min(nodes.length, limit); i++) {
               const real = nodes[i]
-              const n = real.matches(SEALED) || real.querySelector(SEALED) ? mask(real) : real
+              const n = view(real)
               const a = {}
               for (const k of attrs) { const v = n.getAttribute(k); if (v != null) a[k] = v }
               out.push({
@@ -361,7 +371,26 @@ export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusa
         const args = parseBody(body)
         if (typeof args.selector !== "string") return bad("expected { selector: string }")
         try {
-          const result = await execInPage(target, (selector, nth) => {
+          const result = await execInPage(target, (selector, nth, masked) => {
+            // view(el): el itself, or a copy with sealed fills and password values masked.
+            // Inside a sealed field (its inner <p>, say), the copy holds only the marker.
+            const view = (el) => {
+              const S = "[data-as-sealed]", H = "[data-as-sealed], input[type=password]"
+              if (el.parentElement?.closest(S)) {
+                const c = el.cloneNode(false)
+                c.textContent = masked
+                if (c.hasAttribute("value")) c.setAttribute("value", masked)
+                return c
+              }
+              if (!el.matches(H) && !el.querySelector(H)) return el
+              const c = el.cloneNode(true)
+              for (const s of [c, ...c.querySelectorAll(H)]) {
+                if (!s.matches(H)) continue
+                if (s.hasAttribute("value")) s.setAttribute("value", masked)
+                if (s.matches(S) && !(s instanceof HTMLInputElement)) s.textContent = masked
+              }
+              return c
+            }
             const nodes = document.querySelectorAll(selector)
             if (nodes.length <= nth) return { clicked: false, reason: `only ${nodes.length} matches for selector` }
             const el = nodes[nth]
@@ -370,10 +399,10 @@ export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusa
             return {
               clicked: true,
               tag: el.tagName.toLowerCase(),
-              text: (el.textContent || "").trim().slice(0, 80),
+              text: (view(el).textContent || "").trim().slice(0, 80),
               url_after: location.href,
             }
-          }, [args.selector, args.nth ?? 0])
+          }, [args.selector, args.nth ?? 0, MASKED])
           return result
         } catch (e) { return runtimeError(e) }
       },
@@ -456,7 +485,26 @@ export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusa
         const timeoutMs = Math.min(Math.max(args.timeout_ms ?? 5000, 100), 30000)
         const absent = !!args.absent
         try {
-          const result = await execInPage(target, async (selector, timeoutMs, absent) => {
+          const result = await execInPage(target, async (selector, timeoutMs, absent, masked) => {
+            // view(el): el itself, or a copy with sealed fills and password values masked.
+            // Inside a sealed field (its inner <p>, say), the copy holds only the marker.
+            const view = (el) => {
+              const S = "[data-as-sealed]", H = "[data-as-sealed], input[type=password]"
+              if (el.parentElement?.closest(S)) {
+                const c = el.cloneNode(false)
+                c.textContent = masked
+                if (c.hasAttribute("value")) c.setAttribute("value", masked)
+                return c
+              }
+              if (!el.matches(H) && !el.querySelector(H)) return el
+              const c = el.cloneNode(true)
+              for (const s of [c, ...c.querySelectorAll(H)]) {
+                if (!s.matches(H)) continue
+                if (s.hasAttribute("value")) s.setAttribute("value", masked)
+                if (s.matches(S) && !(s instanceof HTMLInputElement)) s.textContent = masked
+              }
+              return c
+            }
             const deadline = Date.now() + timeoutMs
             while (Date.now() < deadline) {
               const el = document.querySelector(selector)
@@ -464,13 +512,13 @@ export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusa
                 return {
                   found: !absent,
                   elapsed_ms: timeoutMs - (deadline - Date.now()),
-                  text: el ? (el.textContent || "").trim().slice(0, 200) : null,
+                  text: el ? (view(el).textContent || "").trim().slice(0, 200) : null,
                 }
               }
               await new Promise((r) => setTimeout(r, 50))
             }
             return { found: !absent ? false : true, timed_out: true, elapsed_ms: timeoutMs }
-          }, [args.selector, timeoutMs, absent])
+          }, [args.selector, timeoutMs, absent, MASKED])
           return result
         } catch (e) { return runtimeError(e) }
       },
@@ -574,13 +622,27 @@ export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusa
           const result = await execInPage(target, (selector, max, masked) => {
             const root = selector ? document.querySelector(selector) : document.body
             if (!root) return { text: null, reason: "no match" }
-            const SEALED = "[data-as-sealed]"
-            let from = root
-            if (root.matches(SEALED) || root.querySelector(SEALED)) {
-              // A detached copy has no layout, so its innerText is its textContent.
-              from = root.cloneNode(true)
-              for (const s of [from, ...from.querySelectorAll(SEALED)]) if (s.matches(SEALED) && !(s instanceof HTMLInputElement)) s.textContent = masked
+            // view(el): el itself, or a copy with sealed fills and password values masked.
+            // Inside a sealed field (its inner <p>, say), the copy holds only the marker.
+            const view = (el) => {
+              const S = "[data-as-sealed]", H = "[data-as-sealed], input[type=password]"
+              if (el.parentElement?.closest(S)) {
+                const c = el.cloneNode(false)
+                c.textContent = masked
+                if (c.hasAttribute("value")) c.setAttribute("value", masked)
+                return c
+              }
+              if (!el.matches(H) && !el.querySelector(H)) return el
+              const c = el.cloneNode(true)
+              for (const s of [c, ...c.querySelectorAll(H)]) {
+                if (!s.matches(H)) continue
+                if (s.hasAttribute("value")) s.setAttribute("value", masked)
+                if (s.matches(S) && !(s instanceof HTMLInputElement)) s.textContent = masked
+              }
+              return c
             }
+            // A copy has no layout, so its innerText is its textContent.
+            const from = view(root)
             const text = (from.innerText || from.textContent || "").replace(/\n{3,}/g, "\n\n")
             return { text: text.slice(0, max), truncated: text.length > max, length: text.length }
           }, [args.selector ?? null, max, MASKED])
@@ -607,17 +669,26 @@ export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusa
           const result = await execInPage(target, (selector, max, masked) => {
             const root = selector ? document.querySelector(selector) : document.documentElement
             if (!root) return { html: null, reason: "no match" }
-            const SEALED = "[data-as-sealed], input[type=password]"
-            let from = root
-            if (root.matches(SEALED) || root.querySelector(SEALED)) {
-              from = root.cloneNode(true)
-              for (const s of [from, ...from.querySelectorAll(SEALED)]) {
-                if (!s.matches(SEALED)) continue
-                if (s.hasAttribute("value")) s.setAttribute("value", masked)
-                if (s.matches("[data-as-sealed]") && !(s instanceof HTMLInputElement)) s.textContent = masked
+            // view(el): el itself, or a copy with sealed fills and password values masked.
+            // Inside a sealed field (its inner <p>, say), the copy holds only the marker.
+            const view = (el) => {
+              const S = "[data-as-sealed]", H = "[data-as-sealed], input[type=password]"
+              if (el.parentElement?.closest(S)) {
+                const c = el.cloneNode(false)
+                c.textContent = masked
+                if (c.hasAttribute("value")) c.setAttribute("value", masked)
+                return c
               }
+              if (!el.matches(H) && !el.querySelector(H)) return el
+              const c = el.cloneNode(true)
+              for (const s of [c, ...c.querySelectorAll(H)]) {
+                if (!s.matches(H)) continue
+                if (s.hasAttribute("value")) s.setAttribute("value", masked)
+                if (s.matches(S) && !(s instanceof HTMLInputElement)) s.textContent = masked
+              }
+              return c
             }
-            const h = from.outerHTML
+            const h = view(root).outerHTML
             return { html: h.slice(0, max), truncated: h.length > max, length: h.length }
           }, [args.selector ?? null, max, MASKED])
           return result
