@@ -254,3 +254,24 @@ test("store: works without getKeys (older Chrome)", async () => {
   await store.add({ kind: "call", tool: "a" })
   assert.equal((await store.list()).length, 1)
 })
+
+test("sealed secrets: every level keeps [sealed], never the sealed value or the secret", () => {
+  const CIPHER = "Q0lQSEVSVEVYVA=="
+  for (const level of ["summary", "full", "minimal"]) {
+    const ev = describeCall({ path: "/eval", args: { code: "return document.querySelector('#token').value", seal: true }, result: { sealed: CIPHER }, level })
+    assert.ok(ev.summary.endsWith(" [sealed]"), `${level}: eval summary says [sealed]: ${ev.summary}`)
+    assert.ok(!JSON.stringify(ev).includes(CIPHER), `${level}: eval keeps no ciphertext`)
+    const fill = describeCall({ path: "/fill", args: { selector: "#pw", sealed: CIPHER, submit: true }, result: { filled: true, tag: "input", input_type: "password", sealed: true }, level })
+    assert.equal(fill.summary, level === "minimal" ? "fill [sealed]" : "fill #pw and submit [sealed]")
+    assert.ok(!JSON.stringify(fill).includes(CIPHER), `${level}: fill keeps no ciphertext`)
+    if (level !== "minimal") assert.equal(fill.detail.args.sealed, "[sealed]")
+    // A refused seal (no key) is still marked; its error is kept.
+    const none = describeCall({ path: "/eval", args: { code: "return 1", seal: true }, result: { status: 400, body: { error: { code: "seal_required", message: "needs a key" } } }, level })
+    assert.ok(none.summary.endsWith(" [sealed]") && none.error === "seal_required")
+  }
+  const full = describeCall({ path: "/eval", args: { code: "return t", seal: true }, result: { sealed: CIPHER }, level: "full" })
+  assert.deepEqual(full.detail.reply, { sealed: "[sealed]" })
+  // Any tool's `sealed` value, not just the extension's own.
+  const site = describeCall({ path: "/x_login", args: { user: "a", sealed: CIPHER }, result: { ok: true }, level: "full" })
+  assert.ok(site.summary.endsWith("[sealed]") && !JSON.stringify(site).includes(CIPHER))
+})

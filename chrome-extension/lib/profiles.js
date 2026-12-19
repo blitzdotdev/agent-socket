@@ -271,6 +271,8 @@ export function buildAgentsMd({ host, registry, local, tools }) {
     "- `/screenshot` returns a JPEG at most 1600 px wide by default (`max_width`, `scale`, `format`, `quality` to change it). For full-screen canvas rendering, check `innerWidth`, `innerHeight` and `devicePixelRatio` first and size renders and screenshots to what you need.",
     "- Canvas, WebGL or 3D: drive frames yourself from `/eval` (call the app's render or step function), since `requestAnimationFrame` stops when the tab is in the background.",
     "- Long tasks: run `await navigator.wakeLock.request(\"screen\")` in `/eval` so the laptop doesn't sleep (Chrome grants it only while the tab is visible).",
+    "- Secrets (a password, a token, an API key on the page) stay out of your context: read one with `/eval` and `\"seal\": true` (return the string; send your key in `x-as-seal-to`, which alone also seals the result; the reply is `{sealed}`, which you open with openssl into a file), and type one with `/fill {\"selector\", \"sealed\"}` (sealed to `GET $BASE/_as_seal_key`; it's typed, never returned). Recipes: Secrets, at the top. The activity log shows the user `[sealed]`, never the value.",
+    "- Don't read back a field you filled with a sealed value: `/dom_query`, `/get_text` and `/get_html` show it (and password fields' value) as `[hidden]`, but `/eval` and `/screenshot` can show it.",
     "",
     "## Limits the user set",
     "",
