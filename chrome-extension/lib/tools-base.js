@@ -227,7 +227,7 @@ export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusa
         properties: {
           code: { type: "string", description: "JS body. Last expression value is NOT returned automatically — use `return`." },
           timeout_ms: { type: "integer", minimum: 100, maximum: 30000, default: 5000 },
-          seal: { type: "boolean", default: false, description: "For a secret (a password, a token): the code must return a string of at most 318 bytes, and the reply is { sealed } encrypted to the public key in your x-as-seal-to header, so the secret never enters your context. See Secrets in agents.md." },
+          seal: { type: "boolean", default: false, description: "For a secret (a password, a token): the code must return a string of at most 342 bytes, and the reply is { sealed } encrypted to the public key in your x-as-seal-to header, so the secret never enters your context. See Secrets in agents.md." },
         },
       },
       handler: async (ctx) => {
@@ -362,7 +362,7 @@ export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusa
         properties: {
           selector: { type: "string" },
           value: { type: "string", description: "The text to type. Give this or `sealed`." },
-          sealed: { type: "string", description: "The text sealed to this session's key (base64 RSA-OAEP SHA-256 from GET $BASE/_as_seal_key): typed as plaintext, never returned or logged." },
+          sealed: { type: "string", description: "The text sealed to this session's key (base64 RSA-OAEP, openssl rsa_padding_mode:oaep, to the key at GET $BASE/_as_seal_key): typed as plaintext, never returned or logged." },
           append: { type: "boolean", default: false },
           submit: { type: "boolean", default: false, description: "Press Enter after filling." },
         },

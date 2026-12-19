@@ -1254,12 +1254,12 @@ async function main() {
     })
 
     // ── Sealed secrets: openssl on the agent's side, as agents.md says ──
-    const OAEP = ["-pkeyopt", "rsa_padding_mode:oaep", "-pkeyopt", "rsa_oaep_md:sha256", "-pkeyopt", "rsa_mgf1_md:sha256"]
+    const OAEP = ["-pkeyopt", "rsa_padding_mode:oaep"]
     const ssl = (args, input) => execFileSync("openssl", args, { input, stdio: ["pipe", "pipe", "ignore"] })
     const sealDir = fs.mkdtempSync(path.join(os.tmpdir(), "as-ext-seal-"))
     const agentPem = path.join(sealDir, "seal.pem")
     ssl(["genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:3072", "-out", agentPem])
-    const agentKey = ssl(["base64", "-A"], ssl(["pkey", "-in", agentPem, "-pubout", "-outform", "DER"])).toString()
+    const agentKey = ssl(["enc", "-base64", "-A"], ssl(["pkey", "-in", agentPem, "-pubout", "-outform", "DER"])).toString()
     const callSealed = async (p, body, headers = {}) => {
       const r = await fetch(`${activeTokenBase}${p}`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) })
       const text = await r.text()
@@ -1276,15 +1276,15 @@ async function main() {
         await setLevel(level)
         const read = await callSealed("/eval", { code: "return document.querySelector('#api-token').value", seal: true }, { "x-as-seal-to": agentKey })
         if (read.status !== 200 || typeof read.json?.sealed !== "string" || read.text.includes(token)) throw new Error(`${level} eval: ${read.status} ${read.text.slice(0, 200)}`)
-        const opened = ssl(["pkeyutl", "-decrypt", "-inkey", agentPem, ...OAEP], ssl(["base64", "-d", "-A"], read.json.sealed)).toString("utf8")
+        const opened = ssl(["pkeyutl", "-decrypt", "-inkey", agentPem, ...OAEP], ssl(["enc", "-d", "-base64", "-A"], read.json.sealed)).toString("utf8")
         if (opened !== token) throw new Error(`${level}: openssl gave something else`)
 
         const appKey = await (await fetch(`${activeTokenBase}/_as_seal_key`)).text()
         const appPem = path.join(sealDir, "app.pem")
-        ssl(["pkey", "-pubin", "-inform", "DER", "-out", appPem], ssl(["base64", "-d", "-A"], appKey))
+        ssl(["pkey", "-pubin", "-inform", "DER", "-out", appPem], ssl(["enc", "-d", "-base64", "-A"], appKey))
         const secret = `pw-${level}-${Math.random().toString(36).slice(2, 10)}`
         typed.push(secret)
-        const sealed = ssl(["base64", "-A"], ssl(["pkeyutl", "-encrypt", "-pubin", "-inkey", appPem, ...OAEP], Buffer.from(secret))).toString()
+        const sealed = ssl(["enc", "-base64", "-A"], ssl(["pkeyutl", "-encrypt", "-pubin", "-inkey", appPem, ...OAEP], Buffer.from(secret))).toString()
         const fill = await callSealed("/fill", { selector: "#pw-input", sealed })
         if (fill.status !== 200 || fill.json?.filled !== true || fill.json.sealed !== true || "value_now" in fill.json || fill.text.includes(secret)) throw new Error(`${level} fill: ${fill.text}`)
         if (await testPage.evaluate(() => document.querySelector("#pw-input").value) !== secret) throw new Error(`${level}: the field doesn't hold the secret`)
@@ -1307,7 +1307,7 @@ async function main() {
       if (await testPage.evaluate(() => window.__sealRan === true)) throw new Error("the code ran without a key")
       const num = await callSealed("/eval", { code: "return 42", seal: true }, { "x-as-seal-to": agentKey })
       if (num.status !== 400 || num.json.error?.code !== "seal_not_string") throw new Error(`number: ${num.text}`)
-      const long = await callSealed("/eval", { code: "return 'é'.repeat(160)", seal: true }, { "x-as-seal-to": agentKey })
+      const long = await callSealed("/eval", { code: "return 'é'.repeat(172)", seal: true }, { "x-as-seal-to": agentKey })
       if (long.status !== 400 || long.json.error?.code !== "seal_too_large" || long.text.includes("éé")) throw new Error(`too long: ${long.text}`)
       const badKey = await callSealed("/eval", { code: "return 'x'", seal: true }, { "x-as-seal-to": "bm9wZQ==" })
       if (badKey.status !== 400 || badKey.json.error?.code !== "seal_key_invalid") throw new Error(`bad key: ${badKey.text}`)
