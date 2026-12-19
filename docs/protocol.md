@@ -36,8 +36,9 @@ All paths are under `https://agentsocket.dev/v1/t/<token>`, called `$BASE` below
 | `GET $BASE/_as_tasks/<taskId>` | Status of an async tool call (`?as=link`: its result as a link). |
 | `GET $BASE/_as_results/<id>` | A stored result: its exact bytes and content type. |
 | `POST $BASE/_as_feedback` | Feedback about the app behind the link (below). |
+| `GET $BASE/_as_seal_key` | The app's public key for [sealed secrets](#sealed-secrets), answered by the app's SDK. |
 
-**A ready-made client.** `https://agentsocket.dev/client.sh` (bash, curl and python3): `bash client.sh <link> <path> [JSON | @file.json | @file.js]` calls the tool with `Prefer: images=link`, polls a `202` to the end, prints the result and saves its images as files (`./as-out`, or `OUT`). A `.js` file is sent as `{"code": …}`. The agents.md preamble points to it in one line.
+**A ready-made client.** `https://agentsocket.dev/client.sh` (bash, curl and python3): `bash client.sh <link> <path> [JSON | @file.json | @file.js]` calls the tool with `Prefer: images=link`, polls a `202` to the end, prints the result and saves its images as files (`./as-out`, or `OUT`). A `.js` file is sent as `{"code": …}`. With `--seal <file>` it receives a [sealed secret](#sealed-secrets) into that file (mode 600) and prints only the path. The agents.md preamble points to it in one line.
 
 **Feedback.** An agent sends feedback about the app or Agent Socket (something broken, missing or confusing) as the body of `POST $BASE/_as_feedback`, or of `POST https://agentsocket.dev/v1/feedback` for feedback about Agent Socket without a link (on a connector domain, its `/mcp` `feedback` tool, kept with the app as `<hostname>: <app names>`): text, at most 1 MB, answered `201`. The relay keeps it for the people who build the app and Agent Socket, with the time, the user agent and (under a link) the app id and the link's label, in a D1 database (binding `FEEDBACK`) for 90 days. Empty: `400`; bigger: `413 body_too_large`; from a web page: `403 csrf_denied`; over 100 an hour from one client address, or 1,000 an hour on the whole relay: `429 rate_limited`; once the database is over 2 GB: `507 storage_full`. The preamble of `agents.md` names it in one line; `/mcp` has a `feedback` tool. A relay without the binding answers `404`.
 
@@ -96,6 +97,30 @@ The relay reads these `Prefer` values: `respond-async` (Async calls), `return=li
 
 **Sessions on the old class.** Production's sessions made before migration `v4` live on a key-value-backed class ([relay/README.md](../relay/README.md#session-classes)) and keep the earlier behaviour until they end: a call waits up to 30 s (`MAX_SYNC_TOOL_MS`) and then gets `504 tool_timeout` (a later reply is dropped), `Prefer` is ignored, a task result is capped at 64 KiB as UTF-8 JSON (`413 result_too_large`), and there is no `/_as_results`.
 
+### Sealed secrets
+
+A secret (a password, an API key, a session cookie) can cross between the app and the agent's machine without entering the model's context or passing the relay in plaintext. The agent is trusted (whoever holds the link can already call every tool); this keeps the secret out of the chat and the relay. Stock openssl on the agent's side, WebCrypto on the app's: RSA-OAEP with SHA-256 for both the hash and MGF1. Keys travel as base64 of SPKI DER, ciphertext as base64 (whitespace ignored). One RSA block, so a secret is at most 318 bytes of UTF-8 with a 3072-bit key (`modulus bytes − 66`; keys of 2048 to 8192 bits are accepted).
+
+**To the agent.** The agent keeps one key per machine, `~/.agent-socket/seal.pem` (mode 600; delete it to rotate), and sends its public key with the call in `x-as-seal-to` (an `x-` header, so the relay and `/mcp`'s `call` pass it on). A tool that returns a secret answers `{"sealed": "<base64>"}`; the agent decrypts it into a file and uses the file:
+
+```sh
+OAEP="-pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256"   # bash; zsh: ${=OAEP}
+mkdir -p ~/.agent-socket && [ -f ~/.agent-socket/seal.pem ] || (umask 077 && openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out ~/.agent-socket/seal.pem)
+curl -s -X POST -H "x-as-seal-to: $(openssl pkey -in ~/.agent-socket/seal.pem -pubout -outform DER | openssl base64 -A)" $BASE/<path>   # → {"sealed": "…"}
+echo '<sealed>' | openssl base64 -d -A | openssl pkeyutl -decrypt -inkey ~/.agent-socket/seal.pem $OAEP > secret.txt
+```
+
+`bash client.sh --seal secret.txt $BASE <path> [body]` does the same (it makes the key if missing) and prints only the file's path. In a handler, `ctx.seal(secret)` (SDK) encrypts to the caller's key. Without the header the SDK answers `400 seal_required`; a header that isn't an RSA key of 2048–8192 bits, `400 seal_key_invalid`; a longer secret, `400 seal_too_large` (all `{"error": {"code", "message"}}`).
+
+**From the agent.** The app has a key pair too, made by the SDK on the first `GET $BASE/_as_seal_key` (RSA-OAEP 3072, the private key not extractable) and kept for that `connect()`: a restarted app has a new one. The relay passes that request to the app like a tool call (it isn't in `tools.json`, and the relay keeps nothing); the SDK answers `200`, `text/plain`, the base64 SPKI. An app whose SDK doesn't have it (0.2.4 and earlier) answers `404`. The agent seals the secret's exact bytes, from a file, and sends the base64 where the tool takes it (`sealed`, by convention):
+
+```sh
+curl -s $BASE/_as_seal_key | openssl base64 -d -A | openssl pkey -pubin -inform DER -out app.pem
+openssl pkeyutl -encrypt -pubin -inkey app.pem $OAEP -in secret.txt | openssl base64 -A   # → the sealed value
+```
+
+The handler opens it with `ctx.unseal(sealed)`; one that doesn't decrypt with the app's current key (sealed to an earlier one, or not base64 or not UTF-8) is `400 unseal_failed`. The commands are tested with OpenSSL 3. macOS's own `openssl` is LibreSSL; if it refuses the OAEP options, use Homebrew's `openssl@3`.
+
 ### CSRF
 
 Tool calls run app code with side effects, so the relay refuses tool calls that come from a web page: any request whose `Sec-Fetch-Site` header is present and not `none` gets `403 csrf_denied`. Browsers always send this header and page scripts cannot change it. curl, server-side fetchers and AI tool runtimes don't send it, and a link opened from the address bar, a bookmark or another app sends `none`. `agents.md`, `tools.json` and `_as_tasks/<id>` are read-only and exempt, so a link preview still works.
@@ -142,7 +167,7 @@ Some agent harnesses block web requests but let the agent use MCP tools. For tho
 | `feedback` | `text`, optional `link` | `POST $BASE/_as_feedback`, or `POST /v1/feedback` without a link |
 
 - `link` is the link the user gave the agent, or just its `as_…` token. A link on another relay is refused with a message naming it.
-- `call` without `method` uses the method `tools.json` lists for that path, else `POST`. An object or array `body` is sent as JSON, a string as `text/plain` unless `headers` sets `content-type`. Only `content-type` and `x-*` headers are passed on. `async: true` sends `Prefer: respond-async` (a task at once); `result: "link"` sends `Prefer: return=link`.
+- `call` without `method` uses the method `tools.json` lists for that path, else `POST`. Its `path` may also be `/_as_seal_key` (`GET`), the app's key for [sealed secrets](#sealed-secrets); other `/_as_` paths are refused. An object or array `body` is sent as JSON, a string as `text/plain` unless `headers` sets `content-type`. Only `content-type` and `x-*` headers are passed on. `async: true` sends `Prefer: respond-async` (a task at once); `result: "link"` sends `Prefer: return=link`.
 - `call` asks for the body inline (`Prefer: return=representation`), so a big result such as a screenshot still comes back as content; with `result: "link"` it is kept and linked. A result answered as a link comes back as a `resource_link` item (from protocol 2025-06-18 on; older clients get the text item only) (`uri`, `name`, `mimeType`, `size`) after a text item with `HTTP <status>`, the URL, the type, the size and when it expires; `isError` follows the app's status.
 - A result is one text item, `HTTP <status>` and then the body, with `isError` for a status of 400 or more. A `202` says to call `task_result` with the task id; while the app is away, that the task finishes only if the app reconnects and to tell the user. A `data:image/…;base64,` string anywhere in a JSON reply (the extension's `/screenshot`) comes back as an MCP image item and is replaced in the text by `[image N, attached]`.
 - MCP tasks ([`io.modelcontextprotocol/tasks`](https://github.com/modelcontextprotocol/ext-tasks)): when a `tools/call` offers the extension in `params._meta["io.modelcontextprotocol/clientCapabilities"]` and the app answers `call` with `202` (still working), the reply is a task (`resultType: "task"`, `status: "working"`, `pollIntervalMs` 2000, `ttlMs` 24 h) instead of the 202 text. The client polls `tasks/get` by itself: `working` while the app works (or reconnects; the `statusMessage` says the app is offline), then `completed` with the tool result, which stays readable for an hour after it is first read. A client shows the agent nothing while a task works, so once the app has been away for 30 s, `tasks/get` completes the task with a text result instead: the app is offline, tell the user, and call `task_result` with the app's task id once it is back. `tasks/update` is acknowledged; `tasks/cancel` is an error, since the relay can't stop the app's work. The task id is sealed with AES-GCM (key from the `MCP_TASK_SECRET` secret) and carries the link's token, the app's task id and the start time, so the relay keeps no state and the id never shows the token; every `tasks/get` goes through the link, so a revoked link or an ended session gives an error result. Without `MCP_TASK_SECRET` the relay offers no MCP tasks. Clients that don't offer the extension get the 202 text and `task_result` as before. Clients offer the extension on protocol `2026-07-28` (below); claude.ai and Claude Code offered it only there.
@@ -357,6 +382,8 @@ The relay does not know its public hostname, so `url` starts with the literal `_
 
 `link` names the link the agent called through: the label it was minted with and when, as `list_agent_tokens` reports them, so an app can tell its links apart (for example one per agent session) and revoke one.
 
+`GET $BASE/_as_seal_key` reaches every app as a `tool_call` with that path, whatever its tools: the SDK answers it with the app's public key ([Sealed secrets](#sealed-secrets)); an app that doesn't answers `404`.
+
 Optional `tool_reply` fields: `headers` (only `content-type` is used) and `taskId` (with `status: 202`, see Async calls). The async result:
 
 ```json
@@ -509,7 +536,7 @@ Every limit below is read from the relay code (`relay/src/relay-do.ts`, `relay/s
 - **The link is the key.** Anyone who has an agent URL can call every tool in the session until the token is revoked or the session ends. Links pasted into a chat stay in its history. Only expose tools you are willing to give to whoever ends up with the link.
 - **The session id is public.** Holding it gives no access. Agent calls need the token's verifier; taking over the app side needs the resume secret.
 - **App ids are labels.** The relay does not check `Origin` or app identity, because non-browser apps can send any value.
-- **The relay sees traffic.** Tool calls and replies pass through the relay in plaintext after TLS. Calls and replies the app answers within 5 s are held in memory only until they are delivered. Task results and results answered as links are stored with the session: an hour after their first read, 24 hours at most, and never past the session's end.
+- **The relay sees traffic.** Tool calls and replies pass through the relay in plaintext after TLS, except [sealed secrets](#sealed-secrets), which it sees only encrypted to a key whose private half it never has. Calls and replies the app answers within 5 s are held in memory only until they are delivered. Task results and results answered as links are stored with the session: an hour after their first read, 24 hours at most, and never past the session's end.
 - **Sessions persist for up to 24 hours.** A dropped app's session (registration with `agents.md` and tool descriptions, token hashes and sealed tokens, async results) stays in Durable Object storage until the app resumes, ends it, or the hold runs out, and its `agents.md` and `tools.json` keep answering anyone with a link for that long. An app that is done should close with `1000` (or send `end`) so its links die at once. Storage holds no resume secret and no usable token: a copy of it can't resume the session or call tools, and revoked tokens are deleted, so they stay revoked through resumes, restarts and evictions.
 - **Content is untrusted in both directions.** The app receives whatever the agent sends, and the AI reads whatever the app returns. App output can contain prompt injection; agent input can be anything.
 - **Apps inside an AI chat.** Whoever serves `https://<host>/.well-known/agent-socket-app.json` decides what that app's connector shows and loads; the relay checks only the manifest's shape and that the script is on that host or one it lists. An app session's id is the key to its event stream and reaches only the agent and the app's page; the page endpoints also require the page's own origin, so another site can't post events into a session even with its id. What the page posts (the person's actions, tool results) is stored in the session until it is deleted, at most 7 days after its last event.

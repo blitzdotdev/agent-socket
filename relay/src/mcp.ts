@@ -45,6 +45,8 @@ const INSTRUCTIONS = `Agent Socket: the user gives you a link like https://agent
 
 const linkProp = { type: "string", description: "The Agent Socket link the user gave you (https://…/v1/t/as_…/agents.md), or just its as_… token." }
 const CALL_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"]
+// Sealed secrets: the app's public key, served through the link (sdk/src/seal.ts).
+const SEAL_KEY_PATH = "/_as_seal_key"
 
 // A connector domain's one tool besides its apps': feedback about them, for the people who build them. Model-only:
 // an app's page can't call it (SEP-1865 visibility).
@@ -82,10 +84,10 @@ const TOOLS = [
       type: "object",
       properties: {
         link: linkProp,
-        path: { type: "string", description: "The tool's path from tools_json, e.g. /page_info." },
+        path: { type: "string", description: "The tool's path from tools_json, e.g. /page_info; or /_as_seal_key: the app's public key, to seal a secret to it." },
         method: { type: "string", enum: CALL_METHODS, description: "Defaults to the method tools_json lists for this path, else POST." },
         body: { description: "The request body: an object or array is sent as JSON; a string is sent as text." },
-        headers: { type: "object", additionalProperties: { type: "string" }, description: "Extra request headers some tools read, such as x-why. Only content-type and x-… headers are sent." },
+        headers: { type: "object", additionalProperties: { type: "string" }, description: "Extra request headers some tools read, such as x-why, or x-as-seal-to (your public key) to get a secret sealed. Only content-type and x-… headers are sent." },
         async: { type: "boolean", description: "true: don't wait for the tool; get a task (a 202) at once. For calls you know are slow. Calls the app hasn't answered in 5 s become one anyway." },
         result: { type: "string", enum: ["link"], description: "\"link\": the result comes back as a URL to download (e.g. curl -o <file> <url>) instead of in this reply." },
       },
@@ -305,10 +307,10 @@ async function callTool(name: string, args: { [k: string]: Json }, origin: URL, 
 
   // call
   const path = args.path
-  if (typeof path !== "string" || !/^\/[a-zA-Z0-9_\-/.]*$/.test(path) || path.startsWith("/_as_")) {
-    throw new ToolError("path must be a tool path from tools_json, starting with / (e.g. /page_info)")
+  if (typeof path !== "string" || !/^\/[a-zA-Z0-9_\-/.]*$/.test(path) || (path.startsWith("/_as_") && path !== SEAL_KEY_PATH)) {
+    throw new ToolError(`path must be a tool path from tools_json, starting with / (e.g. /page_info), or ${SEAL_KEY_PATH}`)
   }
-  let method = typeof args.method === "string" ? args.method.toUpperCase() : null
+  let method = typeof args.method === "string" ? args.method.toUpperCase() : path === SEAL_KEY_PATH ? "GET" : null
   if (!method) {
     // The method tools.json lists for this path, so a GET tool works without saying so.
     const list = await send("/tools.json")

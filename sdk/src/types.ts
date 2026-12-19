@@ -29,6 +29,22 @@ export interface ToolCallContext {
    * Absent with relays older than this field, and for calls not made through a link.
    */
   link?: { label: string; mintedAt: number }
+  /**
+   * Seal a secret to the agent: encrypt it (RSA-OAEP, SHA-256) to the public
+   * key the agent sent in the `x-as-seal-to` header, so it reaches the agent's
+   * machine without entering its model's context or the relay in plaintext.
+   * Answer with `{ sealed: await ctx.seal(secret) }`. At most 318 bytes of
+   * UTF-8 (with the 3072-bit key the agent recipe makes). Rejects with a
+   * SealError (`seal_required`, `seal_key_invalid`, `seal_too_large`), which
+   * becomes a 400 with that code if the handler lets it through.
+   */
+  seal(secret: string): Promise<string>
+  /**
+   * Open a secret the agent sealed to this app's key (served to it at
+   * `GET $BASE/_as_seal_key`, made on first use). Rejects with a SealError
+   * (`unseal_failed`) when it doesn't decrypt: a 400 if let through.
+   */
+  unseal(sealed: string): Promise<string>
 }
 
 export type ToolResult =

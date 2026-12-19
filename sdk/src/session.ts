@@ -16,6 +16,7 @@ import type {
 import { openWs, READY_STATE_OPEN, type MinWS } from "./transport.js"
 import { exponentialBackoff } from "./backoff.js"
 import { HEARTBEAT_ID, HEARTBEAT_PING } from "./heartbeat.js"
+import { SEAL_KEY_PATH, SealError, SealKeyPair, sealKeyOf, sealTo } from "./seal.js"
 
 const DEFAULT_BASE_URL = "https://agentsocket.dev"
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 25_000
@@ -184,6 +185,9 @@ class SessionImpl implements Session {
   // connect({ resume }) without resume.tasks: this instance doesn't know
   // which tasks the one before it still has.
   _reportTasks = true
+
+  // The app's key pair for secrets agents seal to it (GET $BASE/_as_seal_key), made on first use.
+  sealKeys = new SealKeyPair()
 
   // updateTools calls run one at a time, in call order.
   toolsChain: Promise<unknown> = Promise.resolve()
@@ -564,7 +568,7 @@ class SessionImpl implements Session {
       return
     }
     const route = `${msg.method.toUpperCase()} ${msg.path}`
-    const handler = this.toolsByRoute.get(route)
+    const handler = route === `GET ${SEAL_KEY_PATH}` ? this._serveSealKey : this.toolsByRoute.get(route)
     if (!handler) {
       this._sendFrame({
         type: "tool_reply",
@@ -574,12 +578,15 @@ class SessionImpl implements Session {
       })
       return
     }
+    const headers = (msg.headers as Record<string, string>) ?? {}
     const ctx: ToolCallContext = {
       method: msg.method as string,
       path: msg.path as string,
       body: (msg.body as string) ?? "",
-      headers: (msg.headers as Record<string, string>) ?? {},
+      headers,
       ...(msg.link && typeof msg.link === "object" ? { link: msg.link as { label: string; mintedAt: number } } : {}),
+      seal: (secret) => sealTo(sealKeyOf(headers), secret),
+      unseal: (sealed) => this.sealKeys.unseal(sealed),
     }
     const callId = typeof msg.id === "string" ? msg.id : ""
     if (callId) this.runningCalls.add(callId)
@@ -597,6 +604,10 @@ class SessionImpl implements Session {
       if (frame.taskId && !this.sentResults.has(taskId!)) this.runningTasks.add(taskId!)
       this._reply(callId, frame)
     } catch (e: unknown) {
+      if (e instanceof SealError) {
+        this._reply(callId, { type: "tool_reply", id: msg.id, status: e.status, body: e.body })
+        return
+      }
       // Prefer a duck-typed `.message` over String(e) — handlers that throw
       // plain objects like `{message, code}` (idiomatic in older JS without
       // Error subclasses) otherwise stringify to "[object Object]".
@@ -612,6 +623,13 @@ class SessionImpl implements Session {
       })
     }
   }
+
+  // GET $BASE/_as_seal_key, which the relay passes to every app: this app's public key.
+  _serveSealKey = async () => ({
+    status: 200,
+    body: await this.sealKeys.publicKey(),
+    headers: { "content-type": "text/plain; charset=utf-8" },
+  })
 
   // A handler's reply: sent now, or, while disconnected, held for the resume
   // (a relay-made task may still be waiting on it).

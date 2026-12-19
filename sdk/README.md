@@ -53,14 +53,31 @@ Opens the WebSocket, registers, and resolves once the relay accepts. If this fir
 
 ### Handlers
 
-A handler gets `{ method, path, body, headers, link }`. `body` is the raw request body as a string (usually JSON). `headers` has the `content-type` and the agent's `x-*` headers. `link` is the link the agent called through, `{ label, mintedAt }` as `listAgentTokens()` reports it, so an app that mints one link per agent session knows which one is calling.
+A handler gets `{ method, path, body, headers, link, seal, unseal }`. `body` is the raw request body as a string (usually JSON). `headers` has the `content-type` and the agent's `x-*` headers. `link` is the link the agent called through, `{ label, mintedAt }` as `listAgentTokens()` reports it, so an app that mints one link per agent session knows which one is calling.
 
 Return either:
 
 - any value: sent as JSON with status 200, or
 - `{ status, body?, headers?, taskId? }`: any object with a numeric `status` is read this way. If `headers` sets `content-type` and `body` is a string, the body is sent as-is with that type (HTML and XML types are served as `text/plain`). Other headers are ignored.
 
-A handler that throws produces `500 {"error": {"code": "handler_error", "message": ...}}`.
+A handler that throws produces `500 {"error": {"code": "handler_error", "message": ...}}`; a `SealError` it lets through, `400` with its code (below).
+
+### Sealed secrets
+
+A handler also gets `ctx.seal(secret)` and `ctx.unseal(sealed)`, so a secret crosses between the app and the agent's machine without entering the model's context or passing the relay in plaintext. RSA-OAEP with SHA-256 through WebCrypto here, stock openssl on the agent's side; the agents.md preamble gives the agent the commands. A secret is at most 318 bytes of UTF-8.
+
+```ts
+// To the agent: it sends its public key in the x-as-seal-to header.
+{ path: "/api_key", description: "Returns the API key, sealed.", handler: async (ctx) => ({ sealed: await ctx.seal(apiKey) }) }
+// From the agent: it seals to the app's key at GET $BASE/_as_seal_key.
+{ path: "/login", description: "Takes {sealed}: the password, sealed to the app's key.", handler: async (ctx) => login(await ctx.unseal(JSON.parse(ctx.body).sealed)) }
+```
+
+- `ctx.seal(secret)` encrypts to the key in the call's `x-as-seal-to` header and returns base64. It rejects with a `SealError` whose `code` is `seal_required` (no header), `seal_key_invalid` (not an RSA key of 2048–8192 bits) or `seal_too_large`.
+- `ctx.unseal(sealed)` decrypts base64 sealed to this app's key, or rejects with `unseal_failed`. The SDK makes the key pair (RSA 3072) on the first `GET $BASE/_as_seal_key`, which it answers itself, and keeps it for the session object's life: after a restart the agent fetches the new one.
+- A `SealError` has `status` (400) and `body` (`{error: {code, message}}`), so a handler can also return it.
+
+[protocol.md](../docs/protocol.md#sealed-secrets) has the agent's commands.
 
 ## Session
 

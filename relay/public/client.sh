@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
 # Agent Socket client: call a tool behind a link, wait if it goes async, and
-# save any images it returns as files. Needs curl and python3. Read it before
-# you run it; it only talks to the link you give it.
+# save any images it returns as files. Needs curl and python3 (and openssl for
+# --seal). Read it before you run it; it only talks to the link you give it.
 #
-#   bash client.sh <link> <tool path> [body]
+#   bash client.sh [--seal <file>] <link> <tool path> [body]
 #
 #   <link>   the Agent Socket link (…/v1/t/as_…/agents.md, or that URL without /agents.md)
 #   <path>   the tool's path from tools.json, e.g. /page_info
 #   [body]   JSON ('{"selector":"h1"}'), @file.json (a JSON file), or @file.js
 #            (a JavaScript file, sent as {"code": "<the file>"}); none = {}
+#   --seal <file>  for a tool that returns a secret: sends your machine's public
+#            key (~/.agent-socket/seal.pem, made with openssl if missing) as
+#            x-as-seal-to, decrypts the reply's "sealed" into <file> (mode 600)
+#            and prints only the file's path, never the secret.
 #
 # Env: METHOD (default POST), OUT (where images go, default ./as-out),
 #      WHY (sent as the x-why header, when a tool asks for one).
@@ -16,7 +20,13 @@
 # is saved under $OUT, and its local path is printed.
 set -euo pipefail
 
-[ $# -ge 2 ] || { sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+seal_out=
+if [ "${1:-}" = "--seal" ]; then
+  [ $# -ge 2 ] || usage
+  seal_out=$2; shift 2
+fi
+[ $# -ge 2 ] || usage
 base=${1%/agents.md}; base=${base%/}
 path=$2
 body=${3:-}
@@ -32,6 +42,19 @@ esac
 headers=(-H 'content-type: application/json' -H 'prefer: images=link')
 [ -n "${WHY:-}" ] && headers+=(-H "x-why: $WHY")
 
+# Sealed secrets: RSA-OAEP with SHA-256, one key per machine (delete it to rotate).
+key=$HOME/.agent-socket/seal.pem
+oaep=(-pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256)
+if [ -n "$seal_out" ]; then
+  command -v openssl >/dev/null || { echo "--seal needs openssl" >&2; exit 1; }
+  if [ ! -f "$key" ]; then
+    mkdir -p "$(dirname "$key")"
+    (umask 077 && openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$key" 2>/dev/null) \
+      || { echo "couldn't make $key with openssl" >&2; exit 1; }
+  fi
+  headers+=(-H "x-as-seal-to: $(openssl pkey -in "$key" -pubout -outform DER | openssl base64 -A)")
+fi
+
 tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
 code=$(curl -sS -o "$tmp" -w '%{http_code}' -X "${METHOD:-POST}" "${headers[@]}" --data-binary "$json" "$base$path")
@@ -45,6 +68,24 @@ while [ "$code" = "202" ]; do
   sleep 2
   code=$(curl -sS -o "$tmp" -w '%{http_code}' -H 'prefer: images=link' "$base/_as_tasks/$task")
 done
+
+if [ -n "$seal_out" ]; then
+  # Only the sealed value is read; a reply without one is described, not printed.
+  sealed=$(python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));print(d.get("sealed","") if isinstance(d,dict) and isinstance(d.get("sealed"),str) else "")' "$tmp" 2>/dev/null || true)
+  if [ "$code" != "200" ] || [ -z "$sealed" ]; then
+    why=$(python3 -c 'import json,sys;e=json.load(open(sys.argv[1])).get("error");print(str(e.get("code",""))+": "+str(e.get("message","")) if isinstance(e,dict) else "")' "$tmp" 2>/dev/null || true)
+    echo "HTTP $code: no sealed secret in the reply${why:+ ($why)}" >&2
+    exit 1
+  fi
+  plain=$(mktemp "$(dirname "$seal_out")/.as-seal.XXXXXX")
+  trap 'rm -f "$tmp" "$plain"' EXIT
+  printf '%s' "$sealed" | openssl base64 -d -A | openssl pkeyutl -decrypt -inkey "$key" "${oaep[@]}" > "$plain" 2>/dev/null \
+    || { echo "couldn't decrypt the sealed reply with $key" >&2; exit 1; }
+  chmod 600 "$plain"
+  mv "$plain" "$seal_out"
+  echo "$seal_out"
+  exit 0
+fi
 
 echo "HTTP $code"
 cat "$tmp"; echo
