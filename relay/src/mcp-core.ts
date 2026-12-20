@@ -277,23 +277,17 @@ export function taskKey(secret: string | undefined): Promise<CryptoKey> | null {
 export const toB64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
 const fromB64url = (s: string) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0))
 
-// The associated data a sealed id is bound to: its kind, and what it may be opened for (bind), if anything.
-const aadOf = (prefix: string, bind?: string) => new TextEncoder().encode(bind === undefined ? prefix : `${prefix}\n${bind}`)
-
-/**
- * A task id: prefix + "." + base64url(iv ‖ AES-GCM(JSON parts)). bind: what else it is bound to (in the associated
- * data, not in the id): it opens only with the same bind.
- */
-export async function sealTaskId(prefix: string, parts: Json[], key: CryptoKey, bind?: string): Promise<string> {
+/** A task id: prefix + "." + base64url(iv ‖ AES-GCM(JSON parts)). */
+export async function sealTaskId(prefix: string, parts: Json[], key: CryptoKey): Promise<string> {
   const iv = crypto.getRandomValues(new Uint8Array(12))
-  const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: aadOf(prefix, bind) }, key, new TextEncoder().encode(JSON.stringify(parts))))
+  const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: new TextEncoder().encode(prefix) }, key, new TextEncoder().encode(JSON.stringify(parts))))
   const out = new Uint8Array(iv.length + sealed.length)
   out.set(iv); out.set(sealed, iv.length)
   return `${prefix}.${toB64url(out)}`
 }
 
 /** The parts sealed in a task id of this prefix, or null (not one, forged, or another kind). */
-export async function openTaskId(prefix: string, id: Json | undefined, key: CryptoKey, bind?: string): Promise<Json[] | null> {
+export async function openTaskId(prefix: string, id: Json | undefined, key: CryptoKey): Promise<Json[] | null> {
   if (typeof id !== "string" || !id.startsWith(prefix + ".") || !/^[A-Za-z0-9_-]{40,1500}$/.test(id.slice(prefix.length + 1))) return null
   const bytes = (() => { try { return fromB64url(id.slice(prefix.length + 1)) } catch { return null } })()
   if (!bytes) return null
@@ -307,7 +301,7 @@ export async function openTaskId(prefix: string, id: Json | undefined, key: Cryp
   // Link-task ids from before the kind was sealed in (PR #5's build) have no associated data:
   // still read for that one prefix, so tasks in flight across the deploy keep working. Other kinds never
   // open that way, and an id of another kind can't pass for one (its associated data doesn't match).
-  return (await open(aadOf(prefix, bind))) ?? (prefix === LEGACY_UNBOUND_PREFIX && bind === undefined ? await open(null) : null)
+  return (await open(new TextEncoder().encode(prefix))) ?? (prefix === LEGACY_UNBOUND_PREFIX ? await open(null) : null)
 }
 const LEGACY_UNBOUND_PREFIX = "as2"
 

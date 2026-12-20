@@ -131,7 +131,7 @@ const LATE = Symbol("late")
 const LISTEN_REFRESH_MS = 30_000
 const WAKE_KINDS = new Set(["opened", "action", "message", "result"])
 // A tab link after the relay's origin: its page for one session, the options (if any) as base64url JSON.
-const TAB_URL_RE = /^\/apps\/[a-z0-9.:-]{1,260}\/tab#k=atk\.[A-Za-z0-9_-]{40,1500}(?:&o=[A-Za-z0-9_-]{1,16384})?$/
+const TAB_URL_RE = /^\/apps\/[a-z0-9.:-]{1,260}\/tab#s=ass\.[A-Za-z0-9_-]{40,800}(?:&o=[A-Za-z0-9_-]{1,16384})?$/
 // How often a paused card asks whether its tab is still there (it un-pauses when not).
 const TAB_REFRESH_MS = 10_000
 const MAX_EVENT_TEXT = 4000  // the relay's cap on an event's text
@@ -840,11 +840,11 @@ class McpAppDoor implements McpApp {
 // ── The tab door: the app in the relay's browser tab for an app session ────
 
 // icon: the manifest's card icon ("" for none), cleaned before it shows (cleanSvgIcon), as on the card.
-// key: the tab key from the link's fragment (the session id sealed for the tab: it opens the tab's endpoints only).
-interface TabInfo { relay: string; link: string; host: string; name: string; title: string; icon: string; key: string; options: string }
+// session: the app session's id, from the link's fragment.
+interface TabInfo { relay: string; link: string; host: string; name: string; title: string; icon: string; session: string; options: string }
 
 const ORIGIN_RE = /^https?:\/\/[A-Za-z0-9.-]+(?::\d{1,5})?$/
-const TAB_KEY_RE = /^atk\.[A-Za-z0-9_-]{40,1500}$/
+const SESSION_RE = /^ass\.[A-Za-z0-9_-]{40,800}$/
 const OPTIONS_RE = /^[A-Za-z0-9_-]{1,16384}$/
 const TAB_STATE_MS = 15_000
 
@@ -860,7 +860,7 @@ function tabLoader(): TabInfo | null {
     || typeof t.title !== "string" || t.title.length > 64 || (t.icon !== undefined && (typeof t.icon !== "string" || t.icon.length > 8192))) return null
   return {
     relay: l!.relay, link: l!.link, host: t.host, name: t.name, title: t.title, icon: typeof t.icon === "string" ? t.icon : "",
-    key: typeof t.key === "string" ? t.key : "", options: typeof t.options === "string" ? t.options : "",
+    session: typeof t.session === "string" ? t.session : "", options: typeof t.options === "string" ? t.options : "",
   }
 }
 
@@ -940,13 +940,12 @@ async function openTab(t: TabInfo, opts: AppOptions): Promise<TabApp> {
   await domReady()
   const ui = tabPage(t, opts)
   const options = tabOptions(t.options)
-  if (!TAB_KEY_RE.test(t.key) || options === null) {
+  if (!SESSION_RE.test(t.session) || options === null) {
     ui.cover(`This link to ${ui.title} is incomplete. Ask your AI to open the app again for a new link.`, "not connected")
-    throw new Error("the tab's link is incomplete: no tab key, or options that don't decode")
+    throw new Error("the tab's link is incomplete: no session, or options that don't decode")
   }
-  // The tab's endpoints, same-origin; the key goes in a header, never in a URL.
-  const base = `${t.relay}/apps/${t.host}/tab`
-  const key = { "x-as-tab-key": t.key }
+  // The session's page endpoints (a card's too), on the tab's own origin.
+  const base = `${t.relay}/apps/${t.host}/s/${t.session}`
   let booted = false
   let gone = false
   let mine = ""  // the session id of this tab's link: the relay names the session's tab by it
@@ -961,7 +960,7 @@ async function openTab(t: TabInfo, opts: AppOptions): Promise<TabApp> {
   }))
   // was: this tab's link before (its link session was renewed): the relay gives it back only if no newer tab took it.
   const register = async (token: string, was?: string): Promise<void> => {
-    const res = await fetch(`${base}/link`, { method: "POST", headers: { "content-type": "text/plain", ...key }, body: JSON.stringify({ token, ...(was ? { was } : {}) }) })
+    const res = await fetch(`${base}/tab`, { method: "POST", headers: { "content-type": "text/plain" }, body: JSON.stringify({ token, ...(was ? { was } : {}) }) })
     const j = await res.json().catch(() => null) as { error?: { code?: unknown; message?: unknown } } | null
     if (res.status === 409 && j?.error?.code === "tab_replaced") throw new TabReplaced()
     if (!res.ok) throw new TabRefused(typeof j?.error?.message === "string" ? j.error.message : `HTTP ${res.status}`)
@@ -1006,7 +1005,7 @@ async function openTab(t: TabInfo, opts: AppOptions): Promise<TabApp> {
     if (text.length > MAX_EVENT_TEXT) text = text.slice(0, MAX_EVENT_TEXT - 1) + "…"
     // hold=0: no chat to send an event to, so the relay keeps every one for the agent's next listen.
     const send = (d: unknown) => fetch(`${base}/event?hold=0`, {
-      method: "POST", headers: { "content-type": "text/plain", ...key }, body: JSON.stringify({ kind, text, ...(d !== undefined ? { data: d } : {}) }),
+      method: "POST", headers: { "content-type": "text/plain" }, body: JSON.stringify({ kind, text, ...(d !== undefined ? { data: d } : {}) }),
     })
     try {
       let res = await send(data)
@@ -1029,7 +1028,7 @@ async function openTab(t: TabInfo, opts: AppOptions): Promise<TabApp> {
     if (gone) return
     ui.connected(session.connected)
     try {
-      const res = await fetch(`${base}/state?tab=${mine}`, { headers: key })
+      const res = await fetch(`${base}/state?tab=${mine}`)
       if (!res.ok) return
       const j = (await res.json()) as { listening?: unknown; tab?: unknown }
       ui.listening(j.listening === true)
@@ -1041,7 +1040,7 @@ async function openTab(t: TabInfo, opts: AppOptions): Promise<TabApp> {
   // Closing or reloading the tab ends its link at once (a reload hands in a new one), and the session has no tab then
   // (a paused card offers Open again).
   addEventListener("pagehide", () => {
-    if (!gone) void fetch(`${base}/leave`, { method: "POST", keepalive: true, headers: { "content-type": "text/plain", ...key }, body: JSON.stringify({ id: mine }) }).catch(() => {})
+    if (!gone) void fetch(`${base}/leave`, { method: "POST", keepalive: true, headers: { "content-type": "text/plain" }, body: JSON.stringify({ id: mine }) }).catch(() => {})
     try { session.close() } catch { /* already closed */ }
   })
 

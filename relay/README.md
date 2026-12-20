@@ -30,7 +30,7 @@ The Cloudflare Worker and Durable Object behind agentsocket.dev. Apps hold a Web
 | `POST /mcp` | The link door's tools over MCP, and the [approved apps](#approved-apps) for clients that show MCP Apps. |
 | `POST /apps/<host>/mcp` | An app inside an AI chat: its open and listen tools and its loader page, from `https://<host>/.well-known/agent-socket-app.json`. |
 | `POST /apps/<host>/s/<session>/event`, `GET /apps/<host>/s/<session>/state` | The app's page posts events and asks whether the agent listens (and which tab the app is open in). Only from the page's own origin. |
-| `GET /apps/<host>/tab`, `POST /apps/<host>/s/<session>/tab` | On a connector domain with `LINK_ORIGIN`: the app in a browser tab (the session in the link's fragment), and the tab handing in its agent-socket link. [protocol.md](../docs/protocol.md#an-app-in-a-browser-tab). |
+| `GET /apps/<host>/tab`, `POST /apps/<host>/s/<session>/tab`, `POST /apps/<host>/s/<session>/leave` | On a connector domain with `LINK_ORIGIN`: the app in a browser tab (the session in the link's fragment), and the tab handing in its agent-socket link. [protocol.md](../docs/protocol.md#an-app-in-a-browser-tab). |
 | `GET /apps/<host>/script.js` | An approved app's script, pinned: adds the manifest's script with the approved `integrity`. |
 | `GET /apps/runtime.js` | The SDK's MCP App transport (`@agent-socket/sdk/mcp-app`), a static asset in `public/apps/`. |
 | `GET /_debug/health`, `POST /_debug/kill-ws/<id>[?end=1\|?hold=<ms>]`, `GET /_debug/state/<id>`, `POST /_debug/evict/<id>`, `GET /_debug/usage` | Only with `DEBUG=1`. `/_debug/usage`: the last 200 [usage events](#usage-events) this isolate recorded, with or without the `USAGE` binding. |

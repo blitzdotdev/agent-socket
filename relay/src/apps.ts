@@ -42,22 +42,15 @@
 // apps in a browser tab, for chats that can't show the card (Claude Code in a
 // terminal) and from the card's Open in new tab:
 //
-//   GET  /apps/<host>/tab#k=<tab key>&o=<options>   the tab: the loader as a page of its own (tabHtml), with real CSP
-//                                            and framing headers; the tab key and the open's options in the fragment
-//   POST /apps/<host>/tab/link               the tab hands in its agent-socket link ({token, was?}, text/plain JSON):
+//   GET  /apps/<host>/tab#s=<session>&o=<options>   the tab: the loader as a page of its own (tabHtml), with a CSP
+//                                            from the manifest; the session and the open's options in the fragment
+//   POST /apps/<host>/s/<session>/tab        the tab hands in its agent-socket link ({token, was?}, text/plain JSON):
 //                                            the tab's tools are reached through it; the latest tab replaces any other
-//   POST /apps/<host>/tab/event              the tab's events, as a card's /s/<session>/event
-//   GET  /apps/<host>/tab/state?tab=<id>     {listening, tab}, as a card's; it also says the tab <id> is alive
-//   POST /apps/<host>/tab/leave              {id}: the tab closed
+//   POST /apps/<host>/s/<session>/leave      {id}: the tab closed
+//   …/s/<session>/event, …/state?tab=<id>   as a card's (the tab's origin is the hostname's own); a state request
+//                                            from the tab <id> says it is alive
 //   <name>_call {session, path, …}           the agent's calls into the tab, forwarded through that link (mcp.ts
 //                                            `call`), on LINK_ORIGIN; listed to every client of the hostname
-//
-// The tab key (header x-as-tab-key on the tab's endpoints, never in a URL the
-// relay sees) is the session id sealed for the tab: it opens the session's tab
-// endpoints and nothing else. The session id itself stays with the agent, who
-// alone can listen, call the tab and read its link; a tab link handed around
-// can take the tab over (the agent hears it) and post page events, no more.
-// Only a hostname that lists one app serves tabs: its origin is that app's.
 //
 // The tab's page runs the SDK's tab door (sdk/src/mcp-app.ts): it opens a link
 // session on LINK_ORIGIN, hands its link in, posts "opened" and the person's
@@ -96,11 +89,6 @@ const MAX_FALLBACK_BYTES = 4096
 const LISTEN_PREFIX = "asl"
 const LISTEN_MAX_MS = 2 * 3_600_000
 const LISTEN_TTL_MS = LISTEN_MAX_MS + 3_600_000
-// A tab's agent-socket link, sealed for the session's storage (the relay alone can open it), bound to the session and host.
-const TAB_LINK_PREFIX = "ast"
-// A tab key: the session id sealed for its tab, bound to the app's host (tabKeyOf).
-const TAB_KEY_PREFIX = "atk"
-const TAB_KEY_RE = /^atk\.[A-Za-z0-9_-]{40,1500}$/
 const LINK_ID_RE = /^[0-9A-HJKMNP-TV-Z]{8}$/
 const MAX_TAB_BYTES = 1024
 
@@ -115,14 +103,13 @@ export type LinkCall = (tool: "call" | "task_result", args: { [k: string]: Json 
  */
 export async function handleApps(req: Request, env: Env, connector?: Connector, forward?: Forward): Promise<Response> {
   const url = new URL(req.url)
-  const m = url.pathname.match(/^\/apps\/([^/]+)\/(?:(mcp)|(script\.js)|(tab)(?:\/(link|event|state|leave))?|s\/([^/]+)\/(event|state|fallback))$/)
+  const m = url.pathname.match(/^\/apps\/([^/]+)\/(?:(mcp)|(script\.js)|(tab)|s\/([^/]+)\/(event|state|fallback|tab|leave))$/)
   if (!m) return errorResponse("not_found", "no route: app mode is /apps/<host>/mcp", 404)
   const host = m[1]!
-  const tabOp = m[5] as TabOp | undefined
-  const page = m[7] as "event" | "state" | "fallback" | undefined
+  const page = m[6] as keyof typeof PAGE_STEP | undefined
   const use = usage(req, env, m[2] ? "app_mcp" : "page")
   let approved: ApprovedApp | undefined
-  const step = (): Step => tabOp ? TAB_STEP[tabOp] : page ? PAGE_STEP[page] : m[4] ? "tab_page" : "request"
+  const step = (): Step => page ? PAGE_STEP[page] : m[4] ? "tab_page" : "request"
   // A refusal before the request reaches its endpoint, recorded with its outcome.
   const refuse = (outcome: string, res: Response, at = host) => {
     use({ step: step(), detail: page || m[4] ? undefined : m[2] ? "mcp" : "script", outcome, host: at, name: approved?.name })
@@ -149,38 +136,28 @@ export async function handleApps(req: Request, env: Env, connector?: Connector, 
     return res.ok ? res : refuse(res.status === 429 ? "rate_limited" : res.status === 502 ? "manifest_failed" : "not_found", res)
   }
   const rec = (e: Omit<UsageEvent, "host" | "name">) => use({ host, name: approved?.name, ...e })
+  // Tabs: only a connector hostname's (its own origin, the owner's), and only with LINK_ORIGIN, where their links are.
+  const link = tabsOn(env, connector, forward)
+  if ((m[4] || page === "tab" || page === "leave") && !link) return refuse("not_found", errorResponse("not_found", "this host opens no apps in a browser tab (only a connector hostname of a relay with LINK_ORIGIN does)", 404))
+  if (m[4]) return tabPage(req, env, approved!, link!, rec)
+  const session = m[5]!
   const key = await taskKey(env.MCP_TASK_SECRET)
-  if (m[4]) {
-    // Tabs: only a connector hostname's that lists one app (its own origin, the owner's, that app's alone), and only
-    // with LINK_ORIGIN, where their links are.
-    const link = tabsOn(env, connector, forward)
-    if (!link) return refuse("not_found", errorResponse("not_found", "this host opens no apps in a browser tab (only a connector hostname of one app, on a relay with LINK_ORIGIN, does)", 404))
-    if (!tabOp) return tabPage(req, env, approved!, link, rec)
-    // The tab's own endpoints: its origin (a same-origin GET carries none: Sec-Fetch-Site says it), and its key.
-    const origin = req.headers.get("origin") ?? (req.method === "GET" && req.headers.get("sec-fetch-site") === "same-origin" ? url.origin : null)
-    if (origin !== url.origin) return refuse("csrf_denied", errorResponse("csrf_denied", `only the app's own tab may call this (from ${url.origin})`, 403, { vary: "origin" }))
-    const tabKey = req.headers.get("x-as-tab-key") ?? ""
-    const opened = key && TAB_KEY_RE.test(tabKey) ? await openTaskId(TAB_KEY_PREFIX, tabKey, key, host) : null
-    const session = typeof opened?.[0] === "string" ? opened[0] : null
-    const made = session ? await sessionOk(session, host, key, connector!.hostname) : null
-    if (!session || made === null) return refuse("bad_session", errorResponse("not_found", "no such session (the tab key is wrong)", 404))
-    if (tabOp === "link") return tabLinkEndpoint(req, env, host, session, made, url.origin, key!, link, forward!, rec)
-    if (tabOp === "leave") return tabLeave(req, env, host, session, url.origin, rec)
-    const from = url.searchParams.get("tab")
-    return pageEndpoint(req, env, host, session, tabOp, [url.origin], rec, { origin: url.origin, from: from !== null && LINK_ID_RE.test(from) ? from : undefined })
-  }
-  const session = m[6]!
-  const made = await sessionOk(session, host, key, connector?.hostname)
-  if (made === null) return refuse("bad_session", errorResponse("not_found", "no such session (the id is wrong)", 404))
-  // An approved app's page may also run under /mcp's connector URL (its own origin there); on a connector domain, only there.
+  if ((await sessionOk(session, host, key, connector?.hostname)) === null) return refuse("bad_session", errorResponse("not_found", "no such session (the id is wrong)", 404))
+  // An approved app's page may also run under /mcp's connector URL (its own origin there); on a connector domain, only
+  // there, and in a browser tab (the hostname's own origin).
   const origins = connector ? [] : await pageOrigins(serverUrl, env)
   if (approved) origins.push(...await pageOrigins(`${url.origin}/mcp`, env))
-  return pageEndpoint(req, env, host, session, page!, [...new Set(origins)], rec)
+  if (link) origins.push(url.origin)
+  // A browser sends no Origin on a same-origin GET (the tab's state): Sec-Fetch-Site says it is the tab's.
+  const self = link && req.method === "GET" && !req.headers.has("origin") && req.headers.get("sec-fetch-site") === "same-origin" ? url.origin : undefined
+  const allowed = [...new Set(origins)]
+  if (page === "tab") return tabLinkEndpoint(req, env, host, session, allowed, link!, forward!, rec)
+  if (page === "leave") return tabLeave(req, env, host, session, allowed, rec)
+  const from = url.searchParams.get("tab")
+  return pageEndpoint(req, env, host, session, page!, allowed, rec, self, from !== null && LINK_ID_RE.test(from) ? from : undefined)
 }
 
-export const PAGE_STEP = { event: "page_event", state: "state", fallback: "fallback" } as const
-type TabOp = "link" | "event" | "state" | "leave"
-export const TAB_STEP = { link: "tab", event: "page_event", state: "state", leave: "tab" } as const
+export const PAGE_STEP = { event: "page_event", state: "state", fallback: "fallback", tab: "tab", leave: "tab" } as const
 
 // The MCP Apps hosts whose page origin we know, as a function of the connector
 // URL. Add a host here once its origin rule is known; until then a relay can
@@ -515,7 +492,7 @@ async function openTool(app: App, options: object, m: Rpc, ui: boolean): Promise
   const md = man.agentsMd.length > AGENTS_MD_IN_RESULT ? man.agentsMd.slice(0, AGENTS_MD_IN_RESULT) + "\n…(cut)" : man.agentsMd
   const structured = { session, options, app: { name: man.name, title: man.title }, card: man.card, events: `${app.relay}/apps/${host}/s/${session}` }
   if (app.tab) {
-    const tab = await tabUrl(app, session, json)
+    const tab = tabUrl(app, session, json)
     const listen = `call ${app.listen} {"session": "${session}"} and end your turn: it wakes you when the app is open`
     const lead = ui
       ? `${man.title} is open as a card in the chat (session ${session}); it starts when the person clicks Open on the card. ` +
@@ -544,13 +521,12 @@ async function openTool(app: App, options: object, m: Rpc, ui: boolean): Promise
 }
 
 /**
- * The browser tab's address for a session: its tab key (not the session id, which stays with the agent) and the open's
- * options in the fragment, which a browser never sends (not to the relay, nor in a Referer). json: the options as JSON;
- * left out when empty.
+ * The browser tab's address for a session: the session and the open's options in the fragment. json: the options as
+ * JSON; left out when empty.
  */
-async function tabUrl(app: App, session: string, json: string): Promise<string> {
+function tabUrl(app: App, session: string, json: string): string {
   const o = json === "{}" ? "" : `&o=${toB64url(new TextEncoder().encode(json))}`
-  return `${app.relay}/apps/${app.host}/tab#k=${await tabKeyOf(session, app.host, app.key)}${o}`
+  return `${app.relay}/apps/${app.host}/tab#s=${session}${o}`
 }
 
 async function listenTool(app: App, args: { [k: string]: Json }, task: boolean, m: Rpc): Promise<object> {
@@ -618,8 +594,7 @@ async function tabLine(app: App, session: string, events: AppEvent[]): Promise<s
 // The token of the tab the app is open in (null: none), and how many tabs a newer one replaced in this session.
 async function tabOf(app: App, session: string): Promise<{ token: string | null; replaced: number }> {
   const t = await appSession(app.env, session).tabLink(app.host)
-  const parts = t?.link ? await openTaskId(TAB_LINK_PREFIX, t.link, app.key, tabBind(session, app.host)) : null
-  return { token: typeof parts?.[0] === "string" && parseAgentToken(parts[0]) ? parts[0] : null, replaced: t?.replaced ?? 0 }
+  return { token: t?.link && parseAgentToken(t.link) ? t.link : null, replaced: t?.replaced ?? 0 }
 }
 
 // A tab's link that no longer reaches it: the relay's answer for a revoked or unknown token, or a session whose app (the
@@ -871,12 +846,11 @@ export function appDoor(req: Request, env: Env, connector?: Connector, linkCall?
 const UNKNOWN = "(unknown)"
 
 /**
- * LINK_ORIGIN when a connector domain's apps open in a browser tab, else null: a connector hostname that lists one app
- * (with several, their tabs would share its origin: storage, and each other's tab endpoints), LINK_ORIGIN set, and the
- * Worker's routing to reach it (wired: mcp.ts's link tools, or worker.ts's forward).
+ * LINK_ORIGIN when a connector domain's apps open in a browser tab, else null: a connector hostname, LINK_ORIGIN set,
+ * and the Worker's routing to reach it (wired: mcp.ts's link tools, or worker.ts's forward).
  */
 function tabsOn(env: Env, connector: Connector | undefined, wired: unknown): string | null {
-  return connector && connector.apps.length === 1 && wired ? linkOrigin(env) : null
+  return connector && wired ? linkOrigin(env) : null
 }
 
 // An approved app's script, pinned: the loader on /mcp loads this from the
@@ -944,9 +918,8 @@ export function loaderHtml(man: Manifest, relay: string, src: string): string {
 // ── The browser tab ──────────────────────────────────────────────────────
 // A connector hostname's app as a page of its own: the loader's runtime and the
 // app's script (pinned when the entry has integrity), with the SDK's tab door
-// (AgentSocketLoader.tab). The tab key and the open's options come in the
-// fragment; the page keeps them in sessionStorage (a reload works) and takes
-// them out of the address bar. Unlike the loader, this page may change.
+// (AgentSocketLoader.tab). The session id and the open's options come in the
+// fragment. Unlike the loader, this page may change.
 
 async function tabPage(req: Request, env: Env, a: ApprovedApp, link: string, rec: (e: Omit<UsageEvent, "host" | "name">) => void): Promise<Response> {
   if (req.method !== "GET" && req.method !== "HEAD") {
@@ -971,7 +944,7 @@ async function tabPage(req: Request, env: Env, a: ApprovedApp, link: string, rec
 
 /**
  * The tab's headers: a CSP from the manifest, as the card's _meta.ui.csp is built, shaped like what claude.ai's frame
- * allows (inline scripts and eval, blob: and data:), and no framing, no referrer, no caching.
+ * allows (inline scripts and eval, blob: and data:), and no caching.
  */
 export function tabHeaders(man: Manifest, link: string): Record<string, string> {
   const res = [...new Set([new URL(man.script).origin, ...man.csp.resourceDomains])].join(" ")
@@ -989,20 +962,9 @@ export function tabHeaders(man: Manifest, link: string): Record<string, string> 
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'none'",
-    "frame-ancestors 'none'",
   ].join("; ")
-  return {
-    "content-type": "text/html; charset=utf-8", "content-security-policy": csp, "x-frame-options": "DENY", "referrer-policy": "no-referrer",
-    "cache-control": "no-store", "x-content-type-options": "nosniff",
-    // No opener for a page the app opens to reach back, except its own popups; and no device or payment features.
-    "cross-origin-opener-policy": "same-origin-allow-popups", "permissions-policy": PERMISSIONS,
-  }
+  return { "content-type": "text/html; charset=utf-8", "content-security-policy": csp, "cache-control": "no-store", "x-content-type-options": "nosniff" }
 }
-
-// The features a tab may not use, as in a claude.ai frame (none of them is allowed there).
-const PERMISSIONS = ["accelerometer", "ambient-light-sensor", "bluetooth", "camera", "display-capture", "geolocation", "gyroscope", "hid",
-  "idle-detection", "magnetometer", "microphone", "midi", "payment", "publickey-credentials-create", "publickey-credentials-get", "serial", "usb",
-  "xr-spatial-tracking"].map((f) => `${f}=()`).join(", ")
 
 // relay: the hostname (runtime, events); link: LINK_ORIGIN (the tab's link session); src: the app's script (or its pin).
 export function tabHtml(man: Manifest, relay: string, link: string, src: string, host: string): string {
@@ -1018,16 +980,10 @@ export function tabHtml(man: Manifest, relay: string, link: string, src: string,
 <style>html, body { margin: 0; } .as-boot { padding: 16px; color: #8c8f96; font: 13px/1.4 system-ui, -apple-system, sans-serif; }</style>
 <script>
 ;(() => {
-  // The tab key and the options travel in the fragment: kept for a reload, then out of the address bar.
-  const key = "agent-socket-tab:" + location.pathname
-  let h = location.hash.slice(1)
-  if (h) {
-    try { sessionStorage.setItem(key, h) } catch {}
-    history.replaceState(null, "", location.pathname + location.search)
-  } else try { h = sessionStorage.getItem(key) || "" } catch {}
-  const p = new URLSearchParams(h)
+  // The session and the options come in the fragment.
+  const p = new URLSearchParams(location.hash.slice(1))
   window.AgentSocketLoader = ${JSON.stringify(loader).replace(/</g, "\\u003c")}
-  window.AgentSocketLoader.tab.key = p.get("k") || ""
+  window.AgentSocketLoader.tab.session = p.get("s") || ""
   window.AgentSocketLoader.tab.options = p.get("o") || ""
 })()
 </script>
@@ -1047,17 +1003,19 @@ export function tabHtml(man: Manifest, relay: string, link: string, src: string,
 }
 
 /**
- * POST /apps/<host>/tab/link: the tab hands in its agent-socket link, {token, was?} as text/plain JSON (was: the id of
- * its link before, when its link session was renewed). The token must be a live link on LINK_ORIGIN (its tools.json
- * answers). Kept sealed in the session, bound to it and the app's host.
+ * POST /apps/<host>/s/<session>/tab: the tab hands in its agent-socket link, {token, was?} as text/plain JSON (was: the
+ * id of its link before, when its link session was renewed). From the app's own page origins, as /event. The token must
+ * be a live link on LINK_ORIGIN (its tools.json answers).
  */
-async function tabLinkEndpoint(req: Request, env: Env, host: string, session: string, made: number, origin: string, key: CryptoKey, link: string, forward: Forward,
+async function tabLinkEndpoint(req: Request, env: Env, host: string, session: string, allowed: string[], link: string, forward: Forward,
   rec: (e: Omit<UsageEvent, "host" | "name">) => void): Promise<Response> {
   const done = async (res: Response, e: Partial<UsageEvent> = {}): Promise<Response> => {
     const code = res.ok ? null : ((await res.clone().json().catch(() => null)) as { error?: { code?: string } } | null)?.error?.code ?? `http_${res.status}`
     rec({ step: "tab", outcome: code ?? "registered", ...e })
     return res
   }
+  const origin = req.headers.get("origin")
+  if (!origin || !allowed.includes(origin)) return done(csrfDenied(allowed))
   const cors = { "access-control-allow-origin": origin, vary: "origin" }
   if (req.method !== "POST") return done(errorResponse("not_found", "POST only", 405, { ...cors, allow: "POST" }))
   const o = await tabBody(req)
@@ -1071,14 +1029,18 @@ async function tabLinkEndpoint(req: Request, env: Env, host: string, session: st
   const live = await forward(new Request(`${link}/v1/t/${token}/tools.json`))
   await live.body?.cancel()
   if (live.status !== 200) return done(errorResponse("protocol_error", `that token isn't a live link on ${link}`, 400, cors))
-  const sealed = await sealTaskId(TAB_LINK_PREFIX, [token], key, tabBind(session, host))
-  const r = await appSession(env, session).registerTab(host, made, sealed, parsed.sessionId, was, session, req.headers.get("cf-connecting-ip") ?? "")
+  const r = await appSession(env, session).registerTab(host, token, parsed.sessionId, was, session, req.headers.get("cf-connecting-ip") ?? "")
   if (!r.ok) return done(errorResponse(r.code, r.message, r.status, { ...cors, ...(r.retryAfter ? { "retry-after": String(r.retryAfter) } : {}) }))
   return done(Response.json({ replaced: r.replaced }, { headers: { ...cors, "cache-control": "no-store" } }), r.replaced ? { detail: "replaced" } : {})
 }
 
-/** POST /apps/<host>/tab/leave: {id}, the tab's link's session id: the tab closed. */
-async function tabLeave(req: Request, env: Env, host: string, session: string, origin: string, rec: (e: Omit<UsageEvent, "host" | "name">) => void): Promise<Response> {
+/** POST /apps/<host>/s/<session>/leave: {id}, the tab's link's session id: the tab closed. From the app's own page origins. */
+async function tabLeave(req: Request, env: Env, host: string, session: string, allowed: string[], rec: (e: Omit<UsageEvent, "host" | "name">) => void): Promise<Response> {
+  const origin = req.headers.get("origin")
+  if (!origin || !allowed.includes(origin)) {
+    rec({ step: "tab", detail: "leave", outcome: "csrf_denied" })
+    return csrfDenied(allowed)
+  }
   const cors = { "access-control-allow-origin": origin, vary: "origin" }
   const o = req.method === "POST" ? await tabBody(req) : null
   const id = o && o !== "too_large" && Object.keys(o).length === 1 && typeof o.id === "string" && LINK_ID_RE.test(o.id) ? o.id : null
@@ -1101,19 +1063,15 @@ async function tabBody(req: Request): Promise<{ [k: string]: unknown } | null | 
   } catch { return null }
 }
 
-// What a tab's sealed link is bound to: its session and the app's host.
-const tabBind = (session: string, host: string) => JSON.stringify([session, host])
-
-/** The tab key for a session: the session id sealed for its tab, bound to the app's host. */
-const tabKeyOf = (session: string, host: string, key: CryptoKey) => sealTaskId(TAB_KEY_PREFIX, [session], key, host)
+const csrfDenied = (allowed: string[]) => errorResponse("csrf_denied", `only the app's own page may call this (from ${allowed.join(", ")})`, 403, { vary: "origin" })
 
 // ── The page's endpoints ─────────────────────────────────────────────────
 
-// rec: records this request's usage event (its step and outcome; the app is known). tab: a tab's endpoint (handleApps
-// checked its origin, which a same-origin GET doesn't send): its origin, and the tab asking for the state (its link's
-// session id), which is alive then.
+// rec: records this request's usage event (its step and outcome; the app is known). self: the tab's origin, for its
+// same-origin GET, which carries no Origin (handleApps checked Sec-Fetch-Site). from: the tab asking for the state (its
+// link's session id), which is alive then.
 async function pageEndpoint(req: Request, env: Env, host: string, session: string, what: "event" | "state" | "fallback", allowed: string[], rec: (e: Omit<UsageEvent, "host" | "name">) => void,
-  tab?: { origin: string; from?: string }): Promise<Response> {
+  self?: string, from?: string): Promise<Response> {
   const step = PAGE_STEP[what]
   // The answer, recorded: stored (an event), sent (a fallback, with how many), else the error's code. A state that
   // worked isn't recorded (the page asks it often).
@@ -1124,13 +1082,13 @@ async function pageEndpoint(req: Request, env: Env, host: string, session: strin
   }
   // A form or a script on any other site could post here (text/plain needs no
   // preflight), so the origin is checked, not only left to the browser.
-  const origin = tab ? tab.origin : req.headers.get("origin")
-  if (!origin || !allowed.includes(origin)) return done(errorResponse("csrf_denied", `only the app's own page may call this (from ${allowed.join(", ")})`, 403, { vary: "origin" }))
+  const origin = req.headers.get("origin") ?? self ?? null
+  if (!origin || !allowed.includes(origin)) return done(csrfDenied(allowed))
   const cors = { "access-control-allow-origin": origin, vary: "origin" }
   const stub = appSession(env, session)
   if (what === "state") {
     if (req.method !== "GET") return done(errorResponse("not_found", "GET only", 405, { ...cors, allow: "GET" }))
-    const state = await stub.listening(host, tab?.from)
+    const state = await stub.listening(host, from)
     if (state === null) return done(errorResponse("not_found", "no such session (it ended, or the id is wrong)", 404, cors))
     if (state === "busy") return done(errorResponse("rate_limited", `the relay is busy: retry in ${busySeconds()} s`, 429, { ...cors, "retry-after": String(busySeconds()) }))
     return Response.json(state, { headers: { ...cors, "cache-control": "no-store" } })
