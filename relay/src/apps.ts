@@ -1031,6 +1031,12 @@ async function tabLinkEndpoint(req: Request, env: Env, host: string, session: st
   // A live link of this relay: its session answers tools.json.
   const live = await forward(new Request(`${link}/v1/t/${token}/tools.json`))
   await live.body?.cancel()
+  // Busy (429) or failing (5xx) says nothing about the token: pass it on, so the tab tries again. Not 503: that is
+  // app_offline, which the relay gives alike for a link that's gone and one whose app is away (it doesn't tell which).
+  if (live.status === 429 || (live.status >= 500 && live.status !== 503)) {
+    const retry = live.headers.get("retry-after")
+    return done(errorResponse(live.status === 429 ? "rate_limited" : "internal_error", `checking the link on ${link} failed for now (HTTP ${live.status}): try again`, live.status === 429 ? 429 : 503, { ...cors, ...(retry ? { "retry-after": retry } : {}) }))
+  }
   if (live.status !== 200) return done(errorResponse("protocol_error", `that token isn't a live link on ${link}`, 400, cors))
   const r = await appSession(env, session).registerTab(host, token, tab, session, req.headers.get("cf-connecting-ip") ?? "")
   if (!r.ok) return done(errorResponse(r.code, r.message, r.status, { ...cors, ...(r.retryAfter ? { "retry-after": String(r.retryAfter) } : {}) }))
