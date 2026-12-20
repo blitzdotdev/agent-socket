@@ -482,9 +482,11 @@ async function answerApp(m: Rpc, app: App, ui: boolean): Promise<object> {
 async function openTool(app: App, options: object, m: Rpc, ui: boolean): Promise<object> {
   const { man, host } = app
   const json = JSON.stringify(options)
-  if (json.length > MAX_OPTIONS_BYTES) {
+  // In UTF-8 bytes, as the tab link carries them (base64url of the bytes: at most 10,923 characters).
+  const bytes = new TextEncoder().encode(json).length
+  if (bytes > MAX_OPTIONS_BYTES) {
     note(app, m, { step: "open", outcome: "options_too_large" })
-    return toolError(`The options are too large (${json.length} characters; at most ${MAX_OPTIONS_BYTES}).`)
+    return toolError(`The options are too large (${bytes} bytes as UTF-8 JSON; at most ${MAX_OPTIONS_BYTES}).`)
   }
   // Nothing is stored: the id is sealed, and the options go to the page in this result.
   const session = await sealTaskId(SESSION_PREFIX, [host, Date.now(), ...(app.via ? [app.via] : [])], app.key)

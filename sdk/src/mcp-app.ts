@@ -131,8 +131,9 @@ const LATE = Symbol("late")
 const LISTEN_REFRESH_MS = 30_000
 const WAKE_KINDS = new Set(["opened", "action", "message", "result"])
 // A tab link after the relay's origin: its page for one session, the options (if any) as base64url JSON.
-const TAB_URL_RE = /^\/apps\/[a-z0-9.:-]{1,260}\/tab#s=ass\.[A-Za-z0-9_-]{40,800}(?:&o=[A-Za-z0-9_-]{1,16384})?$/
-// How often a paused card asks whether its tab is still there (it un-pauses when not).
+const TAB_URL_RE = /^\/apps\/[a-z0-9.:-]{1,260}\/tab#s=ass\.[A-Za-z0-9_-]{40,800}(?:&o=[A-Za-z0-9_-]{1,10923})?$/
+// How often a paused card asks whether its tab is still there (it un-pauses when not), and a card whose app is open
+// whether a tab took the session (it pauses then).
 const TAB_REFRESH_MS = 10_000
 const MAX_EVENT_TEXT = 4000  // the relay's cap on an event's text
 const SAVE_AFTER_CALL_MS = 1000
@@ -328,7 +329,10 @@ class McpAppDoor implements McpApp {
       this.applyContext({ displayMode: "inline", ...(init.hostContext ?? {}) })
       addEventListener("resize", () => this.size())
       setInterval(() => { if (this.phase === "card" && document.visibilityState === "visible") void this.refreshListening() }, LISTEN_REFRESH_MS)
-      setInterval(() => { if (this.phase === "tab" && document.visibilityState === "visible") void this.refreshListening() }, TAB_REFRESH_MS)
+      // Paused, or open here with a tab link: whether a tab runs the app (pause) or none does any more (un-pause).
+      setInterval(() => { if ((this.phase === "tab" || (this.phase === "open" && this.from.tab)) && document.visibilityState === "visible") void this.refreshListening() }, TAB_REFRESH_MS)
+      // Back from another browser tab (the app's, say): look at once.
+      document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && this.session) void this.refreshListening() })
     })
   }
 
@@ -845,7 +849,8 @@ interface TabInfo { relay: string; link: string; host: string; name: string; tit
 
 const ORIGIN_RE = /^https?:\/\/[A-Za-z0-9.-]+(?::\d{1,5})?$/
 const SESSION_RE = /^ass\.[A-Za-z0-9_-]{40,800}$/
-const OPTIONS_RE = /^[A-Za-z0-9_-]{1,16384}$/
+// The open's options as the relay puts them in the link: base64url of at most 8 KiB of UTF-8 JSON (relay MAX_OPTIONS_BYTES).
+const OPTIONS_RE = /^[A-Za-z0-9_-]{1,10923}$/
 const TAB_STATE_MS = 15_000
 
 // The relay's tab page sets AgentSocketLoader.tab (relay/src/apps.ts tabHtml). Only a top-level page takes the tab
@@ -890,6 +895,7 @@ html, body { margin: 0; }
 .as-strip .as-chip { padding: 2px 7px; border-radius: 999px; background: var(--as-bg); }
 .as-strip .as-ok { color: light-dark(#1d7a3a, #6fd08c); } .as-strip .as-bad { color: light-dark(#b42318, #ff8a80); }
 .as-app { flex: 1; min-height: 0; position: relative; }
+.as-mount { position: absolute; inset: 0; }
 .as-cover { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; padding: 24px; box-sizing: border-box; text-align: center;
   background: var(--as-bg); font: 15px/1.5 var(--as-font); color: var(--as-fg); z-index: 2147483647; }
 :root.as-covered .as-cover { display: flex; }
@@ -904,7 +910,7 @@ function tabPage(t: TabInfo, opts: AppOptions) {
   const root = document.createElement("div")
   root.id = "as-tab"
   root.innerHTML = `<div class="as-strip" role="status"><span class="as-strip-icon"></span><span class="as-strip-title"></span>` +
-    `<span class="as-chip as-conn"></span><span class="as-chip as-listen"></span></div><div class="as-app"><div class="as-cover"></div></div>`
+    `<span class="as-chip as-conn"></span><span class="as-chip as-listen"></span></div><div class="as-app"><div class="as-mount"></div><div class="as-cover"></div></div>`
   document.body.appendChild(root)
   const q = (cls: string) => root.querySelector(`.${cls}`) as HTMLElement
   const title = opts.card?.title ?? t.title
@@ -916,7 +922,8 @@ function tabPage(t: TabInfo, opts: AppOptions) {
   const chip = (cls: string, text: string, state: "" | "as-ok" | "as-bad") => { const c = q(cls); c.textContent = text; c.className = `as-chip ${cls} ${state}`.trim() }
   chip("as-conn", "connecting your AI…", "")
   chip("as-listen", "AI: ?", "")
-  const app = q("as-app")
+  // The app's own element: boot() may replace what is in it; the cover is its sibling.
+  const app = q("as-mount")
   return {
     title, app,
     connected: (on: boolean) => chip("as-conn", on ? "AI connected" : "AI reconnecting…", on ? "as-ok" : "as-bad"),
@@ -932,7 +939,8 @@ function tabPage(t: TabInfo, opts: AppOptions) {
   }
 }
 
-class TabRefused extends Error {}
+// status: the relay's answer (0: it didn't answer).
+class TabRefused extends Error { constructor(message: string, readonly status: number) { super(message) } }
 // The relay gave the session to a newer tab while this one's link was renewed.
 class TabReplaced extends Error {}
 
@@ -950,6 +958,7 @@ async function openTab(t: TabInfo, opts: AppOptions): Promise<TabApp> {
   let gone = false
   let mine = ""  // the session id of this tab's link: the relay names the session's tab by it
   let link = ""  // this tab's link, for a reconnect that changes it
+  let renewals = 0  // counts link renewals: a newer one ends an older one's retries
   // The agent can reach the tools once the link is handed in, before the app is up: they say so until then.
   const guarded = opts.tools.map((tool) => ({
     ...tool,
@@ -960,10 +969,13 @@ async function openTab(t: TabInfo, opts: AppOptions): Promise<TabApp> {
   }))
   // was: this tab's link before (its link session was renewed): the relay gives it back only if no newer tab took it.
   const register = async (token: string, was?: string): Promise<void> => {
-    const res = await fetch(`${base}/tab`, { method: "POST", headers: { "content-type": "text/plain" }, body: JSON.stringify({ token, ...(was ? { was } : {}) }) })
+    let res: Response
+    try {
+      res = await fetch(`${base}/tab`, { method: "POST", headers: { "content-type": "text/plain" }, body: JSON.stringify({ token, ...(was ? { was } : {}) }) })
+    } catch (e) { throw new TabRefused(`the relay didn't answer: ${String((e as Error)?.message ?? e)}`, 0) }
     const j = await res.json().catch(() => null) as { error?: { code?: unknown; message?: unknown } } | null
     if (res.status === 409 && j?.error?.code === "tab_replaced") throw new TabReplaced()
-    if (!res.ok) throw new TabRefused(typeof j?.error?.message === "string" ? j.error.message : `HTTP ${res.status}`)
+    if (!res.ok) throw new TabRefused(typeof j?.error?.message === "string" ? j.error.message : `HTTP ${res.status}`, res.status)
     mine = TOKEN_IN_URL.exec(`/v1/t/${token}/`)![2]!
   }
   let session: Session
@@ -976,8 +988,20 @@ async function openTab(t: TabInfo, opts: AppOptions): Promise<TabApp> {
         const token = fresh ? TOKEN_IN_URL.exec(fresh)?.[1] : undefined
         if (fresh && token && !gone) {
           link = fresh
-          await register(token, mine).catch((e) => e instanceof TabReplaced ? replacedHere()
-            : ui.cover(`${ui.title} lost its connection to your AI: ${String((e as Error)?.message ?? e)}`, "not connected"))
+          const renewal = ++renewals
+          const was = mine
+          // Until the relay takes it: a transient failure (no answer, 429, 5xx) is tried again, 1 s, 2 s, … up to 30 s
+          // apart, while this is still the latest renewal and the tab runs.
+          for (let wait = 1000; !gone && renewal === renewals; wait = Math.min(wait * 2, 30_000)) {
+            try { await register(token, was); break } catch (e) {
+              if (e instanceof TabReplaced) { replacedHere(); break }
+              const status = e instanceof TabRefused ? e.status : 0
+              if (status !== 0 && status !== 429 && status < 500) { ui.cover(`${ui.title} lost its connection to your AI: ${String((e as Error)?.message ?? e)}`, "not connected"); break }
+              ui.connected(false)
+              await new Promise((r) => setTimeout(r, wait))
+            }
+          }
+          if (!gone && renewal === renewals) ui.connected(true)
         }
         await opts.onSessionChanged?.(info)
       },
@@ -1030,9 +1054,10 @@ async function openTab(t: TabInfo, opts: AppOptions): Promise<TabApp> {
     try {
       const res = await fetch(`${base}/state?tab=${mine}`)
       if (!res.ok) return
-      const j = (await res.json()) as { listening?: unknown; tab?: unknown }
+      const j = (await res.json()) as { listening?: unknown; tab?: unknown; replaced?: unknown }
       ui.listening(j.listening === true)
-      if (typeof j.tab === "string" && mine && j.tab !== mine) replacedHere()
+      // Replaced: another tab has the session, or a newer tab had it and left already (the relay remembers).
+      if (j.replaced === true || (typeof j.tab === "string" && mine && j.tab !== mine)) replacedHere()
     } catch { /* keep what the strip shows */ }
   }
   const timer = setInterval(() => void poll(), TAB_STATE_MS)

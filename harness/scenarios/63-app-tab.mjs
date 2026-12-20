@@ -109,6 +109,10 @@ export default async function () {
     a.ok(/clicks Open on the card/.test(textOf(inChat)) && /Open in new tab/.test(textOf(inChat)) && textOf(inChat).includes(inChat.structuredContent.tab) && /If this chat shows no card/.test(textOf(inChat))
       && !inChat.structuredContent.tab.includes("&o="), "…a client that shows them: the card first, the tab as the other way (no options: no o=)", { text: textOf(inChat) })
 
+    // The options limit is in UTF-8 bytes, as the link carries them: what the relay takes, a tab can read.
+    const wide = await mcp.call("open_counter", { start: 1, note: "界".repeat(5000) })
+    a.ok(wide.isError && /too large \(15\d{3} bytes/.test(textOf(wide)), "open: 8 KiB of options in UTF-8 bytes (5,000 CJK characters are 15 KB)", { text: textOf(wide) })
+    const wideOk = (await mcp.call("open_counter", { start: 4, note: "界".repeat(2700) })).structuredContent.tab
     const early = await call({ session, path: "/count" })
     a.ok(early.isError && /isn't open in a browser tab/.test(textOf(early)), "counter_call before a tab: says how to open one", { early })
     a.ok((await call({ session, path: "/count", link: "x" })).isError, "counter_call refuses an argument it doesn't take")
@@ -193,11 +197,21 @@ export default async function () {
     const slowId = textOf(slow).match(/"taskId":"([\w-]+)"/)?.[1]
     a.ok(slowId, "a slow task in the tab", { slow })
 
-    // ── A second tab takes over; the first says so and stops ──
+    // ── A newer tab takes over and leaves before the first tab checks: the first still learns it was replaced ──
+    // The app may replace what is in its element: here it keeps only its counter (the tab's cover isn't in there).
+    await tab.evaluate(() => { const el = document.querySelector(".counter").parentElement; el.replaceChildren(document.querySelector(".counter")) })
+    // The first tab is frozen (no checks) while the newer one comes and goes, so it can't see it.
+    const freeze = await tab.createCDPSession()
+    await freeze.send("Page.setWebLifecycleState", { state: "frozen" })
+    const quick = await browser.newPage()
+    await quick.goto(tabUrl, { waitUntil: "load" })
+    await until(() => quick.evaluate(() => document.querySelector(".counter .count")?.textContent === "7"), "a newer tab booted", 15_000)
+    await quick.close()
+    await freeze.send("Page.setWebLifecycleState", { state: "active" })
+    await until(() => tab.evaluate(() => document.documentElement.classList.contains("as-covered")), "the first tab learns it was replaced, though the newer tab left", 25_000)
     const second = await browser.newPage()
     await second.goto(tabUrl, { waitUntil: "load" })
     await until(() => second.evaluate(() => document.querySelector(".counter .count")?.textContent === "7"), "the second tab booted", 15_000)
-    await until(() => tab.evaluate(() => document.documentElement.classList.contains("as-covered")), "the first tab learns it was replaced", 25_000)
     const firstSays = await tab.evaluate(() => ({ cover: document.querySelector(".as-cover").textContent, conn: document.querySelector(".as-conn").textContent }))
     a.ok(/open in another tab now/.test(firstSays.cover) && firstSays.conn === "moved to another tab", "the first tab says the app moved, and stops", { firstSays })
     await call({ session, path: "/increment", body: { by: 5 } })
@@ -243,28 +257,50 @@ export default async function () {
     a.ok(!(await shown(".as-open")), "the paused card offers no Open")
     await cardTab.close()
     await until(() => shown(".as-open"), "the tab closed: the card offers Open again", 20_000)
-    // The app running in the card, then a tab: the card pauses and frees its copy.
-    await f.click(".as-open")
-    await until(() => f.evaluate(() => document.querySelector(".counter .count")?.textContent === "3"), "the app opened in the card", 15_000)
-    await chat.H(() => window.H.setMode("inline"))
-    await until(() => shown(".as-newtab"), "back in the chat, the card shows Open in new tab", 5000)
-    await f.click(".as-newtab")
+    // The app running in a card (a fresh one: no checks pending from the button), then the person follows the open's
+    // link (not the card's button): the card pauses all the same, and frees its copy.
+    const card2 = await mcp.call("open_counter", { start: 3 }, { meta: uiMeta() })
+    const chat2 = await openFakeHost(browser, { resource, toolResult: card2, context: webContext(), via })
+    await until(async () => !!chat2.appFrame() && await chat2.appFrame().$(".as-card .as-open").then(Boolean), "a second card", 15_000)
+    const f2 = chat2.appFrame()
+    await f2.click(".as-open")
+    await until(() => f2.evaluate(() => document.querySelector(".counter .count")?.textContent === "3"), "the app opened in the card", 15_000)
     const cardTab2 = await browser.newPage()
-    await cardTab2.goto(card.structuredContent.tab, { waitUntil: "load" })
-    await until(() => f.evaluate(() => document.querySelector(".as-state").textContent === "open in a browser tab"), "the card pauses", 20_000)
-    a.ok(!(await f.evaluate(() => !!document.querySelector(".counter"))) && !(await shown(".as-open")), "the paused card freed the app and offers no Open")
-    const redirected = await chat.H(() => window.H.call("tools/call", { name: "count", arguments: {} }))
+    await cardTab2.goto(card2.structuredContent.tab, { waitUntil: "load" })
+    await until(() => cardTab2.evaluate(() => !!document.querySelector(".counter .count")), "the card's session's tab booted", 15_000)
+    await chat2.page.bringToFront()  // the person comes back to the chat
+    await until(() => f2.evaluate(() => document.querySelector(".as-state").textContent === "open in a browser tab"), "the card whose app is open pauses when the app opens in a tab by the link", 20_000)
+    a.ok(!(await f2.evaluate(() => !!document.querySelector(".counter"))) && await f2.evaluate(() => getComputedStyle(document.querySelector(".as-open")).display === "none"), "the paused card freed the app and offers no Open")
+    const redirected = await chat2.H(() => window.H.call("tools/call", { name: "count", arguments: {} }))
     a.ok(redirected.result?.isError && /open in a browser tab.*counter_call/.test(redirected.result.content[0].text), "the card's page tools point to counter_call", { redirected })
     const plainChat = await openFakeHost(browser, { resource, toolResult: card, context: webContext(), via, caps: { message: HOST_CAPS.message } })
     await until(async () => !!plainChat.appFrame() && await plainChat.appFrame().$(".as-card .as-open").then(Boolean), "a card in a chat without openLinks", 15_000)
     a.equal(await plainChat.appFrame().evaluate(() => getComputedStyle(document.querySelector(".as-newtab")).display), "none", "a chat that can't open links shows no Open in new tab")
-    await Promise.all([plainChat.page.close(), chat.page.close(), cardTab2.close()])
+    await Promise.all([plainChat.page.close(), chat.page.close(), chat2.page.close(), cardTab2.close()])
 
+    const widePage = await browser.newPage()
+    await widePage.goto(wideOk, { waitUntil: "load" })
+    await until(() => widePage.evaluate(() => document.querySelector(".counter .count")?.textContent === "4"), "a tab of nearly 8 KiB of non-ASCII options boots", 15_000)
+    await widePage.close()
     const broken = await browser.newPage()
     await broken.goto(`${origin}/apps/${counter.host}/tab`, { waitUntil: "load" })
     await until(() => broken.evaluate(() => document.documentElement.classList.contains("as-covered")), "a tab link without its fragment", 15_000)
     a.ok(/incomplete/.test(await broken.evaluate(() => document.querySelector(".as-cover").textContent)), "a tab without its session says the link is incomplete")
     await broken.close()
+    // ── The tab's link session ends; its renewed link's hand-in fails once (503): the tab tries again ──
+    const secondLink = textOf(took).match(/\/v1\/t\/as_(\w{8})_/)[1]
+    let failedOnce = false
+    await second.setRequestInterception(true)
+    second.on("request", (r) => {
+      if (!failedOnce && r.method() === "POST" && r.url().endsWith(`/s/${session}/tab`)) { failedOnce = true; return r.respond({ status: 503, contentType: "application/json", body: '{"error":{"code":"internal_error","message":"down"}}' }) }
+      return r.continue()
+    })
+    await fetch(`${R.url}/_debug/kill-ws/${secondLink}?end=1`, { method: "POST" })
+    let renewed = null
+    await until(async () => { renewed = await call({ session, path: "/count" }); return !renewed.isError }, "the renewed link reaches the tab after a failed hand-in", 20_000)
+    a.ok(failedOnce && /"count":12/.test(textOf(renewed)) && !(await second.evaluate(() => document.documentElement.classList.contains("as-covered"))), "a renewed link's hand-in that failed (503) is tried again: counter_call reaches the tab", { failedOnce, renewed: textOf(renewed) })
+    await second.setRequestInterception(false)
+
     // A tab that dies without closing (its page crashed): its link answers no more.
     // Page.crash never answers (the page is gone): not awaited, or it waits for CDP's 180 s timeout.
     void (await second.createCDPSession()).send("Page.crash").catch(() => {})
