@@ -957,6 +957,7 @@ async function openTab(t: TabInfo, opts: AppOptions): Promise<TabApp> {
   let booted = false
   let gone = false
   let mine = ""  // the session id of this tab's link: the relay names the session's tab by it
+  let handing = ""  // the session id of a link being handed in: the relay may name it before its answer comes back
   let link = ""  // this tab's link, for a reconnect that changes it
   let renewals = 0  // counts link renewals: a newer one ends an older one's retries
   // The agent can reach the tools once the link is handed in, before the app is up: they say so until then.
@@ -969,6 +970,8 @@ async function openTab(t: TabInfo, opts: AppOptions): Promise<TabApp> {
   }))
   // was: this tab's link before (its link session was renewed): the relay gives it back only if no newer tab took it.
   const register = async (token: string, was?: string): Promise<void> => {
+    const id = TOKEN_IN_URL.exec(`/v1/t/${token}/`)![2]!
+    handing = id
     let res: Response
     try {
       res = await fetch(`${base}/tab`, { method: "POST", headers: { "content-type": "text/plain" }, body: JSON.stringify({ token, ...(was ? { was } : {}) }) })
@@ -976,7 +979,8 @@ async function openTab(t: TabInfo, opts: AppOptions): Promise<TabApp> {
     const j = await res.json().catch(() => null) as { error?: { code?: unknown; message?: unknown } } | null
     if (res.status === 409 && j?.error?.code === "tab_replaced") throw new TabReplaced()
     if (!res.ok) throw new TabRefused(typeof j?.error?.message === "string" ? j.error.message : `HTTP ${res.status}`, res.status)
-    mine = TOKEN_IN_URL.exec(`/v1/t/${token}/`)![2]!
+    mine = id
+    if (handing === id) handing = ""
   }
   let session: Session
   try {
@@ -1057,7 +1061,8 @@ async function openTab(t: TabInfo, opts: AppOptions): Promise<TabApp> {
       const j = (await res.json()) as { listening?: unknown; tab?: unknown; replaced?: unknown }
       ui.listening(j.listening === true)
       // Replaced: another tab has the session, or a newer tab had it and left already (the relay remembers).
-      if (j.replaced === true || (typeof j.tab === "string" && mine && j.tab !== mine)) replacedHere()
+      // A link still being handed in is this tab's own (its answer may be late or lost), not another tab.
+      if (j.replaced === true || (typeof j.tab === "string" && mine && j.tab !== mine && j.tab !== handing)) replacedHere()
     } catch { /* keep what the strip shows */ }
   }
   const timer = setInterval(() => void poll(), TAB_STATE_MS)

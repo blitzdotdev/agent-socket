@@ -297,17 +297,26 @@ export default async function () {
       if (!lostOnce && r.method() === "POST" && r.url().endsWith(`/s/${session}/tab`)) {
         lostOnce = true
         firstStatus = (await send(r.url(), { method: "POST", headers: { "content-type": "text/plain", origin }, body: r.postData() })).status
+        // While the answer is still out, the tab checks the state: the relay names the renewed link already.
+        const polled = stateChecks
+        await second.evaluate(() => document.dispatchEvent(new Event("visibilitychange")))
+        await until(() => stateChecks > polled, "the tab checked the state while its hand-in's answer was out", 5000)
+        await sleep(200)
         return r.respond({ status: 503, contentType: "application/json", body: '{"error":{"code":"internal_error","message":"down"}}' })
       }
       return r.continue()
     })
-    second.on("response", (r) => { if (r.request().method() === "POST" && r.url().endsWith(`/s/${session}/tab`) && r.status() !== 503) retried.push(r.status()) })
+    let stateChecks = 0
+    second.on("response", (r) => {
+      if (r.request().method() === "POST" && r.url().endsWith(`/s/${session}/tab`) && r.status() !== 503) retried.push(r.status())
+      if (r.url().includes(`/s/${session}/state`)) stateChecks++
+    })
     await fetch(`${R.url}/_debug/kill-ws/${secondLink}?end=1`, { method: "POST" })
     let renewed = null
     await until(async () => { renewed = await call({ session, path: "/count" }); return !renewed.isError && retried.length > 0 }, "the renewed link reaches the tab after a lost answer", 20_000)
     await sleep(500)
     a.ok(lostOnce && firstStatus === 200 && retried[0] === 200 && /"count":12/.test(textOf(renewed)) && !(await second.evaluate(() => document.documentElement.classList.contains("as-covered"))),
-      "a renewed link's hand-in whose answer was lost is tried again, and the retry (the same link and was) is taken: 200 both times, the tab still runs", { lostOnce, firstStatus, retried, renewed: textOf(renewed) })
+      "a renewed link's hand-in whose answer was lost is tried again, and the retry (the same link and was) is taken: 200 both times; a state check meanwhile doesn't take the tab's own renewed link for another tab", { lostOnce, firstStatus, retried, renewed: textOf(renewed) })
     await second.setRequestInterception(false)
 
     // A tab that dies without closing (its page crashed): its link answers no more.
