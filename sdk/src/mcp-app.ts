@@ -1068,6 +1068,8 @@ async function openTab(t: TabInfo, opts: AppOptions): Promise<TabApp> {
     if (!gone) void fetch(`${base}/leave`, { method: "POST", keepalive: true, headers: { "content-type": "text/plain" }, body: JSON.stringify({ tab: tabId }) }).catch(() => {})
     try { session.close() } catch { /* already closed */ }
   })
+  // Back to this page from the browser's back/forward cache: it left (above) and its link is closed, so start over.
+  addEventListener("pageshow", (e) => { if (e.persisted) location.reload() })
 
   try {
     await opts.boot(ui.app, options)

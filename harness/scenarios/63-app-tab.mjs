@@ -357,6 +357,12 @@ export default async function () {
     const third = await browser.newPage()
     await third.goto(tabUrl, { waitUntil: "load" })
     await until(() => third.evaluate(() => !!document.querySelector(".counter .count")), "another tab", 15_000)
+    // Away and Back (the back/forward cache may restore the page): the tab connects again, and the agent reaches it.
+    await third.goto(`${origin}/`, { waitUntil: "load" })
+    await third.goBack({ waitUntil: "load" })
+    let afterBack = null
+    await until(async () => { afterBack = await call({ session, path: "/count" }); return !afterBack.isError }, "the tab reached again after Back", 20_000)
+    a.ok(!afterBack.isError && !(await third.evaluate(() => document.documentElement.classList.contains("as-covered"))), "after going away and Back, the tab runs and the agent reaches it", { afterBack: textOf(afterBack) })
     await third.close()
     let closed = null
     await until(async () => { closed = await call({ session, path: "/count" }); return closed.isError }, "a call after the tab closed", 10_000)
