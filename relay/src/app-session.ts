@@ -16,8 +16,8 @@
 //                                 has a gap); delivered: the latest wake event a listen returned; messaged: wake events after
 //                                 it that the page sent to the chat itself (ui/message), which no listen returns; lost: the
 //                                 latest wake event the window dropped before any listen returned it or the page sent it;
-//                                 tab: the browser tab the app is open in ({link, id, at, seen}: its agent-socket token; that
-//                                 link's session id; when it registered; when it last asked for the state), the latest only;
+//                                 tab: the browser tab the app is open in ({link, tab, at, seen}: its agent-socket token; the
+//                                 id the tab made for itself; when it registered; when it last asked for the state), the latest only;
 //                                 replaced: how many tabs a newer one replaced; gone: the ids of the latest of those (a
 //                                 replaced tab learns it from the state even after the newer tab left)
 //   listen                        the listen tool: {until, task, from, early?, woken?, wokenAt?, took?}; the agent hears the
@@ -77,10 +77,9 @@ type Meta = {
   host?: string; paged?: boolean; opened?: boolean; trimmed?: number; delivered?: number; messaged?: number[]; lost?: number
   tab?: Tab; replaced?: number; gone?: string[]
 }
-// The browser tab the app is open in: its link's token, the link's session id, when
-// it registered, and when it last asked for the state (it does every 15 s, also in the background).
-// was: the id of the link it renewed (a renewal's retry is told apart by it).
-type Tab = { link: string; id: string; at: number; seen: number; was?: string }
+// The browser tab the app is open in: its link's token, the id the tab made for itself (kept for its life, through
+// renewed links), when it registered, and when it last asked for the state (every 15 s, also in the background).
+type Tab = { link: string; tab: string; at: number; seen: number }
 // A tab that hasn't asked for the state this long is taken for gone: the state no longer names it (a card un-pauses).
 // Longer than a background tab's throttled timers (a minute in Chrome).
 const TAB_ALIVE_MS = 150_000
@@ -88,7 +87,7 @@ const TAB_ALIVE_MS = 150_000
 export type TabResult = { ok: true; replaced: boolean }
   | { ok: false; status: number; code: "not_found" | "rate_limited" | "tab_replaced"; message: string; retryAfter?: number }
 /** What the page's state endpoint answers: whether the agent listens, and the id of the tab the app is open in. */
-export type StateResult = { listening: boolean; tab: string | null; replaced?: true }
+export type StateResult = { listening: boolean; tab: string | null; mine?: boolean; replaced?: boolean }
 // How many replaced tabs' ids a session remembers.
 const MAX_GONE_TABS = 20
 // A listen row's data. from is missing on a row written before the delivered cursor: it listened from its own seq.
@@ -500,60 +499,58 @@ export class AppSession extends DurableObject<Env> {
   }
 
   /**
-   * Whether the agent listens now, and the tab the app is open in (its link's session id, while that tab still asks for
-   * the state: TAB_ALIVE_MS); null when the session is another app's; "busy" while the relay-wide count refuses. from:
-   * the id of the tab asking, which is alive then, or told it was replaced.
+   * Whether the agent listens now, and the tab the app is open in (its id, while that tab still asks for the state:
+   * TAB_ALIVE_MS); null when the session is another app's; "busy" while the relay-wide count refuses. from: the id of
+   * the tab asking, which is alive then; it also hears whether it is the session's tab (mine) and whether a newer tab
+   * replaced it (replaced, also after the newer one left).
    */
   async listening(host: string, from?: string): Promise<StateResult | null | "busy"> {
     const owner = this.owner()
     if (owner !== null && owner !== host) return null
     if (!(await this.counter.take())) return "busy"
-    if (owner === null) return { listening: this.isListening(), tab: null }
-    const { tab, gone } = this.meta()
+    const { tab, gone } = owner === null ? {} as Meta : this.meta()
     const now = Date.now()
-    if (tab && from === tab.id) this.setMeta({ tab: { ...tab, seen: now } })
-    // replaced: the tab asking was replaced by a newer one (which may have left since).
-    return { listening: this.isListening(), tab: tab && (from === tab.id || now - tab.seen < TAB_ALIVE_MS) ? tab.id : null, ...(from && gone?.includes(from) ? { replaced: true as const } : {}) }
+    const mine = !!tab && from === tab.tab
+    if (mine) this.setMeta({ tab: { ...tab!, seen: now } })
+    return {
+      listening: this.isListening(), tab: tab && (mine || now - tab.seen < TAB_ALIVE_MS) ? tab.tab : null,
+      ...(from ? { mine, replaced: !!gone?.includes(from) } : {}),
+    }
   }
 
   /**
-   * A browser tab hands in its link (`link`, its token; `id`, that link's session id): from now on the agent's calls go
-   * there. A tab that held the session before (`was`, its earlier link's id, after its link session was renewed) gets it
-   * back only if no newer tab took it meanwhile, so two tabs don't take it from each other. Another tab replaces the one
-   * before: the agent hears it (a tab_replaced event), and the older tab learns it from the state. Starting the
-   * session's storage counts as a new session for `ip`, as the page's first event does.
+   * A browser tab hands in its link (`link`, its token) under its own id (`tab`, made once by the tab): from now on the
+   * agent's calls go there. The tab the session has just takes the new link (a renewal, or its retry: the same
+   * operation). Any other tab replaces it: the agent hears it (a tab_replaced event), and the older tab learns it from
+   * the state. A tab a newer one replaced can't take the session back (409). Starting the session's storage counts as
+   * a new session for `ip`, as the page's first event does.
    */
-  async registerTab(host: string, link: string, id: string, was: string | null, session: string, ip: string): Promise<TabResult> {
+  async registerTab(host: string, link: string, tab: string, session: string, ip: string): Promise<TabResult> {
     const ended: TabResult = { ok: false, status: 404, code: "not_found", message: "no such session: it ended. Ask the AI to open the app again." }
     const owner = this.owner()
     if (owner !== null && owner !== host) return ended
     if (!(await this.counter.take())) return { ok: false, status: 429, code: "rate_limited", message: `the relay is busy: retry in ${busySeconds()} s`, retryAfter: busySeconds() }
-    const before = this.owner() === null ? undefined : this.meta().tab
-    // A renewal handed in again (its answer was lost): the stored tab is that renewal already.
-    if (was !== null && before && before.id === id && before.link === link && before.was === was) {
-      this.setMeta({ tab: { ...before, seen: Date.now() } })
-      return { ok: true, replaced: false }
-    }
-    if (was !== null && before?.id !== was) return { ok: false, status: 409, code: "tab_replaced", message: "another tab has this app now: this one no longer runs it" }
+    const m = this.owner() === null ? {} as Meta : this.meta()
+    if (m.gone?.includes(tab)) return { ok: false, status: 409, code: "tab_replaced", message: "another tab has this app now: this one no longer runs it" }
     if (this.owner() === null || !this.meta().paged) {
       const refused = await this.admit(session, ip)
       if (refused) return { ok: false, status: 429, code: "rate_limited", message: refused.message, ...(refused.limit === "sessions" ? { retryAfter: busySeconds() } : {}) }
       this.begin(host)
       this.setMeta({ paged: true })
     }
+    const before = m.tab
     const now = Date.now()
-    // Replaced: another tab held it, and not this tab's own earlier link.
-    const replaced = !!before && before.id !== id && was === null
-    this.setMeta({ tab: { link, id, at: now, seen: now, ...(was !== null ? { was } : {}) }, ...(replaced ? { replaced: (this.meta().replaced ?? 0) + 1, gone: [...(this.meta().gone ?? []), before!.id].slice(-MAX_GONE_TABS) } : {}) })
+    const replaced = !!before && before.tab !== tab
+    this.setMeta({ tab: { link, tab, at: before?.tab === tab ? before.at : now, seen: now }, ...(replaced ? { replaced: (this.meta().replaced ?? 0) + 1, gone: [...(this.meta().gone ?? []), before!.tab].slice(-MAX_GONE_TABS) } : {}) })
     if (replaced) {
-      this.relayEvent("tab_replaced", JSON.stringify({ text: "The app moved to a newer browser tab (a reload, another device, or someone else with the tab link): the tab before no longer runs it, and calls go to the new one." }))
+      this.relayEvent("tab_replaced", JSON.stringify({ text: "The app moved to a newer browser tab (another device, a copied link, or someone else with the tab link): the tab before no longer runs it, and calls go to the new one." }))
     }
     return { ok: true, replaced }
   }
 
-  /** The tab `id` went away (the page closed): the session has no tab then, unless a newer one took it. */
-  leaveTab(host: string, id: string): void {
-    if (this.owner() === host && this.meta().tab?.id === id) this.setMeta({ tab: undefined })
+  /** The tab `tab` went away (the page closed): the session has no tab then, unless a newer one took it. */
+  leaveTab(host: string, tab: string): void {
+    if (this.owner() === host && this.meta().tab?.tab === tab) this.setMeta({ tab: undefined })
   }
 
   /** The token of the tab the app is open in, and how many tabs were replaced; null when the session is another app's or ended. */

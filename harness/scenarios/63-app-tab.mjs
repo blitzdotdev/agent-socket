@@ -119,12 +119,13 @@ export default async function () {
     a.ok(/session must be/.test(textOf(await call({ session: "ass.nope", path: "/count" }))), "…and a session that isn't one")
 
     // ── /tab's checks ──
-    a.equal((await register(session, JSON.stringify({ token: "as_00000000_0000000000000000000000" }), "https://evil.example.org")).status, 403, "/tab from another origin → 403, as the card's endpoints")
-    a.equal((await register(session, JSON.stringify({ token: "as_00000000_0000000000000000000000" }), null)).status, 403, "/tab without an origin → 403")
-    for (const body of ["{}", '{"token": 5}', '{"token": "as_x"}', '{"token": "as_00000000_0000000000000000000000", "x": 1}', '{"token": "as_00000000_0000000000000000000000", "was": "x"}', "nope"]) {
+    const T0 = "0".repeat(32), DEAD = "as_00000000_0000000000000000000000"
+    a.equal((await register(session, JSON.stringify({ token: DEAD, tab: T0 }), "https://evil.example.org")).status, 403, "/tab from another origin → 403, as the card's endpoints")
+    a.equal((await register(session, JSON.stringify({ token: DEAD, tab: T0 }), null)).status, 403, "/tab without an origin → 403")
+    for (const body of ["{}", '{"token": 5, "tab": "' + T0 + '"}', '{"token": "as_x", "tab": "' + T0 + '"}', `{"token": "${DEAD}"}`, `{"token": "${DEAD}", "tab": "x"}`, `{"token": "${DEAD}", "tab": "${T0}", "x": 1}`, "nope"]) {
       a.equal((await register(session, body)).status, 400, `/tab with ${body} → 400`)
     }
-    const dead = await register(session, JSON.stringify({ token: "as_00000000_0000000000000000000000" }))
+    const dead = await register(session, JSON.stringify({ token: DEAD, tab: T0 }))
     a.ok(dead.status === 400 && /isn't a live link/.test((await dead.json()).error?.message), "/tab with a token of no live link → 400")
 
     // ── The tab ──
@@ -132,6 +133,9 @@ export default async function () {
     a.equal(listen.status, "working", "the agent listens (a task) before the person opens the link")
     const errors = []
     const tab = await browser.newPage()
+    // The id this tab (after a reload, the reloaded one) hands its links in under.
+    let firstTabId = ""
+    tab.on("request", (r) => { if (r.method() === "POST" && r.url().endsWith(`/s/${session}/tab`)) firstTabId = JSON.parse(r.postData()).tab })
     tab.on("console", (m) => { if (m.type() === "error") errors.push(m.text()) })
     tab.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`))
     await tab.goto(tabUrl, { waitUntil: "load" })
@@ -180,7 +184,7 @@ export default async function () {
     const heard = await mcp.call("counter_listen", { session })
     a.ok(/action: The person pressed \+ \(the counter is at 12\)/.test(textOf(heard)), "the person's action comes back at the next listen, at once", { heard: textOf(heard) })
     a.ok(!/The tab's own agent-socket link/.test(textOf(heard)), "…without the link again (only with \"opened\")")
-    a.equal((await send(`${origin}/apps/${counter.host}/s/${session}/state`, { headers: { origin: sandboxOrigin(`${origin}/mcp`) } }).then((r) => r.json())).tab, raw.match(/as_(\w{8})_/)[1], "the card's state names the tab by its link's session id")
+    a.equal((await send(`${origin}/apps/${counter.host}/s/${session}/state`, { headers: { origin: sandboxOrigin(`${origin}/mcp`) } }).then((r) => r.json())).tab, firstTabId, "the card's state names the tab by the tab's id")
 
     // ── A reload: a new link, the same session ──
     await tab.reload({ waitUntil: "load" })
@@ -222,8 +226,8 @@ export default async function () {
     const gone = await call({ session, task_id: slowId })
     a.ok(gone.isError && /has no task .*moved to a newer tab.*call the tool again/.test(textOf(gone)), "a task of the replaced tab: says it went with that tab", { gone: textOf(gone) })
     const raw3 = textOf(took).match(/(http:\/\/127\.0\.0\.1:\d+\/v1\/t\/(as_\w+_[\w-]+)\/agents\.md)/)
-    const back = await register(session, JSON.stringify({ token: raw3[2], was: raw2.match(/as_(\w{8})_/)[1] }))
-    a.ok(back.status === 409 && (await back.json()).error?.code === "tab_replaced", "a replaced tab handing in a renewed link (was: its old one) doesn't get the session back", { status: back.status })
+    const back = await register(session, JSON.stringify({ token: raw3[2], tab: firstTabId }))
+    a.ok(/^[0-9a-f]{32}$/.test(firstTabId) && back.status === 409 && (await back.json()).error?.code === "tab_replaced", "a replaced tab handing in a link (under its own id) doesn't get the session back", { status: back.status, firstTabId })
     a.equal(await second.evaluate(() => document.documentElement.classList.contains("as-covered")), false, "…and the newer tab keeps it")
     await tab.close()
 
@@ -292,8 +296,16 @@ export default async function () {
     const secondLink = textOf(took).match(/\/v1\/t\/as_(\w{8})_/)[1]
     let lostOnce = false, firstStatus = 0
     const retried = []
+    // A state check from before the renewal, its answer held until the renewal's hand-in is answered.
+    let holdNext = false, held = null
     await second.setRequestInterception(true)
     second.on("request", async (r) => {
+      if (holdNext && r.method() === "GET" && r.url().includes(`/s/${session}/state`)) {
+        holdNext = false
+        const res = await send(r.url(), { headers: { "sec-fetch-site": "same-origin" } })
+        held = { r, status: res.status, body: await res.text() }
+        return
+      }
       if (!lostOnce && r.method() === "POST" && r.url().endsWith(`/s/${session}/tab`)) {
         lostOnce = true
         firstStatus = (await send(r.url(), { method: "POST", headers: { "content-type": "text/plain", origin }, body: r.postData() })).status
@@ -308,15 +320,23 @@ export default async function () {
     })
     let stateChecks = 0
     second.on("response", (r) => {
-      if (r.request().method() === "POST" && r.url().endsWith(`/s/${session}/tab`) && r.status() !== 503) retried.push(r.status())
+      if (r.request().method() === "POST" && r.url().endsWith(`/s/${session}/tab`) && r.status() !== 503) {
+        retried.push(r.status())
+        if (held) { const h = held; held = null; void h.r.respond({ status: h.status, contentType: "application/json", body: h.body }) }
+      }
       if (r.url().includes(`/s/${session}/state`)) stateChecks++
     })
+    holdNext = true
+    await second.evaluate(() => document.dispatchEvent(new Event("visibilitychange")))
+    await until(() => !!held, "a state check from before the renewal, held", 5000)
+    const heldBody = held.body
     await fetch(`${R.url}/_debug/kill-ws/${secondLink}?end=1`, { method: "POST" })
     let renewed = null
     await until(async () => { renewed = await call({ session, path: "/count" }); return !renewed.isError && retried.length > 0 }, "the renewed link reaches the tab after a lost answer", 20_000)
     await sleep(500)
     a.ok(lostOnce && firstStatus === 200 && retried[0] === 200 && /"count":12/.test(textOf(renewed)) && !(await second.evaluate(() => document.documentElement.classList.contains("as-covered"))),
-      "a renewed link's hand-in whose answer was lost is tried again, and the retry (the same link and was) is taken: 200 both times; a state check meanwhile doesn't take the tab's own renewed link for another tab", { lostOnce, firstStatus, retried, renewed: textOf(renewed) })
+      "a renewed link's hand-in whose answer was lost is tried again, and the retry (the same link, the same tab) is taken: 200 both times; a state check meanwhile doesn't take the tab's own renewed link for another tab", { lostOnce, firstStatus, retried, renewed: textOf(renewed) })
+    a.ok(held === null && /"mine":true/.test(heldBody) && !(await second.evaluate(() => document.documentElement.classList.contains("as-covered"))), "a state answer from before the renewal, arriving after it, doesn't tear the tab down", { heldBody })
     await second.setRequestInterception(false)
 
     // A tab that dies without closing (its page crashed): its link answers no more.

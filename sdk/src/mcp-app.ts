@@ -956,8 +956,9 @@ async function openTab(t: TabInfo, opts: AppOptions): Promise<TabApp> {
   const base = `${t.relay}/apps/${t.host}/s/${t.session}`
   let booted = false
   let gone = false
-  let mine = ""  // the session id of this tab's link: the relay names the session's tab by it
-  let handing = ""  // the session id of a link being handed in: the relay may name it before its answer comes back
+  // This tab's id, made once and kept for its life: every link it hands in is under it, so a renewed link is still this
+  // tab, whatever order the relay's answers come in.
+  const tabId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("")
   let link = ""  // this tab's link, for a reconnect that changes it
   let renewals = 0  // counts link renewals: a newer one ends an older one's retries
   // The agent can reach the tools once the link is handed in, before the app is up: they say so until then.
@@ -968,19 +969,15 @@ async function openTab(t: TabInfo, opts: AppOptions): Promise<TabApp> {
       : !booted ? { status: 503, body: { error: `${ui.title} is still starting in the browser tab: call again in a few seconds.` } }
       : tool.handler(ctx),
   }))
-  // was: this tab's link before (its link session was renewed): the relay gives it back only if no newer tab took it.
-  const register = async (token: string, was?: string): Promise<void> => {
-    const id = TOKEN_IN_URL.exec(`/v1/t/${token}/`)![2]!
-    handing = id
+  // A renewed link under the same id just replaces the link; a tab a newer one replaced gets 409 (TabReplaced).
+  const register = async (token: string): Promise<void> => {
     let res: Response
     try {
-      res = await fetch(`${base}/tab`, { method: "POST", headers: { "content-type": "text/plain" }, body: JSON.stringify({ token, ...(was ? { was } : {}) }) })
+      res = await fetch(`${base}/tab`, { method: "POST", headers: { "content-type": "text/plain" }, body: JSON.stringify({ token, tab: tabId }) })
     } catch (e) { throw new TabRefused(`the relay didn't answer: ${String((e as Error)?.message ?? e)}`, 0) }
     const j = await res.json().catch(() => null) as { error?: { code?: unknown; message?: unknown } } | null
     if (res.status === 409 && j?.error?.code === "tab_replaced") throw new TabReplaced()
     if (!res.ok) throw new TabRefused(typeof j?.error?.message === "string" ? j.error.message : `HTTP ${res.status}`, res.status)
-    mine = id
-    if (handing === id) handing = ""
   }
   let session: Session
   try {
@@ -993,11 +990,10 @@ async function openTab(t: TabInfo, opts: AppOptions): Promise<TabApp> {
         if (fresh && token && !gone) {
           link = fresh
           const renewal = ++renewals
-          const was = mine
           // Until the relay takes it: a transient failure (no answer, 429, 5xx) is tried again, 1 s, 2 s, … up to 30 s
           // apart, while this is still the latest renewal and the tab runs.
           for (let wait = 1000; !gone && renewal === renewals; wait = Math.min(wait * 2, 30_000)) {
-            try { await register(token, was); break } catch (e) {
+            try { await register(token); break } catch (e) {
               if (e instanceof TabReplaced) { replacedHere(); break }
               const status = e instanceof TabRefused ? e.status : 0
               if (status !== 0 && status !== 429 && status < 500) { ui.cover(`${ui.title} lost its connection to your AI: ${String((e as Error)?.message ?? e)}`, "not connected"); break }
@@ -1056,13 +1052,12 @@ async function openTab(t: TabInfo, opts: AppOptions): Promise<TabApp> {
     if (gone) return
     ui.connected(session.connected)
     try {
-      const res = await fetch(`${base}/state?tab=${mine}`)
+      const res = await fetch(`${base}/state?tab=${tabId}`)
       if (!res.ok) return
-      const j = (await res.json()) as { listening?: unknown; tab?: unknown; replaced?: unknown }
+      const j = (await res.json()) as { listening?: unknown; tab?: unknown; mine?: unknown; replaced?: unknown }
       ui.listening(j.listening === true)
-      // Replaced: another tab has the session, or a newer tab had it and left already (the relay remembers).
-      // A link still being handed in is this tab's own (its answer may be late or lost), not another tab.
-      if (j.replaced === true || (typeof j.tab === "string" && mine && j.tab !== mine && j.tab !== handing)) replacedHere()
+      // Replaced: a newer tab took the session (it may have left since), or another tab has it now.
+      if (j.replaced === true || (typeof j.tab === "string" && j.mine === false)) replacedHere()
     } catch { /* keep what the strip shows */ }
   }
   const timer = setInterval(() => void poll(), TAB_STATE_MS)
@@ -1070,7 +1065,7 @@ async function openTab(t: TabInfo, opts: AppOptions): Promise<TabApp> {
   // Closing or reloading the tab ends its link at once (a reload hands in a new one), and the session has no tab then
   // (a paused card offers Open again).
   addEventListener("pagehide", () => {
-    if (!gone) void fetch(`${base}/leave`, { method: "POST", keepalive: true, headers: { "content-type": "text/plain" }, body: JSON.stringify({ id: mine }) }).catch(() => {})
+    if (!gone) void fetch(`${base}/leave`, { method: "POST", keepalive: true, headers: { "content-type": "text/plain" }, body: JSON.stringify({ tab: tabId }) }).catch(() => {})
     try { session.close() } catch { /* already closed */ }
   })
 

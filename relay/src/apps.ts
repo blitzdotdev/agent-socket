@@ -44,11 +44,12 @@
 //
 //   GET  /apps/<host>/tab#s=<session>&o=<options>   the tab: the loader as a page of its own (tabHtml), with a CSP
 //                                            from the manifest; the session and the open's options in the fragment
-//   POST /apps/<host>/s/<session>/tab        the tab hands in its agent-socket link ({token, was?}, text/plain JSON):
+//   POST /apps/<host>/s/<session>/tab        the tab hands in its agent-socket link ({token, tab}, text/plain JSON; tab:
+//                                            the id the tab made for itself):
 //                                            the tab's tools are reached through it; the latest tab replaces any other
-//   POST /apps/<host>/s/<session>/leave      {id}: the tab closed
+//   POST /apps/<host>/s/<session>/leave      {tab}: the tab closed
 //   …/s/<session>/event, …/state?tab=<id>   as a card's (the tab's origin is the hostname's own); a state request
-//                                            from the tab <id> says it is alive
+//                                            from the tab <id> says it is alive, and hears {mine, replaced}
 //   <name>_call {session, path, …}           the agent's calls into the tab, forwarded through that link (mcp.ts
 //                                            `call`), on LINK_ORIGIN; listed to every client of the hostname
 //
@@ -89,7 +90,8 @@ const MAX_FALLBACK_BYTES = 4096
 const LISTEN_PREFIX = "asl"
 const LISTEN_MAX_MS = 2 * 3_600_000
 const LISTEN_TTL_MS = LISTEN_MAX_MS + 3_600_000
-const LINK_ID_RE = /^[0-9A-HJKMNP-TV-Z]{8}$/
+// A tab's id: 16 random bytes in hex, made by the tab once (sdk/src/mcp-app.ts).
+const TAB_ID_RE = /^[0-9a-f]{32}$/
 const MAX_TAB_BYTES = 1024
 
 /** Sends a request through the Worker's normal routing (worker.ts): a tab's link is on LINK_ORIGIN. */
@@ -154,7 +156,7 @@ export async function handleApps(req: Request, env: Env, connector?: Connector, 
   if (page === "tab") return tabLinkEndpoint(req, env, host, session, allowed, link!, forward!, rec)
   if (page === "leave") return tabLeave(req, env, host, session, allowed, rec)
   const from = url.searchParams.get("tab")
-  return pageEndpoint(req, env, host, session, page!, allowed, rec, self, from !== null && LINK_ID_RE.test(from) ? from : undefined)
+  return pageEndpoint(req, env, host, session, page!, allowed, rec, self, from !== null && TAB_ID_RE.test(from) ? from : undefined)
 }
 
 export const PAGE_STEP = { event: "page_event", state: "state", fallback: "fallback", tab: "tab", leave: "tab" } as const
@@ -1005,8 +1007,8 @@ export function tabHtml(man: Manifest, relay: string, link: string, src: string,
 }
 
 /**
- * POST /apps/<host>/s/<session>/tab: the tab hands in its agent-socket link, {token, was?} as text/plain JSON (was: the
- * id of its link before, when its link session was renewed). From the app's own page origins, as /event. The token must
+ * POST /apps/<host>/s/<session>/tab: the tab hands in its agent-socket link, {token, tab} as text/plain JSON (tab: the
+ * id the tab made for itself, the same for every link it hands in). From the app's own page origins, as /event. The token must
  * be a live link on LINK_ORIGIN (its tools.json answers).
  */
 async function tabLinkEndpoint(req: Request, env: Env, host: string, session: string, allowed: string[], link: string, forward: Forward,
@@ -1023,20 +1025,19 @@ async function tabLinkEndpoint(req: Request, env: Env, host: string, session: st
   const o = await tabBody(req)
   if (o === "too_large") return done(errorResponse("body_too_large", `at most ${MAX_TAB_BYTES} bytes`, 413, cors))
   const keys = o ? Object.keys(o) : []
-  const token = o && typeof o.token === "string" && keys.every((k) => k === "token" || k === "was") ? o.token : null
-  const was = o?.was === undefined ? null : typeof o.was === "string" && LINK_ID_RE.test(o.was) ? o.was : undefined
-  const parsed = token ? parseAgentToken(token) : null
-  if (!token || !parsed || was === undefined) return done(errorResponse("protocol_error", "the body must be JSON {\"token\": \"as_…\", \"was\"?: \"<the id of the tab's link before>\"}", 400, cors))
+  const token = o && typeof o.token === "string" && keys.length === 2 ? o.token : null
+  const tab = o && typeof o.tab === "string" && TAB_ID_RE.test(o.tab) ? o.tab : null
+  if (!token || !parseAgentToken(token) || !tab) return done(errorResponse("protocol_error", "the body must be JSON {\"token\": \"as_…\", \"tab\": \"<the tab's id: 32 hex digits>\"}", 400, cors))
   // A live link of this relay: its session answers tools.json.
   const live = await forward(new Request(`${link}/v1/t/${token}/tools.json`))
   await live.body?.cancel()
   if (live.status !== 200) return done(errorResponse("protocol_error", `that token isn't a live link on ${link}`, 400, cors))
-  const r = await appSession(env, session).registerTab(host, token, parsed.sessionId, was, session, req.headers.get("cf-connecting-ip") ?? "")
+  const r = await appSession(env, session).registerTab(host, token, tab, session, req.headers.get("cf-connecting-ip") ?? "")
   if (!r.ok) return done(errorResponse(r.code, r.message, r.status, { ...cors, ...(r.retryAfter ? { "retry-after": String(r.retryAfter) } : {}) }))
   return done(Response.json({ replaced: r.replaced }, { headers: { ...cors, "cache-control": "no-store" } }), r.replaced ? { detail: "replaced" } : {})
 }
 
-/** POST /apps/<host>/s/<session>/leave: {id}, the tab's link's session id: the tab closed. From the app's own page origins. */
+/** POST /apps/<host>/s/<session>/leave: {tab}, the tab's id: the tab closed. From the app's own page origins. */
 async function tabLeave(req: Request, env: Env, host: string, session: string, allowed: string[], rec: (e: Omit<UsageEvent, "host" | "name">) => void): Promise<Response> {
   const origin = req.headers.get("origin")
   if (!origin || !allowed.includes(origin)) {
@@ -1045,10 +1046,10 @@ async function tabLeave(req: Request, env: Env, host: string, session: string, a
   }
   const cors = { "access-control-allow-origin": origin, vary: "origin" }
   const o = req.method === "POST" ? await tabBody(req) : null
-  const id = o && o !== "too_large" && Object.keys(o).length === 1 && typeof o.id === "string" && LINK_ID_RE.test(o.id) ? o.id : null
+  const id = o && o !== "too_large" && Object.keys(o).length === 1 && typeof o.tab === "string" && TAB_ID_RE.test(o.tab) ? o.tab : null
   if (!id) {
     rec({ step: "tab", detail: "leave", outcome: "protocol_error" })
-    return errorResponse("protocol_error", "POST a JSON body {\"id\": \"<the tab's link's session id>\"}", 400, cors)
+    return errorResponse("protocol_error", "POST a JSON body {\"tab\": \"<the tab's id>\"}", 400, cors)
   }
   await appSession(env, session).leaveTab(host, id)
   rec({ step: "tab", detail: "leave", outcome: "left" })
