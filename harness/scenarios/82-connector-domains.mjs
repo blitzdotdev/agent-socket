@@ -103,7 +103,7 @@ export default async function () {
     a.ok(ok.status === 200 && ok.json?.listening === true, "a page event from the hostname's page origin is taken, and the agent was listening", { ok })
     const done = (await mcp.modern("tasks/get", { taskId: task.taskId }, { meta: uiMeta({ tasks: true }) })).json?.result
     a.ok(done?.status === "completed" && /opened: The person opened Counter\./.test(textOf(done.result)), "tasks/get completes with the event", { done })
-    a.equal((await sessionState(counter.host, session, { base: origin, origin: pageOrigin, send })).json, { listening: false }, "state from the hostname's page origin")
+    a.equal((await sessionState(counter.host, session, { base: origin, origin: pageOrigin, send })).json, { listening: false, tab: null }, "state from the hostname's page origin: not listening, no tab")
 
     // ── A: nothing crosses hosts ──
     const own = mcpClient(`${A.url}/mcp`)

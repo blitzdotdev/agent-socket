@@ -12,19 +12,20 @@
 //   H.grantDelay       ms before answering a mode request
 //   H.sizes            size-changed notifications, each with the display mode at the time
 //   H.messages         ui/message params; H.modelContext the last ui/update-model-context params
+//   H.links            ui/open-link params; H.refuseLinks: answer them with an error ("Link opening denied by user")
 //   H.modeRequests     the modes asked for
 //   H.call(method, params) → the app's JSON-RPC answer (tools/list, tools/call, ui/resource-teardown)
 //   H.setMode(mode)    the host changes the display mode itself (e.g. back to the chat)
 
 const TOP = "https://claude.test/chat"
 
-function topHtml(frameUrl, context, toolResult) {
+function topHtml(frameUrl, context, toolResult, caps) {
   return `<!doctype html><html><body style="margin:0">
 <iframe id="f" src="${frameUrl}" style="border:0;width:${context.containerDimensions.width}px;height:200px"></iframe>
 <script>
 const frame = document.getElementById('f')
 const H = window.H = { context: ${JSON.stringify(context)}, toolResult: ${JSON.stringify(toolResult)}, grant: true, grantDelay: 0,
-  sizes: [], messages: [], modeRequests: [], modelContext: null, initialized: false, pending: {}, nextId: 1000, log: [] }
+  sizes: [], messages: [], modeRequests: [], modelContext: null, initialized: false, pending: {}, nextId: 1000, log: [], links: [], refuseLinks: false }
 const send = (m) => frame.contentWindow.postMessage(m, '*')
 const reply = (id, result) => send({ jsonrpc: '2.0', id, result })
 H.call = (method, params) => new Promise((r) => { const id = H.nextId++; H.pending[id] = r; send({ jsonrpc: '2.0', id, method, params }) })
@@ -35,7 +36,7 @@ addEventListener('message', async (e) => {
   H.log.push(m.method || ('reply ' + m.id))
   if (m.method && m.id !== undefined) {
     if (m.method === 'ui/initialize') return reply(m.id, { protocolVersion: '2026-01-26', hostInfo: { name: 'fake-claude', version: '0' },
-      hostCapabilities: { message: { text: {} }, updateModelContext: { text: {} }, openLinks: {} }, hostContext: H.context })
+      hostCapabilities: ${JSON.stringify(caps)}, hostContext: H.context })
     if (m.method === 'ui/request-display-mode') {
       H.modeRequests.push(m.params.mode)
       await new Promise((r) => setTimeout(r, H.grantDelay))
@@ -48,6 +49,10 @@ addEventListener('message', async (e) => {
       return
     }
     if (m.method === 'ui/message') { H.messages.push(m.params); return reply(m.id, {}) }
+    if (m.method === 'ui/open-link') {
+      H.links.push(m.params)
+      return H.refuseLinks ? send({ jsonrpc: '2.0', id: m.id, error: { code: -32000, message: 'Link opening denied by user' } }) : reply(m.id, {})
+    }
     if (m.method === 'ui/update-model-context') { H.modelContext = m.params; return reply(m.id, {}) }
     return send({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'not here' } })
   }
@@ -86,12 +91,17 @@ function cspHeader(csp) {
 
 /**
  * Opens the fake chat in a new tab of `browser` with the app's resource
- * (resources/read's contents[0]) and the open tool's result. Returns {page,
+ * (resources/read's contents[0]) and the open tool's result. caps: the host
+ * capabilities ui/initialize answers (default: message, updateModelContext,
+ * openLinks). via: {hosts, send}: requests to http://<one of hosts>/ go through
+ * send (viaHost: a connector hostname on the local relay). Returns {page,
  * appFrame(), H(fn, ...args), failNext(re), errors}; failNext answers the next
  * request to a URL matching re with 503; errors collects console errors, CSP
  * violations and failed requests (with their URL) from every frame.
  */
-export async function openFakeHost(browser, { resource, toolResult, context }) {
+export const HOST_CAPS = { message: { text: {} }, updateModelContext: { text: {} }, openLinks: {} }
+
+export async function openFakeHost(browser, { resource, toolResult, context, caps = HOST_CAPS, via }) {
   let failOnce = null
   const page = await browser.newPage()
   const errors = []
@@ -104,7 +114,7 @@ export async function openFakeHost(browser, { resource, toolResult, context }) {
   await page.setRequestInterception(true)
   page.on("request", (req) => {
     const url = req.url()
-    if (url === TOP) return req.respond({ status: 200, contentType: "text/html", body: topHtml(frameUrl, context, toolResult) })
+    if (url === TOP) return req.respond({ status: 200, contentType: "text/html", body: topHtml(frameUrl, context, toolResult, caps) })
     if (url === frameUrl) return req.respond({ status: 200, contentType: "text/html", headers: { "content-security-policy": cspHeader(resource._meta.ui.csp) }, body: proxyHtml(resource.text) })
     if (new URL(url).hostname.endsWith(".claudemcpcontent.com") || new URL(url).hostname === "claude.test") return req.respond({ status: 404, body: "" })
     if (failOnce?.test(url)) {
@@ -112,6 +122,7 @@ export async function openFakeHost(browser, { resource, toolResult, context }) {
       return req.respond({ status: 503, headers: { "access-control-allow-origin": "*" }, body: "" })
     }
     if (/^http:\/\/(?:127\.0\.0\.1|localhost):\d+\//.test(url)) return local(req)
+    if (via && new URL(url).protocol === "http:" && via.hosts.includes(new URL(url).host)) return local(req, via.send)
     return req.continue()
   })
   await page.goto(TOP, { waitUntil: "load" })
@@ -125,10 +136,10 @@ export async function openFakeHost(browser, { resource, toolResult, context }) {
 // disable-features flags, a granted permission and an allow attribute didn't stop it). So the chat's frames reach
 // them through Node, as a public page reaches a public host. CSP is checked before a request is made, and CORS and
 // integrity on the answer, so the page sees what it would.
-async function local(req) {
+async function local(req, send = fetch) {
   try {
     const method = req.method()
-    const res = await fetch(req.url(), { method, headers: req.headers(), body: method === "GET" || method === "HEAD" ? undefined : req.postData(), redirect: "manual" })
+    const res = await send(req.url(), { method, headers: req.headers(), body: method === "GET" || method === "HEAD" ? undefined : req.postData(), redirect: "manual" })
     const headers = Object.fromEntries([...res.headers].filter(([k]) => k !== "content-encoding" && k !== "content-length"))
     await req.respond({ status: res.status, headers, body: Buffer.from(await res.arrayBuffer()) })
   } catch {

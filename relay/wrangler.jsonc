@@ -163,7 +163,10 @@
         "EVENTS_MAX_STREAMS": "10000",
         // Serve the hostnames in relay/connectors.json; 404 to any other host
         // that isn't one of the relay's own (src/connectors.ts).
-        "CONNECTOR_DOMAINS": "on"
+        "CONNECTOR_DOMAINS": "on",
+        // Where a connector hostname's app opened in a browser tab opens its
+        // link session (src/apps.ts, the tab); unset, those hostnames serve no tabs.
+        "LINK_ORIGIN": "https://agentsocket.dev"
       }
     }
   }

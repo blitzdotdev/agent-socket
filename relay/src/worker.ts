@@ -21,9 +21,10 @@
 //                                                /apps/runtime.js is a static asset
 //
 // Connector domains (connectors.ts; CONNECTOR_DOMAINS=on, the hosted relay):
-// on a listed hostname only /mcp (its apps' door), /apps/* for its apps and
-// /apps/runtime.js; everything else there is 404, and so is any other host
-// that isn't the relay's own.
+// on a listed hostname only /mcp (its apps' door), /apps/* for its apps (with
+// LINK_ORIGIN also their browser tabs, /apps/<host>/tab) and /apps/runtime.js;
+// everything else there is 404, and so is any other host that isn't the
+// relay's own.
 //
 // APPS=only (self-hosting) serves the app door alone: everything under /v1/
 // answers 404, and /mcp serves only the approved apps.
@@ -230,7 +231,7 @@ const limitedAt = new Map<string, number>()
 async function appsLimited(req: Request, env: Env): Promise<Response | null> {
   if ((await env.APPS_RATE_LIMIT.limit({ key: req.headers.get("cf-connecting-ip") ?? "" })).success) return null
   const url = new URL(req.url)
-  const m = url.pathname.match(/^\/apps\/([^/]+)\/(?:(mcp)|script\.js|s\/[^/]+\/(event|state|fallback))$/)
+  const m = url.pathname.match(/^\/apps\/([^/]+)\/(?:(mcp)|script\.js|(tab)|s\/[^/]+\/(event|state|fallback|tab))$/)
   const host = m && appOrigin(m[1]!, env) ? m[1]! : "(invalid)"
   // A flood is refused request by request: recorded at most once per serving host and app host per isolate every 10 s.
   const key = `${url.host} ${host}`
@@ -238,7 +239,7 @@ async function appsLimited(req: Request, env: Env): Promise<Response | null> {
   if (m && now - (limitedAt.get(key) ?? 0) >= LIMITED_EVERY_MS) {
     if (limitedAt.size >= 1000) limitedAt.clear()
     limitedAt.set(key, now)
-    usage(req, env, m[2] ? "app_mcp" : "page")({ step: m[3] ? PAGE_STEP[m[3] as keyof typeof PAGE_STEP] : "request", detail: m[3] ? undefined : m[2] ? "mcp" : "script", outcome: "rate_limited", host })
+    usage(req, env, m[2] ? "app_mcp" : "page")({ step: m[4] ? PAGE_STEP[m[4] as keyof typeof PAGE_STEP] : m[3] ? "tab_page" : "request", detail: m[4] || m[3] ? undefined : m[2] ? "mcp" : "script", outcome: "rate_limited", host })
   }
   return errorResponse("rate_limited", "too many app requests from this address: at most 300 in 10 s", 429, { "retry-after": "10" })
 }
@@ -247,7 +248,7 @@ async function appsLimited(req: Request, env: Env): Promise<Response | null> {
 async function serveConnector(req: Request, env: Env, connector: Connector, pathname: string): Promise<Response> {
   if (pathname === "/mcp") return handleMcp(req, (inner) => worker.fetch(inner, env), env, connector)
   if (pathname === RUNTIME_PATH) return env.ASSETS.fetch(req)
-  if (pathname.startsWith("/apps/")) return (await appsLimited(req, env)) ?? handleApps(req, env, connector)
+  if (pathname.startsWith("/apps/")) return (await appsLimited(req, env)) ?? handleApps(req, env, connector, (inner) => worker.fetch(inner, env))
   return errorResponse("not_found", `no route: this host serves its apps' MCP connector at /mcp`, 404)
 }
 function stripLimitKey(req: Request): Request {

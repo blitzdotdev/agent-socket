@@ -15,7 +15,9 @@
 //                                 that event); trimmed: the latest wake event the window dropped (an Events cursor before it
 //                                 has a gap); delivered: the latest wake event a listen returned; messaged: wake events after
 //                                 it that the page sent to the chat itself (ui/message), which no listen returns; lost: the
-//                                 latest wake event the window dropped before any listen returned it or the page sent it
+//                                 latest wake event the window dropped before any listen returned it or the page sent it;
+//                                 tab: the browser tab the app is open in ({link, id, at}: its agent-socket link, sealed by
+//                                 apps.ts; that link's session id; when it registered), the latest only
 //   listen                        the listen tool: {until, task, from, early?, woken?, wokenAt?, took?}; the agent hears the
 //                                 wake events after `from` (the delivered cursor when it listened); early: the id of a listen
 //                                 made before the page's first event; took: the ones it returned. Only the latest is kept
@@ -67,7 +69,13 @@ export type ListenResult = { ok: true; seq: number; events?: AppEvent[]; replace
 export type WakeResult = { events: AppEvent[] | null; took: boolean }
 
 type Row = { seq: number; kind: string; data: string; at: number }
-type Meta = { host?: string; paged?: boolean; opened?: boolean; trimmed?: number; delivered?: number; messaged?: number[]; lost?: number }
+type Meta = { host?: string; paged?: boolean; opened?: boolean; trimmed?: number; delivered?: number; messaged?: number[]; lost?: number; tab?: Tab }
+// The browser tab the app is open in: its link (sealed by apps.ts, which alone can open it), the link's session id, when.
+type Tab = { link: string; id: string; at: number }
+/** A tab handing in its link: replaced, whether another tab had the session; else why not. */
+export type TabResult = { ok: true; replaced: boolean } | { ok: false; status: number; code: "not_found" | "rate_limited"; message: string; retryAfter?: number }
+/** What the page's state endpoint answers: whether the agent listens, and the id of the tab the app is open in. */
+export type StateResult = { listening: boolean; tab: string | null }
 // A listen row's data. from is missing on a row written before the delivered cursor: it listened from its own seq.
 type Listen = { until: number; task: boolean; from?: number; early?: number; woken?: boolean; wokenAt?: number; took?: number[] }
 // A listen before the page's first event: id tells two of them apart (its task's created time).
@@ -476,12 +484,45 @@ export class AppSession extends DurableObject<Env> {
     return sent
   }
 
-  /** Whether the agent listens now; null when the session is another app's; "busy" while the relay-wide count refuses. */
-  async listening(host: string): Promise<boolean | null | "busy"> {
+  /**
+   * Whether the agent listens now, and the tab the app is open in (its link's session id); null when the session is
+   * another app's; "busy" while the relay-wide count refuses.
+   */
+  async listening(host: string): Promise<StateResult | null | "busy"> {
     const owner = this.owner()
     if (owner !== null && owner !== host) return null
     if (!(await this.counter.take())) return "busy"
-    return this.isListening()
+    return { listening: this.isListening(), tab: owner === null ? null : this.meta().tab?.id ?? null }
+  }
+
+  /**
+   * A browser tab hands in its link (`link`, sealed by apps.ts; `id`, that link's session id): from now on the agent's
+   * calls go there, and a tab with an earlier one learns it was replaced (listening()). A session's first open must
+   * come within APP_UNOPENED_TTL_MS of `made`, when the open tool made it: a tab link nobody opened stops working then.
+   * Starting the session's storage counts as a new session for `ip`, as the page's first event does.
+   */
+  async registerTab(host: string, made: number, link: string, id: string, session: string, ip: string): Promise<TabResult> {
+    const ended: TabResult = { ok: false, status: 404, code: "not_found", message: "no such session: it ended, or the link expired (a link nobody opened works for an hour). Ask the AI to open the app again." }
+    const owner = this.owner()
+    if (owner !== null && owner !== host) return ended
+    if (!(await this.counter.take())) return { ok: false, status: 429, code: "rate_limited", message: `the relay is busy: retry in ${busySeconds()} s`, retryAfter: busySeconds() }
+    const m = this.owner() === null ? null : this.meta()
+    // The first open: the session never opened, and no tab has registered.
+    if (!m?.opened && !m?.tab && Date.now() > made + envNum(this.env.APP_UNOPENED_TTL_MS, HOUR_MS)) return ended
+    if (this.owner() === null || !this.meta().paged) {
+      const refused = await this.admit(session, ip)
+      if (refused) return { ok: false, status: 429, code: "rate_limited", message: refused.message, ...(refused.limit === "sessions" ? { retryAfter: busySeconds() } : {}) }
+      this.begin(host)
+      this.setMeta({ paged: true })
+    }
+    const before = this.meta().tab
+    this.setMeta({ tab: { link, id, at: Date.now() } })
+    return { ok: true, replaced: !!before && before.id !== id }
+  }
+
+  /** The sealed link of the tab the app is open in, or null (none, or the session is another app's or ended). */
+  tabLink(host: string): string | null {
+    return this.owner() === host ? this.meta().tab?.link ?? null : null
   }
 
   async alarm(): Promise<void> {

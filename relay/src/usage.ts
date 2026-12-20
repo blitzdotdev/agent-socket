@@ -6,11 +6,13 @@
 //   blob2  door           app_mcp (/apps/<host>/mcp), mcp (/mcp: approved or connector apps), page (the page's endpoints)
 //   blob3  app host       also index1, the sampling key
 //   blob4  app name       the manifest's name, when known
-//   blob5  step           open, card, listen, woken, listen_end, page_event, fallback, state, events, request
+//   blob5  step           open, card, listen, woken, listen_end, page_event, fallback, state, events, request; for an
+//                         app in a browser tab: tab_page (the page), tab (it hands the relay its link), call (<name>_call)
 //   blob6  detail         the page event's kind; the listen's mode (task, wait, at_once); the Events method; the MCP method
 //   blob7  outcome        ok, started, stored, sent, or the error code answered
 //   blob8  client         MCP clientInfo name/version, else "ua:" and the User-Agent's first product token;
-//                         the page's endpoints: the chat its origin belongs to (claude.ai), else "page"
+//                         the page's endpoints: the chat its origin belongs to (claude.ai), "tab" for an app in a
+//                         browser tab (its page is on the host it calls), else "page"
 //   blob9  MCP era        the request's protocol version (2026-07-28, or the MCP-Protocol-Version header), else ""
 //   double1               how long a listen waited, in ms
 //   double2               how many events a wake or a fallback carried
@@ -25,6 +27,7 @@ import type { Json, Rpc } from "./mcp-core"
 
 export type Door = "app_mcp" | "mcp" | "page"
 export type Step = "open" | "card" | "listen" | "woken" | "listen_end" | "page_event" | "fallback" | "state" | "events" | "request"
+  | "tab_page" | "tab" | "call"
 
 export interface UsageEvent {
   step: Step
@@ -53,7 +56,10 @@ const clean = (v: unknown, max: number) => typeof v === "string" ? v.replace(/[^
 const metaOf = (m: Rpc | undefined) => (m?.params?._meta && typeof m.params._meta === "object" && !Array.isArray(m.params._meta) ? m.params._meta : {}) as { [k: string]: Json }
 
 function clientOf(req: Request, door: Door, m: Rpc | undefined): string {
-  if (door === "page") return (req.headers.get("origin") ?? "").endsWith(".claudemcpcontent.com") ? "claude.ai" : "page"
+  if (door === "page") {
+    const origin = req.headers.get("origin") ?? ""
+    return origin.endsWith(".claudemcpcontent.com") ? "claude.ai" : origin === new URL(req.url).origin ? "tab" : "page"
+  }
   const info = metaOf(m)[META_CLIENT] as { name?: unknown; version?: unknown } | undefined
   if (info && typeof info === "object" && typeof info.name === "string") return `${clean(info.name, 40)}/${clean(info.version, 20)}`
   const ua = (req.headers.get("user-agent") ?? "").match(/^[A-Za-z][A-Za-z0-9._-]{0,39}(?:\/[A-Za-z0-9._-]{1,20})?/)?.[0]
