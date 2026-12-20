@@ -123,7 +123,7 @@ export default async function () {
     ]
     const passed = refused.filter((icon) => iconProblem(icon) === null)
     a.ok(passed.length === 0, `the relay refuses every icon that does more than draw (${refused.length} cases from two reviews)`, { passed })
-    const realIcons = [richIcon, '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M12 2 3 7v10l9 5 9-5V7z"/><path d="M3 7l9 5 9-5M12 12v10"/></svg>',
+    const realIcons = [richIcon, '<svg aria-label="Image" viewBox="0 0 2 2"><path id="image" d="M0 0h1"/><use href= "#image"/><use href=\n"#image"/></svg>', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M12 2 3 7v10l9 5 9-5V7z"/><path d="M3 7l9 5 9-5M12 12v10"/></svg>',
       '<svg viewBox="0 0 48 48" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path d="M10 18 L17 9 H31 L38 18 L24 40 Z" fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round"/><path d="M10 18 H38 M19 9 L16.5 18 L24 40 L31.5 18 L29 9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" opacity=".75"/></svg>']
     a.ok(realIcons.every((icon) => iconProblem(icon) === null), "and accepts icons that only draw (the threepipe and iJewel icons, gradients)", { problems: realIcons.map(iconProblem) })
     const scriptCdn = await app(goodManifest({ script: "https://cdn.example.com/app.js" }))

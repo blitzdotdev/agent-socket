@@ -16,6 +16,7 @@ const ICON_ATTRS = new Set([
   "font-weight", "text-anchor", "dominant-baseline", "aria-hidden", "aria-label", "role", "href", "xlink:href",
 ])
 
+const ICON_URL_ATTRS = new Set(["fill", "stroke", "clip-path", "mask"])
 const NAMESPACES: Record<string, string> = { xmlns: "http://www.w3.org/2000/svg", "xmlns:xlink": "http://www.w3.org/1999/xlink" }
 
 // What's wrong with an icon, or null. Without a DOM here it reads the markup strictly: every tag must be read
@@ -38,8 +39,12 @@ export function iconProblem(icon: string): string | null {
       at = attr.lastIndex
       const name = m[1].toLowerCase(), value = (m[2] ?? m[3] ?? m[4] ?? "").trim()
       if (!ICON_ATTRS.has(name)) return `the attribute ${m[1]} is not allowed`
-      if (name === "xmlns" || name === "xmlns:xlink" ? value !== NAMESPACES[name] : name === "href" || name === "xlink:href" ? !/^#[\w.:-]+$/.test(value) : /url|image|:\/\//i.test(value.replace(/url\(\s*(['"]?)#[\w.:-]+\1\s*\)/gi, "")))
-        return `${m[1]}="${value.slice(0, 60)}" points outside the icon`
+      // Of the listed attributes, only fill, stroke, clip-path and mask take a url(): other values (an aria-label
+      // "Image", an id) load nothing.
+      const outside = name === "xmlns" || name === "xmlns:xlink" ? value !== NAMESPACES[name]
+        : name === "href" || name === "xlink:href" ? !/^#[\w.:-]+$/.test(value)
+        : ICON_URL_ATTRS.has(name) && /url|image|:\/\//i.test(value.replace(/url\(\s*(['"]?)#[\w.:-]+\1\s*\)/gi, ""))
+      if (outside) return `${m[1]}="${value.slice(0, 60)}" points outside the icon`
     }
   }
   return null

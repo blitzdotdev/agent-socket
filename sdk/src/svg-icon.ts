@@ -19,6 +19,8 @@ const ATTRS = new Set([
   "font-weight", "text-anchor", "dominant-baseline", "aria-hidden", "aria-label", "role", "href", "xlink:href",
 ])
 
+const URL_ATTRS = new Set(["fill", "stroke", "clip-path", "mask"])
+
 // A value may point only inside the icon: url(#id) and href="#id". Anything else that could load (url(),
 // image-set, CSS escapes) drops the attribute.
 export function iconValueOk(name: string, value: string): boolean {
@@ -26,6 +28,8 @@ export function iconValueOk(name: string, value: string): boolean {
   if (name === "xmlns") return v === SVG
   if (name === "xmlns:xlink") return v === "http://www.w3.org/1999/xlink"
   if (name === "href" || name === "xlink:href") return /^#[\w.:-]+$/.test(v)
+  // Of the listed attributes, only these four take a url(): other values (an aria-label "Image", an id) load nothing.
+  if (!URL_ATTRS.has(name)) return true
   const rest = v.replace(/url\(\s*(['"]?)#[\w.:-]+\1\s*\)/gi, "")
   return !/url|image|\\|&|@|:\/\//i.test(rest)
 }
