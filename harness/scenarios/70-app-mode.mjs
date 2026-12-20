@@ -93,6 +93,8 @@ export default async function () {
         "<svg ><desc><img/src/onerror=alert(1)></desc></svg>", "<svg ><rect/onmouseover=alert(1) width=9 height=9 /></svg>", '<svg><rect width="9"onclick=alert(1) /></svg>',
         "<svg ><animate/onbegin=alert(1) attributeName=x dur=1s></animate></svg>", '<svg><rect fill="u\\72 l(https://x.example/f.svg#a)"/></svg>',
         "<svg><rect style=\"background:image-set('https://x.example/a.png' 1x)\"/></svg>", '<svg><rect title="a>b" onclick=x /></svg>', '<svg><rect class="as-title"/></svg>',
+        // From the second review: whitespace the browser doesn't split a tag on, so a "quoted value" holds attributes.
+        ...["\v", "\u2028", "\u00a0"].map((w) => `<svg viewBox="0 0 24 24"><rect width=${w}'9 tabindex=1 autofocus onfocus=alert(1) x' height="9"/></svg>`),
       ].map((icon) => [`an icon that does more than draw: ${icon}`, goodManifest({ card: { title: "x", icon } }), /card\.icon must only draw/]),
       ["no open.inputSchema", goodManifest({ open: { description: "x" } }), /inputSchema/],
       ["a bad CSP domain", goodManifest({ csp: { connectDomains: ["http://api.example.com"] } }), /is not https/],

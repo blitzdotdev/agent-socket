@@ -22,13 +22,16 @@ const NAMESPACES: Record<string, string> = { xmlns: "http://www.w3.org/2000/svg"
 // to its end as a name and attributes (name, or name=value quoted or not), or the icon is refused.
 export function iconProblem(icon: string): string | null {
   if (/<!|<\?|\\|&/.test(icon)) return "no comments, CDATA, entities or backslashes"
+  // An HTML tag splits only on tab, LF, FF, CR and space: any other whitespace (\v, U+00A0, U+2028, U+FEFF…)
+  // would make this check read a tag differently from the browser.
+  if (/[^\S\t\n\f\r ]|[\x00-\x08\x0e-\x1f\x7f]/.test(icon)) return "whitespace other than space, tab and newlines, or a control character"
   if (/[<>]/.test(icon.replace(/<[^<>]*>/g, ""))) return "a stray < or >"
-  const attr = /[\s/]*([^\s/>"'=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/y
+  const attr = /[\t\n\f\r /]*([^\t\n\f\r />"'=]+)(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:"([^"]*)"|'([^']*)'|([^\t\n\f\r "'=<>`]+)))?/y
   for (const tag of icon.match(/<[^<>]*>/g) ?? []) {
-    const head = /^<\s*\/?\s*([^\s/>]+)/.exec(tag)
+    const head = /^<[\t\n\f\r ]*\/?[\t\n\f\r ]*([^\t\n\f\r />]+)/.exec(tag)
     if (!head || !ICON_ELEMENTS.has(head[1].toLowerCase())) return `the element ${head ? `<${head[1]}>` : tag.slice(0, 20)} is not allowed`
     const body = tag.slice(head[0].length, -1)
-    for (let at = 0; !/^[\s/]*$/.test(body.slice(at));) {
+    for (let at = 0; !/^[\t\n\f\r /]*$/.test(body.slice(at));) {
       attr.lastIndex = at
       const m = attr.exec(body)
       if (!m) return `can't read ${tag.slice(0, 60)}`
