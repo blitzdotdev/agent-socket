@@ -61,6 +61,9 @@ export interface Env {
   CONNECTOR_DOMAINS?: string
   // … and a JSON array that replaces relay/connectors.json.
   CONNECTORS_JSON?: string
+  // The relay's own origin (https://agentsocket.dev): a connector hostname's app opened in a browser tab (apps.ts) opens its
+  // link session there, and its agent calls go there. Unset: connector hostnames serve no tabs.
+  LINK_ORIGIN?: string
   // Self-hosting: "only" serves the app door alone (/v1/* answers 404; /mcp has no link tools).
   APPS?: string
   // "off": no per-app connector (/apps/<host>/mcp answers 404); the approved apps are reached through /mcp.

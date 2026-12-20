@@ -15,13 +15,18 @@
 //                                 that event); trimmed: the latest wake event the window dropped (an Events cursor before it
 //                                 has a gap); delivered: the latest wake event a listen returned; messaged: wake events after
 //                                 it that the page sent to the chat itself (ui/message), which no listen returns; lost: the
-//                                 latest wake event the window dropped before any listen returned it or the page sent it
+//                                 latest wake event the window dropped before any listen returned it or the page sent it;
+//                                 tab: the browser tab the app is open in ({link, tab, at, seen}: its agent-socket token; the
+//                                 id the tab made for itself; when it registered; when it last asked for the state), the latest only;
+//                                 replaced: how many tabs a newer one replaced; gone: the ids of the latest of those (a
+//                                 replaced tab learns it from the state even after the newer tab left)
 //   listen                        the listen tool: {until, task, from, early?, woken?, wokenAt?, took?}; the agent hears the
 //                                 wake events after `from` (the delivered cursor when it listened); early: the id of a listen
 //                                 made before the page's first event; took: the ones it returned. Only the latest is kept
 //   host                          the page: what its host told it (debug)
 //   opened, action, message,      the page: what the agent should hear ("wake" events)
 //   result                        the page: an async tool call finished
+//   tab_replaced                  the relay: a newer browser tab took the session over (a wake event no page may post)
 //
 // Each wake event reaches the agent once: by a listen, or by the page as a chat
 // message when no listen took it in time. A listen returns the wake events
@@ -49,8 +54,9 @@ import { EventSubs, type WebhookRequest } from "./event-hooks"
 import type { StreamStart } from "./event-streams"
 import { APP_EVENT, type EventLog, type EventParams, type EventsFailure, type LoggedEvent, type PollResult, busyPoll, failure, pollLog, replayLog } from "./events"
 
-export const WAKE_KINDS = ["opened", "action", "message", "result"] as const
-export const PAGE_KINDS = ["host", ...WAKE_KINDS] as const
+export const WAKE_KINDS = ["opened", "action", "message", "result", "tab_replaced"] as const
+// What a page may post: tab_replaced is the relay's own.
+export const PAGE_KINDS = ["host", "opened", "action", "message", "result"] as const
 const WAKE_SQL = WAKE_KINDS.map((k) => `'${k}'`).join(", ")
 const DAY_MS = 86_400_000
 const HOUR_MS = 3_600_000
@@ -67,7 +73,23 @@ export type ListenResult = { ok: true; seq: number; events?: AppEvent[]; replace
 export type WakeResult = { events: AppEvent[] | null; took: boolean }
 
 type Row = { seq: number; kind: string; data: string; at: number }
-type Meta = { host?: string; paged?: boolean; opened?: boolean; trimmed?: number; delivered?: number; messaged?: number[]; lost?: number }
+type Meta = {
+  host?: string; paged?: boolean; opened?: boolean; trimmed?: number; delivered?: number; messaged?: number[]; lost?: number
+  tab?: Tab; replaced?: number; gone?: string[]
+}
+// The browser tab the app is open in: its link's token, the id the tab made for itself (kept for its life, through
+// renewed links), when it registered, and when it last asked for the state (every 15 s, also in the background).
+type Tab = { link: string; tab: string; at: number; seen: number }
+// A tab that hasn't asked for the state this long is taken for gone: the state no longer names it (a card un-pauses).
+// Longer than a background tab's throttled timers (a minute in Chrome).
+const TAB_ALIVE_MS = 150_000
+/** A tab handing in its link: replaced, whether another tab had the session; else why not. */
+export type TabResult = { ok: true; replaced: boolean }
+  | { ok: false; status: number; code: "not_found" | "rate_limited" | "tab_replaced"; message: string; retryAfter?: number }
+/** What the page's state endpoint answers: whether the agent listens, and the id of the tab the app is open in. */
+export type StateResult = { listening: boolean; tab: string | null; mine?: boolean; replaced?: boolean }
+// How many replaced tabs' ids a session remembers.
+const MAX_GONE_TABS = 20
 // A listen row's data. from is missing on a row written before the delivered cursor: it listened from its own seq.
 type Listen = { until: number; task: boolean; from?: number; early?: number; woken?: boolean; wokenAt?: number; took?: number[] }
 // A listen before the page's first event: id tells two of them apart (its task's created time).
@@ -476,12 +498,80 @@ export class AppSession extends DurableObject<Env> {
     return sent
   }
 
-  /** Whether the agent listens now; null when the session is another app's; "busy" while the relay-wide count refuses. */
-  async listening(host: string): Promise<boolean | null | "busy"> {
+  /**
+   * Whether the agent listens now, and the tab the app is open in (its id, while that tab still asks for the state:
+   * TAB_ALIVE_MS); null when the session is another app's; "busy" while the relay-wide count refuses. from: the id of
+   * the tab asking, which is alive then; it also hears whether it is the session's tab (mine) and whether a newer tab
+   * replaced it (replaced, also after the newer one left).
+   */
+  async listening(host: string, from?: string): Promise<StateResult | null | "busy"> {
     const owner = this.owner()
     if (owner !== null && owner !== host) return null
     if (!(await this.counter.take())) return "busy"
-    return this.isListening()
+    const { tab, gone } = owner === null ? {} as Meta : this.meta()
+    const now = Date.now()
+    const mine = !!tab && from === tab.tab
+    if (mine) this.setMeta({ tab: { ...tab!, seen: now } })
+    return {
+      listening: this.isListening(), tab: tab && (mine || now - tab.seen < TAB_ALIVE_MS) ? tab.tab : null,
+      ...(from ? { mine, replaced: !!gone?.includes(from) } : {}),
+    }
+  }
+
+  /**
+   * A browser tab hands in its link (`link`, its token) under its own id (`tab`, made once by the tab): from now on the
+   * agent's calls go there. The tab the session has just takes the new link (a renewal, or its retry: the same
+   * operation). Any other tab replaces it: the agent hears it (a tab_replaced event), and the older tab learns it from
+   * the state. A tab a newer one replaced can't take the session back (409). Starting the session's storage counts as
+   * a new session for `ip`, as the page's first event does.
+   */
+  async registerTab(host: string, link: string, tab: string, session: string, ip: string): Promise<TabResult> {
+    const ended: TabResult = { ok: false, status: 404, code: "not_found", message: "no such session: it ended. Ask the AI to open the app again." }
+    const owner = this.owner()
+    if (owner !== null && owner !== host) return ended
+    if (!(await this.counter.take())) return { ok: false, status: 429, code: "rate_limited", message: `the relay is busy: retry in ${busySeconds()} s`, retryAfter: busySeconds() }
+    const m = this.owner() === null ? {} as Meta : this.meta()
+    if (m.gone?.includes(tab)) return { ok: false, status: 409, code: "tab_replaced", message: "another tab has this app now: this one no longer runs it" }
+    if (this.owner() === null || !this.meta().paged) {
+      const refused = await this.admit(session, ip)
+      if (refused) return { ok: false, status: 429, code: "rate_limited", message: refused.message, ...(refused.limit === "sessions" ? { retryAfter: busySeconds() } : {}) }
+      this.begin(host)
+      this.setMeta({ paged: true })
+    }
+    // Read again after the await: another tab's hand-in may have stored its tab meanwhile.
+    const fresh = this.meta()
+    if (fresh.gone?.includes(tab)) return { ok: false, status: 409, code: "tab_replaced", message: "another tab has this app now: this one no longer runs it" }
+    const before = fresh.tab
+    const now = Date.now()
+    const replaced = !!before && before.tab !== tab
+    this.setMeta({ tab: { link, tab, at: before?.tab === tab ? before.at : now, seen: now }, ...(replaced ? { replaced: (this.meta().replaced ?? 0) + 1, gone: [...(this.meta().gone ?? []), before!.tab].slice(-MAX_GONE_TABS) } : {}) })
+    if (replaced) {
+      this.relayEvent("tab_replaced", JSON.stringify({ text: "The app moved to a newer browser tab (another device, a copied link, or someone else with the tab link): the tab before no longer runs it, and calls go to the new one." }))
+    }
+    return { ok: true, replaced }
+  }
+
+  /** The tab `tab` went away (the page closed): the session has no tab then, unless a newer one took it. */
+  leaveTab(host: string, tab: string): void {
+    if (this.owner() === host && this.meta().tab?.tab === tab) this.setMeta({ tab: undefined })
+  }
+
+  /** The token of the tab the app is open in, and how many tabs were replaced; null when the session is another app's or ended. */
+  tabLink(host: string): { link: string | null; replaced: number } | null {
+    if (this.owner() !== host) return null
+    const m = this.meta()
+    return { link: m.tab?.link ?? null, replaced: m.replaced ?? 0 }
+  }
+
+  // An event of the relay's own (not a page's): a wake event, heard as a page's is.
+  private relayEvent(kind: (typeof WAKE_KINDS)[number], data: string): void {
+    const now = Date.now()
+    this.delivered()
+    if (this.isListening()) this.sql.exec("UPDATE events SET data = json_set(data, '$.woken', json('true'), '$.wokenAt', ?) WHERE kind = 'listen'", now)
+    const seq = this.append(kind, data)
+    this.trim()
+    this.answerWaits()
+    this.subs.emit("", null, { seq, at: now, data: eventData(kind, data) })
   }
 
   async alarm(): Promise<void> {

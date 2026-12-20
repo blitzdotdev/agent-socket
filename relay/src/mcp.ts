@@ -23,12 +23,15 @@
 //
 // On a connector domain (connectors.ts) it serves that hostname's apps alone,
 // as with APPS=only: no link tools, no task.completed; one `feedback` tool about its apps.
+// With LINK_ORIGIN its apps also open in a browser tab (apps.ts), for every client:
+// their <name>_call goes through the tab's link with the code of `call` and
+// `task_result` below, on LINK_ORIGIN, and so do those calls' MCP tasks.
 
 import type { Env } from "./types"
 import { type Content, type Json, type McpServer, mcpContent, pullImages, RELAY_HOSTS, type Rpc, TASKS_EXT, UI_EXT, UI_MIME, declaresUi, offersTasks, openTaskId, rpcError, rpcResult, sealTaskId, serveMcp, taskKey, taskShape } from "./mcp-core"
 import { APP_EVENT, TASK_EVENT, type EventTarget, type EventType, type EventsFailure, answerEvents, busyPoll, failure, linkEventsReply } from "./events"
-import { type AppDoor, appDoor, isAppRequest } from "./apps"
-import type { Connector } from "./connectors"
+import { type AppDoor, type LinkCall, appDoor, isAppRequest } from "./apps"
+import { type Connector, linkOrigin } from "./connectors"
 import { saveFeedback } from "./feedback"
 
 /** Sends a request through the Worker's normal routing (worker.ts). */
@@ -40,6 +43,11 @@ const TOKEN_RE = /^as_[0-9A-HJKMNP-TV-Z]{8}_[A-Za-z0-9_-]{22}$/
 const APP_INSTRUCTIONS = `Apps open inside this chat: when the person asks for one, call its open_<name> tool, ask them to click Open on its card, call <name>_listen with the session, and end your turn: the listen call wakes you when the app is open. Then use the app through the page's own tools. The card stays where it was opened in the chat; if the person can't find it, calling open_<name> again shows a fresh card at the end.`
 
 const NO_APPS_HERE = `This server's apps open inside chats that show MCP Apps (io.modelcontextprotocol/ui). This client doesn't declare that, so there is nothing here for it.`
+
+// A connector domain whose apps also open in a browser tab: for a client that shows no MCP Apps, and added to
+// APP_INSTRUCTIONS for one that does.
+const TAB_INSTRUCTIONS = `This server's apps open in a browser tab for this chat: when the person asks for one, call its open_<name> tool and give the person the link it returns. Then call <name>_listen with the session and end your turn: it wakes you when the app is open. Use the app with <name>_call (GET /tools.json lists its tools), and call <name>_listen again after each answer to hear what the person does there. The links are secrets: don't put them in files, settings or commits.`
+const TAB_IN_CHAT = `The person can also open an app in a browser tab (Open in new tab on its card, or the link open_<name> returns); there, use <name>_call instead of the page's own tools.`
 
 const INSTRUCTIONS = `Agent Socket: the user gives you a link like https://agentsocket.dev/v1/t/as_…/agents.md to a browser tab, an app or a terminal. Call agents_md with the link first and follow it, then tools_json to see the tools, then call for each action. Where agents.md says "<method> $BASE<path>", use call with that path. A 202 reply means the call is still running: poll task_result with its task id. A big result comes back as a link to download. The link is a secret: don't put it in files, settings or commits.`
 
@@ -126,17 +134,9 @@ class ToolError extends Error {}
 export async function handleMcp(req: Request, forward: Forward, env: Env, connector?: Connector): Promise<Response> {
   const key = await taskKey(env.MCP_TASK_SECRET)
   const origin = new URL(req.url)
-  // An invalid APPS_JSON turns off the app door only: the link tools keep working, and app requests get why.
-  let apps: AppDoor | null = null
-  let appsOff: string | null = null
-  try { apps = appDoor(req, env, connector) } catch (e) {
-    appsOff = `This relay's app list is invalid, so it serves no apps: ${e instanceof Error ? e.message : String(e)}`
-    console.error(appsOff)
-  }
-  const linkDoor = env.APPS !== "only" && !connector
-  // Several apps' pages share this server, and under SEP-1865 a page may call its server's tools: with apps here, no
-  // page may call a link tool (the host refuses a view's call to a tool not visible to "app").
-  const tools = connector ? [CONNECTOR_FEEDBACK] : !linkDoor ? [] : apps ? TOOLS.map((t) => ({ ...t, _meta: { ui: { visibility: ["model"] } } })) : TOOLS
+  // Where the link calls go: this host, or on a connector domain LINK_ORIGIN (a tab's link; null without one).
+  const lo = connector ? linkOrigin(env) : null
+  const linkAt = connector ? (lo ? new URL(lo) : null) : origin
   // resource_link exists from protocol 2025-06-18 on; older clients (which send
   // no MCP-Protocol-Version header) get the URL as text only.
   const links = (req.headers.get("mcp-protocol-version") ?? "") >= "2025-06-18"
@@ -146,16 +146,38 @@ export async function handleMcp(req: Request, forward: Forward, env: Env, connec
     const v = req.headers.get(h)
     if (v) client[h] = v
   }
+  // A connector domain's <name>_call: the link tools' code, with the tab's token as the link.
+  const linkCall: LinkCall | undefined = connector && linkAt ? async (tool, args, m) => {
+    try {
+      return await callTool(tool, args, linkAt, forward, { taskKey: key && offersTasks(m) ? key : null, links, client })
+    } catch (e) {
+      if (e instanceof ToolError) return { content: [{ type: "text", text: e.message }], isError: true }
+      throw e
+    }
+  } : undefined
+  // An invalid APPS_JSON turns off the app door only: the link tools keep working, and app requests get why.
+  let apps: AppDoor | null = null
+  let appsOff: string | null = null
+  try { apps = appDoor(req, env, connector, linkCall) } catch (e) {
+    appsOff = `This relay's app list is invalid, so it serves no apps: ${e instanceof Error ? e.message : String(e)}`
+    console.error(appsOff)
+  }
+  const linkDoor = env.APPS !== "only" && !connector
+  // Several apps' pages share this server, and under SEP-1865 a page may call its server's tools: with apps here, no
+  // page may call a link tool (the host refuses a view's call to a tool not visible to "app").
+  const tools = connector ? [CONNECTOR_FEEDBACK] : !linkDoor ? [] : apps ? TOOLS.map((t) => ({ ...t, _meta: { ui: { visibility: ["model"] } } })) : TOOLS
+  const tabs = !!apps?.tabs
+  const feedbackLine = " If something doesn't work, the feedback tool tells the people who build these apps."
   const extensions: { [k: string]: Json } = key ? { [TASKS_EXT]: {} } : {}
   const server: McpServer = {
     // A connector domain is its owner's server: its own name, which a chat shows for the connector.
     serverInfo: connector ? { name: connector.hostname, title: connector.title, version: SERVER_INFO.version } : SERVER_INFO,
-    instructions: linkDoor ? INSTRUCTIONS : connector ? `${NO_APPS_HERE} If that's a problem, the feedback tool tells the people who build these apps.` : NO_APPS_HERE,
+    instructions: linkDoor ? INSTRUCTIONS : tabs ? TAB_INSTRUCTIONS + feedbackLine : connector ? `${NO_APPS_HERE} If that's a problem, the feedback tool tells the people who build these apps.` : NO_APPS_HERE,
     capabilities: { tools: {}, ...(key ? { extensions } : {}) },
     // The apps, their cards and the UI extension only for clients that show MCP Apps.
     ...(apps ? {
       ui: {
-        instructions: [linkDoor && INSTRUCTIONS, APP_INSTRUCTIONS].filter(Boolean).join("\n\n"),
+        instructions: [linkDoor && INSTRUCTIONS, tabs ? `${APP_INSTRUCTIONS} ${TAB_IN_CHAT}` : APP_INSTRUCTIONS].filter(Boolean).join("\n\n"),
         capabilities: { tools: {}, resources: {}, extensions: { ...extensions, [UI_EXT]: { mimeTypes: [UI_MIME] } } },
       },
       // A listing depends on the client (whether it shows MCP Apps), and an app whose manifest didn't load is left
@@ -165,7 +187,7 @@ export async function handleMcp(req: Request, forward: Forward, env: Env, connec
     answer: async (m) => {
       if (apps?.owns(m)) return apps.answer(m, declaresUi(req, m), tools)
       if (appsOff && isAppRequest(m)) return rpcError(m.id ?? null, -32603, appsOff)
-      return answer(m, tools, origin, forward, key, links, client, connector && { connector, env })
+      return answer(m, tools, origin, linkAt, forward, key, links, client, connector && { connector, env })
     },
     events: (m) => {
       const ui = !!apps && declaresUi(req, m)
@@ -178,8 +200,9 @@ export async function handleMcp(req: Request, forward: Forward, env: Env, connec
   return serveMcp(req, async () => server)
 }
 
-// tools: the link tools this relay serves (none with APPS=only).
-async function answer(m: Rpc, tools: readonly { name: string }[], origin: URL, forward: Forward, key: CryptoKey | null, links: boolean, client: Record<string, string>, at?: ConnectorAt): Promise<object> {
+// tools: the link tools this relay serves (none with APPS=only). linkAt: where a link task's polls go (this host, or a
+// connector domain's LINK_ORIGIN; null: none).
+async function answer(m: Rpc, tools: readonly { name: string }[], origin: URL, linkAt: URL | null, forward: Forward, key: CryptoKey | null, links: boolean, client: Record<string, string>, at?: ConnectorAt): Promise<object> {
   const id = m.id ?? null
   switch (m.method) {
     case "tools/list":
@@ -199,7 +222,7 @@ async function answer(m: Rpc, tools: readonly { name: string }[], origin: URL, f
     case "tasks/get":
     case "tasks/update":
     case "tasks/cancel": {
-      const task = key && tools.length ? await openLinkTask(m.params?.taskId, key) : null
+      const task = key && tools.length && linkAt ? await openLinkTask(m.params?.taskId, key) : null
       if (!task) return rpcError(id, -32602, `unknown task: ${String(m.params?.taskId).slice(0, 80)}`)
       // Nothing here ever waits for input, so an update has nothing to do.
       if (m.method === "tasks/update") return rpcResult(id, { resultType: "complete" })
@@ -207,7 +230,7 @@ async function answer(m: Rpc, tools: readonly { name: string }[], origin: URL, f
       // think it's cancelled while the app may still run it.
       if (m.method === "tasks/cancel") return rpcError(id, -32601, "Agent Socket can't cancel a call in progress: the app decides (the user can refuse or stop it there). The task keeps its status.")
       try {
-        return rpcResult(id, { resultType: "complete", ...await getTask(String(m.params!.taskId), task, origin, forward, links) })
+        return rpcResult(id, { resultType: "complete", ...await getTask(String(m.params!.taskId), task, linkAt!, forward, links) })
       } catch (e) {
         if (e instanceof TaskGone) return rpcError(id, -32602, e.message)
         throw e

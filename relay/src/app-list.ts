@@ -5,8 +5,9 @@
 //
 //   [{ "name": "counter", "host": "counter.example.com", "integrity": "sha384-…" }]
 //
-//   name       the app's manifest name: its tools on /mcp are open_<name> and <name>_listen. The list names them, so
-//              a clash is found when the list loads, before any manifest is fetched.
+//   name       the app's manifest name: its tools on /mcp are open_<name> and <name>_listen (and on a connector
+//              hostname with tabs, <name>_call). The list names them, so a clash is found when the list loads, before
+//              any manifest is fetched.
 //   host       where the manifest is (https://<host>/.well-known/agent-socket-app.json), as in /apps/<host>/mcp
 //   integrity  the approved script, as a Subresource Integrity value (sha256-, sha384- or sha512-, base64): the page
 //              runs the manifest's script only if it hashes to this, so approving the app approves that code
@@ -15,7 +16,7 @@
 // are refused: the bundled list when the Worker starts (so a deploy with a bad
 // list fails), APPS_JSON on the first request that reads it (/mcp and /apps/*
 // then answer 500 with the reason). The link tools never clash: none starts
-// with open_ or ends in _listen.
+// with open_ or ends in _listen or _call.
 
 import bundled from "../apps.json"
 import type { Env } from "./types"
@@ -53,7 +54,7 @@ export function parseAppList(raw: unknown, dev: boolean, integrityOptional = fal
     }
     if (hosts.has(host)) throw new Error(`${at} (${name}): ${host} is listed twice`)
     hosts.add(host)
-    for (const tool of [`open_${name}`, `${name}_listen`]) {
+    for (const tool of [`open_${name}`, `${name}_listen`, `${name}_call`]) {
       const other = tools.get(tool)
       if (other !== undefined) throw new Error(`${at} (${name}): its tool ${tool} is also ${other}'s`)
       tools.set(tool, name)

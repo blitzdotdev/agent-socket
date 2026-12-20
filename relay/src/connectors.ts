@@ -93,3 +93,14 @@ export function connectorOf(url: URL, env: Env): Connector | Response | null {
   }
   return list.get(url.host) ?? errorResponse("not_found", "no such host on this relay", 404)
 }
+
+/**
+ * The relay's own origin for links (LINK_ORIGIN), where a connector hostname's app opened in a browser tab opens its
+ * link session, or null when it isn't set or isn't one: https and a DNS name (with DEBUG=1 and APP_DEV_LOCALHOST=1 also
+ * http://127.0.0.1:<port> or localhost:<port>, the harness's), no path. Without it a connector hostname serves no tabs.
+ */
+export function linkOrigin(env: Env): string | null {
+  const v = env.LINK_ORIGIN ?? ""
+  const m = /^https?:\/\/([^/]+)$/.exec(v)
+  return m && hostOrigin(m[1]!, devHosts(env)) === v ? v : null
+}
