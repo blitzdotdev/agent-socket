@@ -287,18 +287,27 @@ export default async function () {
     await until(() => broken.evaluate(() => document.documentElement.classList.contains("as-covered")), "a tab link without its fragment", 15_000)
     a.ok(/incomplete/.test(await broken.evaluate(() => document.querySelector(".as-cover").textContent)), "a tab without its session says the link is incomplete")
     await broken.close()
-    // ── The tab's link session ends; its renewed link's hand-in fails once (503): the tab tries again ──
+    // ── The tab's link session ends; the relay takes its renewed link's hand-in, but the answer is lost (503): the tab
+    // tries again, with the same link, and that counts as done ──
     const secondLink = textOf(took).match(/\/v1\/t\/as_(\w{8})_/)[1]
-    let failedOnce = false
+    let lostOnce = false, firstStatus = 0
+    const retried = []
     await second.setRequestInterception(true)
-    second.on("request", (r) => {
-      if (!failedOnce && r.method() === "POST" && r.url().endsWith(`/s/${session}/tab`)) { failedOnce = true; return r.respond({ status: 503, contentType: "application/json", body: '{"error":{"code":"internal_error","message":"down"}}' }) }
+    second.on("request", async (r) => {
+      if (!lostOnce && r.method() === "POST" && r.url().endsWith(`/s/${session}/tab`)) {
+        lostOnce = true
+        firstStatus = (await send(r.url(), { method: "POST", headers: { "content-type": "text/plain", origin }, body: r.postData() })).status
+        return r.respond({ status: 503, contentType: "application/json", body: '{"error":{"code":"internal_error","message":"down"}}' })
+      }
       return r.continue()
     })
+    second.on("response", (r) => { if (r.request().method() === "POST" && r.url().endsWith(`/s/${session}/tab`) && r.status() !== 503) retried.push(r.status()) })
     await fetch(`${R.url}/_debug/kill-ws/${secondLink}?end=1`, { method: "POST" })
     let renewed = null
-    await until(async () => { renewed = await call({ session, path: "/count" }); return !renewed.isError }, "the renewed link reaches the tab after a failed hand-in", 20_000)
-    a.ok(failedOnce && /"count":12/.test(textOf(renewed)) && !(await second.evaluate(() => document.documentElement.classList.contains("as-covered"))), "a renewed link's hand-in that failed (503) is tried again: counter_call reaches the tab", { failedOnce, renewed: textOf(renewed) })
+    await until(async () => { renewed = await call({ session, path: "/count" }); return !renewed.isError && retried.length > 0 }, "the renewed link reaches the tab after a lost answer", 20_000)
+    await sleep(500)
+    a.ok(lostOnce && firstStatus === 200 && retried[0] === 200 && /"count":12/.test(textOf(renewed)) && !(await second.evaluate(() => document.documentElement.classList.contains("as-covered"))),
+      "a renewed link's hand-in whose answer was lost is tried again, and the retry (the same link and was) is taken: 200 both times, the tab still runs", { lostOnce, firstStatus, retried, renewed: textOf(renewed) })
     await second.setRequestInterception(false)
 
     // A tab that dies without closing (its page crashed): its link answers no more.

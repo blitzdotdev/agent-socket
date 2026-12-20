@@ -79,7 +79,8 @@ type Meta = {
 }
 // The browser tab the app is open in: its link's token, the link's session id, when
 // it registered, and when it last asked for the state (it does every 15 s, also in the background).
-type Tab = { link: string; id: string; at: number; seen: number }
+// was: the id of the link it renewed (a renewal's retry is told apart by it).
+type Tab = { link: string; id: string; at: number; seen: number; was?: string }
 // A tab that hasn't asked for the state this long is taken for gone: the state no longer names it (a card un-pauses).
 // Longer than a background tab's throttled timers (a minute in Chrome).
 const TAB_ALIVE_MS = 150_000
@@ -528,6 +529,11 @@ export class AppSession extends DurableObject<Env> {
     if (owner !== null && owner !== host) return ended
     if (!(await this.counter.take())) return { ok: false, status: 429, code: "rate_limited", message: `the relay is busy: retry in ${busySeconds()} s`, retryAfter: busySeconds() }
     const before = this.owner() === null ? undefined : this.meta().tab
+    // A renewal handed in again (its answer was lost): the stored tab is that renewal already.
+    if (was !== null && before && before.id === id && before.link === link && before.was === was) {
+      this.setMeta({ tab: { ...before, seen: Date.now() } })
+      return { ok: true, replaced: false }
+    }
     if (was !== null && before?.id !== was) return { ok: false, status: 409, code: "tab_replaced", message: "another tab has this app now: this one no longer runs it" }
     if (this.owner() === null || !this.meta().paged) {
       const refused = await this.admit(session, ip)
@@ -538,7 +544,7 @@ export class AppSession extends DurableObject<Env> {
     const now = Date.now()
     // Replaced: another tab held it, and not this tab's own earlier link.
     const replaced = !!before && before.id !== id && was === null
-    this.setMeta({ tab: { link, id, at: now, seen: now }, ...(replaced ? { replaced: (this.meta().replaced ?? 0) + 1, gone: [...(this.meta().gone ?? []), before!.id].slice(-MAX_GONE_TABS) } : {}) })
+    this.setMeta({ tab: { link, id, at: now, seen: now, ...(was !== null ? { was } : {}) }, ...(replaced ? { replaced: (this.meta().replaced ?? 0) + 1, gone: [...(this.meta().gone ?? []), before!.id].slice(-MAX_GONE_TABS) } : {}) })
     if (replaced) {
       this.relayEvent("tab_replaced", JSON.stringify({ text: "The app moved to a newer browser tab (a reload, another device, or someone else with the tab link): the tab before no longer runs it, and calls go to the new one." }))
     }
