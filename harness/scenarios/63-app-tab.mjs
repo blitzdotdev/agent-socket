@@ -226,6 +226,14 @@ export default async function () {
     const gone = await call({ session, task_id: slowId })
     a.ok(gone.isError && /has no task .*moved to a newer tab.*call the tool again/.test(textOf(gone)), "a task of the replaced tab: says it went with that tab", { gone: textOf(gone) })
     const raw3 = textOf(took).match(/(http:\/\/127\.0\.0\.1:\d+\/v1\/t\/(as_\w+_[\w-]+)\/agents\.md)/)
+    // Two tabs hand in at the same moment on a session not started yet: one replaces the other, not two owners.
+    const race = (await mcp.call("open_counter", { start: 1 })).structuredContent.session
+    const [ta, tb] = ["a".repeat(32), "b".repeat(32)]
+    const raced = await Promise.all([ta, tb].map((t) => register(race, JSON.stringify({ token: raw3[2], tab: t }))))
+    const holder = (await send(`${origin}/apps/${counter.host}/s/${race}/state`, { headers: { origin: sandboxOrigin(`${origin}/mcp`) } }).then((r) => r.json())).tab
+    const lost = await register(race, JSON.stringify({ token: raw3[2], tab: holder === ta ? tb : ta }))
+    a.ok(raced.every((r) => r.status === 200) && (holder === ta || holder === tb) && lost.status === 409,
+      "two tabs handing in at once on a new session: the other one counts as replaced (409), not a second owner", { statuses: raced.map((r) => r.status), holder, lost: lost.status })
     const back = await register(session, JSON.stringify({ token: raw3[2], tab: firstTabId }))
     a.ok(/^[0-9a-f]{32}$/.test(firstTabId) && back.status === 409 && (await back.json()).error?.code === "tab_replaced", "a replaced tab handing in a link (under its own id) doesn't get the session back", { status: back.status, firstTabId })
     a.equal(await second.evaluate(() => document.documentElement.classList.contains("as-covered")), false, "…and the newer tab keeps it")

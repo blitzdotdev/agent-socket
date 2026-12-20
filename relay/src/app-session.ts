@@ -538,7 +538,10 @@ export class AppSession extends DurableObject<Env> {
       this.begin(host)
       this.setMeta({ paged: true })
     }
-    const before = m.tab
+    // Read again after the await: another tab's hand-in may have stored its tab meanwhile.
+    const fresh = this.meta()
+    if (fresh.gone?.includes(tab)) return { ok: false, status: 409, code: "tab_replaced", message: "another tab has this app now: this one no longer runs it" }
+    const before = fresh.tab
     const now = Date.now()
     const replaced = !!before && before.tab !== tab
     this.setMeta({ tab: { link, tab, at: before?.tab === tab ? before.at : now, seen: now }, ...(replaced ? { replaced: (this.meta().replaced ?? 0) + 1, gone: [...(this.meta().gone ?? []), before!.tab].slice(-MAX_GONE_TABS) } : {}) })
