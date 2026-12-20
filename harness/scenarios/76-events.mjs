@@ -54,7 +54,7 @@ export default async function () {
     const appList = result(await mcp(appUrl, "events/list"))
     const appType = appList?.events?.[0]
     a.ok(appList?.events?.length === 1 && appType.name === "app.event" && JSON.stringify(appType.delivery) === '["poll","webhook","push"]' &&
-      appType.inputSchema.required[0] === "session" && appType.payloadSchema.properties.kind.enum.join() === "opened,action,message,result", "events/list (app mode): app.event, all three modes", { appList })
+      appType.inputSchema.required[0] === "session" && appType.payloadSchema.properties.kind.enum.join() === "opened,action,message,result,tab_replaced", "events/list (app mode): app.event, all three modes, its kinds with the relay's tab_replaced", { appList })
     const linkList = result(await mcp(linkUrl, "events/list"))
     a.ok(linkList?.events?.length === 1 && linkList.events[0].name === "task.completed" && linkList.events[0].inputSchema.required[0] === "link" && linkList.resultType === "complete", "events/list (/mcp): task.completed", { linkList })
 
