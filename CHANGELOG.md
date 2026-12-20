@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.6.0
+
+SDK `@agent-socket/sdk` 0.3.0, shell `@agent-socket/shell` 0.1.3, Chrome extension 0.8.0, Blender add-on 0.1.0 (unchanged).
 
 - **SDK, breaking**: two changes for code written against 0.2:
   - `ToolCallContext` has two new required members, `seal()` and `unseal()` (sealed secrets, below): code that builds a context itself (a test calling a handler directly) must add them.
