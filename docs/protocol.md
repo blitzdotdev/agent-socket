@@ -246,7 +246,7 @@ What `/mcp` adds, with a non-empty list:
 
 **What approval covers, and what it trusts.**
 
-- Only the script is pinned. The live manifest can still change, without a new approval, the CSP's `connectDomains` and `resourceDomains` (where the page may connect and load from), the text (`title`, `card`, `open.description` and `inputSchema`, `agentsMd`), and whatever the entry script loads itself (chunks, other scripts, data). Approving an app means trusting its host for those.
+- Only the script is pinned. The live manifest can still change, without a new approval, the CSP's `connectDomains` and `resourceDomains` (where the page may connect and load from), the text (`title`, `card`, `open.description` and `inputSchema`, `agentsMd`; the card's icon may only draw: the relay refuses scripts, styles, event handlers, images and links outside the icon, and the SDK drops them when it shows the icon), and whatever the entry script loads itself (chunks, other scripts, data). Approving an app means trusting its host for those.
 - All approved apps on `/mcp` share one page origin on claude.ai (it comes from the connector URL), so they share browser storage, and one app's page could post into another approved app's session if it learned that session's id. Approving an app on `/mcp` means trusting it like every other approved app. Its per-app address, `/apps/<host>/mcp`, keeps one origin per app.
 
 `/apps/<host>/mcp` stays open to any host, approved or not, with no pin. Two settings for a relay that serves only its own apps:

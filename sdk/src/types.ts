@@ -256,8 +256,8 @@ export interface Session {
    * will then return the supplied status + body.
    *
    * Fire-and-forget — no reply frame. While disconnected the result is
-   * kept and sent after the resume. Throws after close(), or if taskId is
-   * missing. Async tasks survive a resumed reconnect but not a fresh
+   * kept and sent after the resume. Throws after close() or once onDisconnect
+   * has called giveUp(), or if taskId is missing. Async tasks survive a resumed reconnect but not a fresh
    * session; completing a task from a prior session is a no-op on the
    * relay. A resume names the tasks this session has started and not
    * completed (and results whose delivery isn't yet confirmed, which it

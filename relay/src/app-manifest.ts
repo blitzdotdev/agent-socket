@@ -131,6 +131,9 @@ export function validateManifest(raw: unknown, origin: string, dev: boolean): Ma
   if (c.icon !== undefined) {
     card.icon = str(c.icon, "card.icon", 1, 8192).trim()
     if (!/^<svg[\s>][\s\S]*<\/svg>$/i.test(card.icon)) fail("card.icon must be an inline SVG: <svg …>…</svg>")
+    // The manifest isn't covered by an app's integrity pin, so the icon may only draw: the SDK drops the rest too.
+    if (/<\s*(script|foreignobject|iframe|image|a|style)[\s>/]|\son[a-z]+\s*=|javascript:|href\s*=\s*["']?(?!["']?#)/i.test(card.icon))
+      fail("card.icon must only draw: no scripts, styles, event handlers, images or links outside the icon")
   }
 
   let csp: Manifest["csp"] = { connectDomains: [], resourceDomains: [] }

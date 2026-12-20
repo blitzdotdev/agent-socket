@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **SDK, relay**: the in-chat card's icon only draws. The SDK showed the manifest's SVG with `innerHTML`, and the relay only checked that it looked like an SVG, so an event handler in it (`<image onerror=…>`) ran in the card's page. The manifest isn't covered by an app's `integrity` pin, so whoever controls an approved app's host could have run code the approval didn't cover. No app was exposed: none is approved with `integrity`. Now the relay refuses such icons and the SDK keeps only SVG shape elements (no scripts, handlers, foreign content, or links outside the icon). Found by the release review of SDK 0.3.0.
+- **Docs**: `completeTask()` also throws once `onDisconnect` has called `giveUp()`; `ctx.unseal()` needs a relay from release 0.6.0 (agentsocket.dev has it). Found by the same review.
+
 ## 0.6.0
 
 SDK `@agent-socket/sdk` 0.3.0, shell `@agent-socket/shell` 0.1.3, Chrome extension 0.8.0, Blender add-on 0.1.0 (unchanged).
