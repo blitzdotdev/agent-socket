@@ -80,6 +80,7 @@ A handler also gets `ctx.seal(secret)` and `ctx.unseal(sealed)`, so a secret cro
 - It keeps secrets out of the chat and out of a relay that only passes traffic on; a relay that rewrites traffic could swap in its own keys. Anyone with the link can send a sealed value again, the same trust as the link.
 
 - `GET $BASE/_as_seal_key` is a reserved path: the relay refuses a tool of yours there, and the SDK answers it itself.
+- `ctx.unseal()` needs a relay that passes `GET $BASE/_as_seal_key` to the app: agentsocket.dev does, and a self-hosted relay does from release 0.6.0 (older ones answer it 404). `ctx.seal()` works with any relay.
 
 [protocol.md](https://github.com/blitzdotdev/agent-socket/blob/master/docs/protocol.md#sealed-secrets) has the agent's commands.
 
@@ -94,7 +95,7 @@ A handler also gets `ctx.seal(secret)` and `ctx.unseal(sealed)`, so a secret cro
 | `listAgentTokens()` | Active links, with `mintedAt`. Needs a live connection. |
 | `revokeAgentToken(token)` | Kills a link. While disconnected, the revoke is sent with the next resume. |
 | `updateTools(tools, agentsMd?)` | Replaces the tool list (and `agentsMd` if given) on the live session; every link keeps working. Rejects if the relay refuses the list, and then nothing changes. Calls run in order; while disconnected it waits for the reconnect. |
-| `completeTask(taskId, { status?, body?, headers? })` | Finishes an async call. While disconnected, the result is sent after the resume. Throws after `close()`. |
+| `completeTask(taskId, { status?, body?, headers? })` | Finishes an async call. While disconnected, the result is sent after the resume. Throws after `close()`, or once `onDisconnect` has called `giveUp()`. |
 | `ping()` | Sends a heartbeat now, e.g. from a `chrome.alarms` handler in an MV3 service worker. |
 | `close()` | Closes with code 1000. The relay ends the session at once and every link stops working. Called while disconnected, it sends the relay an `end` for the held session instead (best effort; if the relay can't be reached, the session ends when its hold runs out). |
 

@@ -19,6 +19,7 @@
 //
 // Needs Chromium (CHROMIUM_PATH, default /usr/bin/chromium); SKIP without it.
 
+import { readFileSync } from "node:fs"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -60,6 +61,28 @@ export default async function () {
       booted: !!document.querySelector(".counter"), cardH: document.querySelector(".as-card").offsetHeight, boot: !!document.getElementById("as-boot"),
     }))
     a.ok(card.title === "Counter" && card.sub === "Starts at 3" && card.icon && card.cardMode && !card.boot, "the card: the manifest's title and icon, the app's subtitle for the options", { card })
+
+    // ── The card icon only draws (the manifest isn't covered by an app's integrity pin) ──
+    const cleaner = readFileSync(new URL("../../sdk/dist/svg-icon.js", import.meta.url), "utf8").replace(/^export /gm, "")
+    const icons = await f.evaluate(async (src) => {
+      const cleanSvgIcon = new Function(`${src}; return cleanSvgIcon`)()
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+      const hostile = '<svg onload="window.__ran=(window.__ran||0)+1"><image href="x" onerror="window.__ran=(window.__ran||0)+1"/><script>window.__ran=(window.__ran||0)+1</script><title>Icon<img src="x" onerror="window.__ran=(window.__ran||0)+1"></title>' +
+        '<foreignObject><iframe srcdoc="x"></iframe></foreignObject><a href="javascript:void 0"><path d="M0 0h1"/></a><use href="https://evil.example.org/i.svg#a"/><path d="M1 1h2" fill="url(https://evil.example.org/x)"/>' +
+        '<rect fill="u\\72 l(https://evil.example.org/f.svg#a)" style="background:image-set(\'https://evil.example.org/a.png\' 1x)" class="as-title" width="1"/><animate onbegin="window.__ran=(window.__ran||0)+1" attributeName="x" dur="1s"/></svg>'
+      // Control: the 0.3.0 way (innerHTML) runs it, so the check below can tell.
+      const old = document.createElement("div"); document.body.append(old); old.innerHTML = hostile; await sleep(300); const ranBefore = window.__ran || 0; old.remove(); window.__ran = 0
+      const box = document.createElement("div"); document.body.append(box)
+      const clean = cleanSvgIcon(hostile, document); box.replaceChildren(clean); await sleep(300)
+      const real = ['<svg aria-label="Image" viewBox="0 0 2 2"><path id="image" d="M0 0h1"/><use href="#image"/></svg>','<svg viewBox="0 0 48 48" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs><linearGradient id="g"><stop offset="0" stop-color="red"/></linearGradient></defs><path d="M1 1h9" fill="url(\'#g\')"/><circle r="2" fill="url( #g)"/><use href="#g"/></svg>','<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M12 2 3 7v10l9 5 9-5V7z"/><path d="M3 7l9 5 9-5M12 12v10"/></svg>',
+        '<svg viewBox="0 0 48 48" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path d="M10 18 L17 9 H31 L38 18 L24 40 Z" fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round"/><use href="#p"/></svg>']
+        .map((s) => { const d = document.createElement("div"); d.innerHTML = s; const want = d.firstElementChild.outerHTML; const c = cleanSvgIcon(s, document); return (c instanceof SVGSVGElement && c.outerHTML === want) || { want, got: c?.outerHTML, svg: c instanceof SVGSVGElement } })
+      return { ranBefore, ranAfter: window.__ran || 0, kept: box.innerHTML, real, notSvg: cleanSvgIcon("<img src=x onerror=alert(1)>", document), cleanIsSvg: clean instanceof SVGSVGElement }
+    }, cleaner)
+    a.ok(icons.ranBefore > 0, "control: the hostile icon runs when inserted with innerHTML", { icons })
+    a.ok(icons.ranAfter === 0 && !/script|onload|onerror|onbegin|image|foreignObject|iframe|javascript|evil|style|class|animate|\\\\/i.test(icons.kept) && /<rect width="1">/.test(icons.kept) && /<path d="M0 0h1"/.test(icons.kept) === false && /M1 1h2/.test(icons.kept),
+      "the cleaned icon runs nothing and keeps only shapes, with no links out", { icons })
+    a.ok(icons.real.every((r) => r === true) && icons.notSvg === null && icons.cleanIsSvg, "real icons (threepipe without xmlns, iJewel with it) come through unchanged as SVG elements; non-SVG shows nothing", { icons })
     a.ok(!card.booted, "no app code ran before Open: boot() wasn't called")
     await until(() => H(() => window.H.sizes.length > 0), "a size-changed for the card")
     let sizes = await H(() => window.H.sizes)

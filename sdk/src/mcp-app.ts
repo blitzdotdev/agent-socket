@@ -36,6 +36,7 @@
 
 import { connect as connectLink } from "./session.js"
 import { SealError } from "./seal.js"
+import { cleanSvgIcon } from "./svg-icon.js"
 import type { ConnectOptions, Session } from "./types.js"
 import { type PageTool, callResult, listedTool, normalizeResult, pageTools } from "./mcp-app-tools.js"
 
@@ -314,8 +315,10 @@ class McpAppDoor implements McpApp {
     const card = { ...this.from.card, ...this.opts.card }
     const icon = card.icon ?? ""
     if (this.el("as-icon").dataset.icon !== icon) {
-      // The icon comes from the app (its manifest or its own code), shown in the app's own page.
-      this.el("as-icon").innerHTML = /^\s*<svg[\s>]/i.test(icon) ? icon : ""
+      // The icon comes from the app (its manifest or its own code), shown in the app's own page: shapes only
+      // (svg-icon.ts), since the manifest isn't covered by an app's integrity pin.
+      const clean = cleanSvgIcon(icon, document)
+      this.el("as-icon").replaceChildren(...(clean ? [clean] : []))
       this.el("as-icon").dataset.icon = icon
     }
     this.el("as-title").textContent = this.title
