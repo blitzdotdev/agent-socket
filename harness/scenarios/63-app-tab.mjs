@@ -2,8 +2,11 @@
 // the tab; sdk/src/mcp-app.ts, the tab door), on a connector hostname of a relay
 // with LINK_ORIGIN. In Chromium, with the hostnames mapped to the local relay.
 //   - the tab's page and its headers (CSP from the manifest, no framing, no
-//     referrer, no caching), the pinned script with integrity, no tab on the
-//     relay's own host;
+//     referrer, no caching, COOP, Permissions-Policy), the pinned script with
+//     integrity, no tab on the relay's own host nor on a hostname of two apps;
+//   - the tab link carries a tab key, never the session id: the key opens the
+//     tab's endpoints only (no listen, no call, no raw link), the session id
+//     opens no tab endpoint, and a card's endpoints refuse the tab's origin;
 //   - every client of the hostname gets open, listen and <name>_call; open
 //     answers with the card and the tab link, its text by the client;
 //   - the tab: the open's options in the fragment, out of the address bar; no
@@ -14,11 +17,15 @@
 //     works from a shell; the person's action reaches the next listen;
 //   - the /tab endpoint's checks (origin, body, a live token) and the hour a
 //     link nobody opened works;
-//   - a reload and a second tab take over (the first tab says so and stops);
-//     a framing page gets nothing;
+//   - a reload and a second tab take over (the first tab says so and stops; the
+//     relay itself tells the agent, tab_replaced); a replaced tab can't take the
+//     session back; a task of the replaced tab says where it went; a framing
+//     page gets nothing; a forged "opened" doesn't lift the hour;
 //   - the card (a fake chat): Open in new tab through ui/open-link (none
-//     without openLinks; a refusal changes nothing), the card pausing (keeps
-//     the work, frees the app), its page tools pointing to <name>_call;
+//     without openLinks; a refusal, {isError: true}, changes nothing; an open
+//     with no tab behind it doesn't pause), the card pausing once a tab runs
+//     (keeps the work, frees the app), its page tools pointing to <name>_call,
+//     and un-pausing when the tab closes;
 //   - a closed tab: counter_call says so;
 //   - usage events for the tab carry no session id or token.
 //
@@ -32,12 +39,12 @@ import puppeteer from "puppeteer-core"
 import { Assert } from "../lib/assert.mjs"
 import { RELAY_IS_LOCAL, until } from "../lib/relay.mjs"
 import { bootRelay, freePort } from "../lib/boot.mjs"
-import { serveApp, mcpClient, sandboxOrigin, uiMeta, textOf, viaHost, sleep } from "../lib/apps.mjs"
+import { serveApp, mcpClient, goodManifest, postEvent, sandboxOrigin, uiMeta, textOf, viaHost, sleep } from "../lib/apps.mjs"
 import { openFakeHost, webContext, CHROME_ARGS, HOST_CAPS } from "../lib/fake-claude-host.mjs"
 
 const CHROMIUM_PATH = process.env.CHROMIUM_PATH ?? "/usr/bin/chromium"
 const EXAMPLE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../examples/mcp-app")
-const SOCKET = "socket.example.test", PINNED = "pinned.example.test"
+const SOCKET = "socket.example.test", PINNED = "pinned.example.test", MULTI = "multi.example.test"
 const UNOPENED_MS = 20_000
 const names = (r) => (r?.json?.result?.tools ?? []).map((t) => t.name)
 const sri = (bytes) => "sha384-" + createHash("sha384").update(bytes).digest("base64")
@@ -48,6 +55,7 @@ export default async function () {
   if (!fs.existsSync(CHROMIUM_PATH)) return { skip: `${CHROMIUM_PATH} not present (set CHROMIUM_PATH)` }
   const a = new Assert("63-app-tab")
   const counter = await serveApp({ dir: EXAMPLE })
+  const other = await serveApp({ manifest: goodManifest({ name: "other", title: "Other" }) })
   const integrity = sri(fs.readFileSync(path.join(EXAMPLE, "app.js")))
   const port = await freePort()
   const link = `http://127.0.0.1:${port}`
@@ -59,6 +67,7 @@ export default async function () {
       CONNECTORS_JSON: JSON.stringify([
         { hostname: SOCKET, title: "Counter Co", apps: [{ name: "counter", host: counter.host }] },
         { hostname: PINNED, apps: [{ name: "counter", host: counter.host, integrity }] },
+        { hostname: MULTI, apps: [{ name: "counter", host: counter.host }, { name: "other", host: other.host }] },
       ]),
     },
   })
@@ -66,8 +75,10 @@ export default async function () {
   const origin = `http://${SOCKET}`
   const get = (host, p, init) => send(`http://${host}${p}`, init)
   const mcp = mcpClient(`${origin}/mcp`, send)
-  const tabEndpoint = (session) => `${origin}/apps/${counter.host}/s/${session}/tab`
-  const register = (session, body, o = origin) => send(tabEndpoint(session), { method: "POST", headers: { "content-type": "text/plain", ...(o ? { origin: o } : {}) }, body })
+  // The tab's endpoints, as its page calls them: its origin, and its key in a header.
+  const tabApi = (op, k, init = {}, o = origin) => send(`${origin}/apps/${counter.host}/tab/${op}`, { ...init, headers: { "content-type": "text/plain", ...(o ? { origin: o } : {}), ...(k ? { "x-as-tab-key": k } : {}), ...init.headers } })
+  const register = (k, body, o = origin) => tabApi("link", k, { method: "POST", body }, o)
+  const keyOf = (url) => new URL(url).hash.match(/^#k=(atk\.[\w-]+)/)?.[1]
   const browser = await puppeteer.launch({
     executablePath: CHROMIUM_PATH, headless: true,
     args: [...CHROME_ARGS, `--host-resolver-rules=MAP ${SOCKET} 127.0.0.1:${port}, MAP ${PINNED} 127.0.0.1:${port}`,
@@ -77,7 +88,8 @@ export default async function () {
 
   try {
     // A session nobody opens: its link stops working after APP_UNOPENED_TTL_MS (checked at the end).
-    const stale = (await mcp.call("open_counter", {})).structuredContent.session
+    const staleOpen = (await mcp.call("open_counter", {})).structuredContent
+    const stale = keyOf(staleOpen.tab)
     const staleAt = Date.now()
 
     // ── The tab's page ──
@@ -86,8 +98,9 @@ export default async function () {
     const csp = page0.headers.get("content-security-policy") ?? ""
     a.ok(page0.status === 200 && /text\/html/.test(page0.headers.get("content-type")), "the hostname serves the app's tab page", { status: page0.status })
     a.ok(/frame-ancestors 'none'/.test(csp) && page0.headers.get("x-frame-options") === "DENY" && page0.headers.get("referrer-policy") === "no-referrer"
-      && page0.headers.get("cache-control") === "no-store" && page0.headers.get("x-content-type-options") === "nosniff",
-    "…with no framing, no referrer, no caching", { headers: Object.fromEntries(page0.headers) })
+      && page0.headers.get("cache-control") === "no-store" && page0.headers.get("x-content-type-options") === "nosniff"
+      && page0.headers.get("cross-origin-opener-policy") === "same-origin-allow-popups" && /(^|, )camera=\(\)/.test(page0.headers.get("permissions-policy") ?? "") && /geolocation=\(\)/.test(page0.headers.get("permissions-policy")),
+    "…with no framing, no referrer, no caching, no opener, no device features", { headers: Object.fromEntries(page0.headers) })
     a.ok(csp.includes(`script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: ${counter.origin}`) && csp.includes(`connect-src 'self' ${link} ws://127.0.0.1:${port} blob: data:`)
       && /^default-src 'none'/.test(csp) && /object-src 'none'/.test(csp) && /form-action 'none'/.test(csp),
     "…and a CSP from the manifest: its script's origin, the link origin for the tab's link session", { csp })
@@ -96,6 +109,8 @@ export default async function () {
     const pinned = await (await get(PINNED, `/apps/${counter.host}/tab`)).text()
     a.ok(pinned.includes(`src="http://${PINNED}/apps/${counter.host}/script.js"`), "with integrity, the tab loads the hostname's pinned script")
     a.equal((await fetch(`${R.url}/apps/${counter.host}/tab`)).status, 404, "no tab on the relay's own host")
+    a.equal((await get(MULTI, `/apps/${counter.host}/tab`)).status, 404, "no tab on a hostname that lists two apps (their tabs would share its origin)")
+    a.equal(names(await mcpClient(`http://${MULTI}/mcp`, send).modern("tools/list", {}, { meta: uiMeta() })), ["feedback", "open_counter", "counter_listen", "open_other", "other_listen"], "…and no _call tools there")
 
     // ── Every client gets the apps, and <name>_call ──
     a.equal(names(await mcp.modern("tools/list")), ["feedback", "open_counter", "counter_listen", "counter_call"], "a client that shows no MCP Apps gets open, listen and call (the apps open in a tab for it)")
@@ -109,24 +124,33 @@ export default async function () {
     const opened = await mcp.call("open_counter", { start: 7 })
     const session = opened.structuredContent.session
     const tabUrl = opened.structuredContent.tab
-    a.equal(tabUrl, `${origin}/apps/${counter.host}/tab#s=${session}&o=${b64url('{"start":7}')}`, "open: the tab link carries the session and the options in its fragment")
+    const tabKey = keyOf(tabUrl)
+    a.ok(tabKey && tabUrl === `${origin}/apps/${counter.host}/tab#k=${tabKey}&o=${b64url('{"start":7}')}`, "open: the tab link carries a tab key and the options in its fragment", { tabUrl })
+    a.ok(!tabUrl.includes(session) && !tabUrl.includes(session.slice(4, 40)), "…and never the session id", { tabUrl, session })
     a.ok(/can't show Counter's card/.test(textOf(opened)) && textOf(opened).includes(tabUrl) && /counter_call/.test(textOf(opened)), "…and tells a client that shows no MCP Apps to give the person the link", { text: textOf(opened) })
     const inChat = await mcp.call("open_counter", {}, { meta: uiMeta() })
     a.ok(/clicks Open on the card/.test(textOf(inChat)) && /Open in new tab/.test(textOf(inChat)) && textOf(inChat).includes(inChat.structuredContent.tab) && /If this chat shows no card/.test(textOf(inChat))
       && !inChat.structuredContent.tab.includes("&o="), "…a client that shows them: the card first, the tab as the other way (no options: no o=)", { text: textOf(inChat) })
 
+    // The tab key opens the tab's endpoints only.
+    a.ok(/session must be/.test(textOf(await call({ session: tabKey, path: "/count" }))), "the tab key is no session for counter_call")
+    a.ok((await mcp.call("counter_listen", { session: tabKey })).isError, "…nor for counter_listen (no events, no raw link)")
+    a.equal((await mcp.modern("events/poll", { name: "app.event", arguments: { session: tabKey }, cursor: null }, { meta: uiMeta() })).json?.error?.code, -32024, "…nor for app.event")
+    a.equal((await register(session, JSON.stringify({ token: "as_00000000_0000000000000000000000" }))).status, 404, "the session id opens no tab endpoint")
+    a.equal((await postEvent(counter.host, session, { kind: "opened" }, { base: origin, origin, send, hold: 0 })).status, 403, "a card's endpoints refuse the tab's origin")
     const early = await call({ session, path: "/count" })
     a.ok(early.isError && /isn't open in a browser tab/.test(textOf(early)), "counter_call before a tab: says how to open one", { early })
     a.ok((await call({ session, path: "/count", link: "x" })).isError, "counter_call refuses an argument it doesn't take")
     a.ok(/session must be/.test(textOf(await call({ session: "ass.nope", path: "/count" }))), "…and a session that isn't one")
 
     // ── /tab's checks ──
-    a.equal((await register(session, JSON.stringify({ token: "as_00000000_0000000000000000000000" }), sandboxOrigin(`${origin}/mcp`))).status, 403, "/tab from the card's origin → 403 (only the tab hands in a link)")
-    a.equal((await register(session, JSON.stringify({ token: "as_00000000_0000000000000000000000" }), null)).status, 403, "/tab without an origin → 403")
-    for (const body of ["{}", '{"token": 5}', '{"token": "as_x"}', '{"token": "as_00000000_0000000000000000000000", "x": 1}', "nope"]) {
-      a.equal((await register(session, body)).status, 400, `/tab with ${body} → 400`)
+    a.equal((await register(tabKey, JSON.stringify({ token: "as_00000000_0000000000000000000000" }), sandboxOrigin(`${origin}/mcp`))).status, 403, "/tab/link from the card's origin → 403 (only the tab hands in a link)")
+    a.equal((await register(tabKey, JSON.stringify({ token: "as_00000000_0000000000000000000000" }), null)).status, 403, "/tab/link without an origin → 403")
+    a.equal((await tabApi("state", tabKey, {}, null)).status, 403, "/tab/state without an origin and not same-origin → 403")
+    for (const body of ["{}", '{"token": 5}', '{"token": "as_x"}', '{"token": "as_00000000_0000000000000000000000", "x": 1}', '{"token": "as_00000000_0000000000000000000000", "was": "x"}', "nope"]) {
+      a.equal((await register(tabKey, body)).status, 400, `/tab/link with ${body} → 400`)
     }
-    const dead = await register(session, JSON.stringify({ token: "as_00000000_0000000000000000000000" }))
+    const dead = await register(tabKey, JSON.stringify({ token: "as_00000000_0000000000000000000000" }))
     a.ok(dead.status === 400 && /isn't a live link/.test((await dead.json()).error?.message), "/tab with a token of no live link → 400")
 
     // ── The tab ──
@@ -183,7 +207,7 @@ export default async function () {
     const heard = await mcp.call("counter_listen", { session })
     a.ok(/action: The person pressed \+ \(the counter is at 12\)/.test(textOf(heard)), "the person's action comes back at the next listen, at once", { heard: textOf(heard) })
     a.ok(!/The tab's own agent-socket link/.test(textOf(heard)), "…without the link again (only with \"opened\")")
-    a.equal((await send(`${origin}/apps/${counter.host}/s/${session}/state`, { headers: { origin } }).then((r) => r.json())).tab, raw.match(/as_(\w{8})_/)[1], "state names the tab by its link's session id")
+    a.equal((await send(`${origin}/apps/${counter.host}/s/${session}/state`, { headers: { origin: sandboxOrigin(`${origin}/mcp`) } }).then((r) => r.json())).tab, raw.match(/as_(\w{8})_/)[1], "the card's state names the tab by its link's session id")
 
     // ── A framing page gets nothing ──
     const evil = await browser.newPage()
@@ -203,11 +227,16 @@ export default async function () {
     await until(() => tab.evaluate(() => document.querySelector(".counter .count")?.textContent === "7"), "the reloaded tab boots again from the kept fragment", 15_000)
     a.ok(await tab.evaluate(() => location.hash === ""), "…with the fragment still out of the address bar")
     const afterReload = await mcp.call("counter_listen", { session })
-    a.ok(/opened: The person opened Counter in a browser tab, in place of the tab that had it before/.test(textOf(afterReload)) && /The tab's own agent-socket link/.test(textOf(afterReload)),
-      "the listen hears it opened again, with its new link", { text: textOf(afterReload) })
+    a.ok(/opened: The person opened Counter in a browser tab/.test(textOf(afterReload)) && !/tab_replaced/.test(textOf(afterReload)) && /The tab's own agent-socket link/.test(textOf(afterReload)),
+      "the listen hears it opened again, with its new link (a reload left first: no takeover)", { text: textOf(afterReload) })
     const raw2 = textOf(afterReload).match(/(http:\/\/127\.0\.0\.1:\d+\/v1\/t\/as_\w+_[\w-]+\/agents\.md)/)?.[1]
     a.ok(raw2 && raw2 !== raw && (await fetch(raw.replace(/\/agents\.md$/, "/count"))).status >= 400, "the old tab's link ended with it (pagehide)", { raw, raw2 })
     a.ok(/"count":7/.test(textOf(await call({ session, path: "/count" }))), "counter_call reaches the reloaded tab")
+
+    // A slow task in this tab, to ask for after the takeover.
+    const slow = await call({ session, path: "/increment_later", body: { by: 1, seconds: 50 } })
+    const slowId = textOf(slow).match(/"taskId":"([\w-]+)"/)?.[1]
+    a.ok(slowId, "a slow task in the tab", { slow })
 
     // ── A second tab takes over; the first says so and stops ──
     const second = await browser.newPage()
@@ -219,8 +248,14 @@ export default async function () {
     await call({ session, path: "/increment", body: { by: 5 } })
     a.equal([await second.evaluate(() => document.querySelector(".count").textContent), await tab.evaluate(() => document.querySelector(".count").textContent)], ["12", "7"], "counter_call goes to the second tab only")
     const took = await mcp.call("counter_listen", { session })
-    a.ok(/in place of the tab that had it before/.test(textOf(took)), "the agent hears the takeover", { text: textOf(took) })
+    a.ok(/tab_replaced: The app moved to a newer browser tab/.test(textOf(took)) && /opened: The person opened Counter in a browser tab/.test(textOf(took)), "the relay itself tells the agent of the takeover (tab_replaced), then the new tab's opened", { text: textOf(took) })
     a.ok((await fetch(raw2.replace(/\/agents\.md$/, "/count"))).status >= 400, "the replaced tab's link no longer works")
+    const gone = await call({ session, task_id: slowId })
+    a.ok(gone.isError && /has no task .*moved to a newer tab.*call the tool again/.test(textOf(gone)), "a task of the replaced tab: says it went with that tab", { gone: textOf(gone) })
+    const raw3 = textOf(took).match(/(http:\/\/127\.0\.0\.1:\d+\/v1\/t\/(as_\w+_[\w-]+)\/agents\.md)/)
+    const back = await register(tabKey, JSON.stringify({ token: raw3[2], was: raw2.match(/as_(\w{8})_/)[1] }))
+    a.ok(back.status === 409 && (await back.json()).error?.code === "tab_replaced", "a replaced tab handing in a renewed link (was: its old one) doesn't get the session back", { status: back.status })
+    a.equal(await second.evaluate(() => document.documentElement.classList.contains("as-covered")), false, "…and the newer tab keeps it")
     await tab.close()
 
     // ── The card: Open in new tab, and the card pausing ──
@@ -236,42 +271,70 @@ export default async function () {
     await f.click(".as-newtab")
     await until(() => f.evaluate(() => /didn't open the tab/.test(document.querySelector(".as-sub").textContent)), "a refused link says so", 5000)
     a.ok(await shown(".as-open"), "…and changes nothing: Open is still there")
+    a.ok(await f.evaluate(() => document.querySelector(".as-state").textContent !== "open in a browser tab"), "…and doesn't pause the card")
     await chat.H(() => { window.H.refuseLinks = false })
+    // The host opened it, but no tab started (a popup blocker, say): the card doesn't pause.
+    await f.click(".as-newtab")
+    await until(() => f.evaluate(() => /pauses once it runs there/.test(document.querySelector(".as-sub").textContent)), "an opened link: the card waits for the tab", 5000)
+    await sleep(5000)
+    a.ok(await shown(".as-open") && await f.evaluate(() => document.querySelector(".as-state").textContent !== "open in a browser tab"), "with no tab behind the open, the card stays as it was (Open is there)")
+    const links = await chat.H(() => window.H.links)
+    a.equal(links.at(-1), { url: card.structuredContent.tab }, "Open in new tab asked the host to open the tab link (ui/open-link)")
+    // The tab starts: the card pauses. It closes: the card offers Open again.
+    const cardTab = await browser.newPage()
+    await cardTab.goto(card.structuredContent.tab, { waitUntil: "load" })
+    await until(() => cardTab.evaluate(() => document.querySelector(".counter .count")?.textContent === "3"), "the card's tab booted", 15_000)
+    await until(() => f.evaluate(() => document.querySelector(".as-state").textContent === "open in a browser tab"), "the card pauses once its tab runs", 20_000)
+    a.ok(!(await shown(".as-open")), "the paused card offers no Open")
+    await cardTab.close()
+    await until(() => shown(".as-open"), "the tab closed: the card offers Open again", 20_000)
+    // The app running in the card, then a tab: the card pauses and frees its copy.
     await f.click(".as-open")
     await until(() => f.evaluate(() => document.querySelector(".counter .count")?.textContent === "3"), "the app opened in the card", 15_000)
     await chat.H(() => window.H.setMode("inline"))
     await until(() => shown(".as-newtab"), "back in the chat, the card shows Open in new tab", 5000)
     await f.click(".as-newtab")
-    await until(() => f.evaluate(() => document.querySelector(".as-state").textContent === "open in a browser tab"), "the card pauses", 10_000)
-    const links = await chat.H(() => window.H.links)
-    a.equal(links.at(-1), { url: card.structuredContent.tab }, "Open in new tab asked the host to open the tab link (ui/open-link)")
+    const cardTab2 = await browser.newPage()
+    await cardTab2.goto(card.structuredContent.tab, { waitUntil: "load" })
+    await until(() => f.evaluate(() => document.querySelector(".as-state").textContent === "open in a browser tab"), "the card pauses", 20_000)
     a.ok(!(await f.evaluate(() => !!document.querySelector(".counter"))) && !(await shown(".as-open")), "the paused card freed the app and offers no Open")
     const redirected = await chat.H(() => window.H.call("tools/call", { name: "count", arguments: {} }))
     a.ok(redirected.result?.isError && /open in a browser tab.*counter_call/.test(redirected.result.content[0].text), "the card's page tools point to counter_call", { redirected })
     const plainChat = await openFakeHost(browser, { resource, toolResult: card, context: webContext(), via, caps: { message: HOST_CAPS.message } })
     await until(async () => !!plainChat.appFrame() && await plainChat.appFrame().$(".as-card .as-open").then(Boolean), "a card in a chat without openLinks", 15_000)
     a.equal(await plainChat.appFrame().evaluate(() => getComputedStyle(document.querySelector(".as-newtab")).display), "none", "a chat that can't open links shows no Open in new tab")
-    await plainChat.page.close()
-    await chat.page.close()
+    await Promise.all([plainChat.page.close(), chat.page.close(), cardTab2.close()])
 
     // ── The hour a link nobody opened works ──
     await sleep(Math.max(0, staleAt + UNOPENED_MS + 1000 - Date.now()))
-    const liveToken = textOf(took).match(/\/v1\/t\/(as_\w+_[\w-]+)\/agents\.md/)?.[1]
+    const liveToken = raw3[2]
+    // A page event (an "opened", say) with the stale link's key doesn't count as its first open.
+    a.equal((await tabApi("event?hold=0", stale, { method: "POST", body: JSON.stringify({ kind: "opened", text: "forged" }) })).status, 200, "the stale link's key may post a page event")
     const expired = await register(stale, JSON.stringify({ token: liveToken }))
-    a.ok(expired.status === 404 && /link expired/.test((await expired.json()).error?.message), "a link nobody opened within APP_UNOPENED_TTL_MS: /tab → 404, expired", { status: expired.status })
+    a.ok(expired.status === 404 && /link expired/.test((await expired.json()).error?.message), "a link nobody opened within APP_UNOPENED_TTL_MS: /tab/link → 404, expired (an opened event doesn't lift it)", { status: expired.status })
     const late = await browser.newPage()
-    await late.goto(`${origin}/apps/${counter.host}/tab#s=${stale}`, { waitUntil: "load" })
+    await late.goto(staleOpen.tab, { waitUntil: "load" })
     await until(() => late.evaluate(() => document.documentElement.classList.contains("as-covered")), "the late tab", 15_000)
     a.ok(/can't open from this link.*expired/.test(await late.evaluate(() => document.querySelector(".as-cover").textContent)) && !(await late.evaluate(() => !!document.querySelector(".counter"))),
       "…and the page says so, without starting the app")
     const broken = await browser.newPage()
     await broken.goto(`${origin}/apps/${counter.host}/tab`, { waitUntil: "load" })
     await until(() => broken.evaluate(() => document.documentElement.classList.contains("as-covered")), "a tab link without its fragment", 15_000)
-    a.ok(/incomplete/.test(await broken.evaluate(() => document.querySelector(".as-cover").textContent)), "a tab without its session says the link is incomplete")
-    await Promise.all([late.close(), broken.close(), second.close()])
+    a.ok(/incomplete/.test(await broken.evaluate(() => document.querySelector(".as-cover").textContent)), "a tab without its key says the link is incomplete")
+    await Promise.all([late.close(), broken.close()])
+    // A tab that dies without closing (its page crashed): its link answers no more.
+    await (await second.createCDPSession()).send("Page.crash").catch(() => {})
+    let crashed = null
+    await until(async () => { crashed = await call({ session, path: "/count" }); return crashed.isError }, "a call after the tab crashed", 20_000)
+    a.ok(/browser tab isn't connected: it was closed/.test(textOf(crashed)), "a tab that died: counter_call says so (not the relay's raw error)", { crashed: textOf(crashed) })
+    await second.close().catch(() => {})
+    const third = await browser.newPage()
+    await third.goto(tabUrl, { waitUntil: "load" })
+    await until(() => third.evaluate(() => !!document.querySelector(".counter .count")), "another tab", 15_000)
+    await third.close()
     let closed = null
     await until(async () => { closed = await call({ session, path: "/count" }); return closed.isError }, "a call after the tab closed", 10_000)
-    a.ok(/browser tab isn't connected: it was closed/.test(textOf(closed)), "after the person closed the tab, counter_call says so (not the relay's raw error)", { closed: textOf(closed) })
+    a.ok(/isn't open in a browser tab/.test(textOf(closed)), "a tab the person closed left the session: counter_call says it isn't open in a tab", { closed: textOf(closed) })
 
     // ── Usage: the tab's steps, with no ids ──
     const usage = await (await fetch(`${R.url}/_debug/usage`)).json()
@@ -283,6 +346,7 @@ export default async function () {
     await browser.close()
     await R.stop()
     await counter.close()
+    await other.close()
   }
   return a
 }

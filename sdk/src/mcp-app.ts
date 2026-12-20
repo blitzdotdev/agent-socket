@@ -116,8 +116,6 @@ export interface TabApp extends AppDoor {
   door: "tab"
   /** The tab's link session, through which the agent calls the app's tools. */
   session: Session
-  /** The app session the tab belongs to (the open tool's session id). */
-  appSession: string
 }
 export interface McpApp extends AppDoor {
   door: "mcp-app"
@@ -133,7 +131,9 @@ const LATE = Symbol("late")
 const LISTEN_REFRESH_MS = 30_000
 const WAKE_KINDS = new Set(["opened", "action", "message", "result"])
 // A tab link after the relay's origin: its page for one session, the options (if any) as base64url JSON.
-const TAB_URL_RE = /^\/apps\/[a-z0-9.:-]{1,260}\/tab#s=ass\.[A-Za-z0-9_-]{40,800}(?:&o=[A-Za-z0-9_-]{1,16384})?$/
+const TAB_URL_RE = /^\/apps\/[a-z0-9.:-]{1,260}\/tab#k=atk\.[A-Za-z0-9_-]{40,1500}(?:&o=[A-Za-z0-9_-]{1,16384})?$/
+// How often a paused card asks whether its tab is still there (it un-pauses when not).
+const TAB_REFRESH_MS = 10_000
 const MAX_EVENT_TEXT = 4000  // the relay's cap on an event's text
 const SAVE_AFTER_CALL_MS = 1000
 const WAIT_FOR_LISTEN_MS = 60_000
@@ -327,7 +327,8 @@ class McpAppDoor implements McpApp {
       this.render()
       this.applyContext({ displayMode: "inline", ...(init.hostContext ?? {}) })
       addEventListener("resize", () => this.size())
-      setInterval(() => { if ((this.phase === "card" || this.phase === "tab") && document.visibilityState === "visible") void this.refreshListening() }, LISTEN_REFRESH_MS)
+      setInterval(() => { if (this.phase === "card" && document.visibilityState === "visible") void this.refreshListening() }, LISTEN_REFRESH_MS)
+      setInterval(() => { if (this.phase === "tab" && document.visibilityState === "visible") void this.refreshListening() }, TAB_REFRESH_MS)
     })
   }
 
@@ -763,8 +764,9 @@ class McpAppDoor implements McpApp {
     const s = await this.state(0)
     if (!s) return
     this.setListening(s.listening)
-    // The app opened in a tab while this card shows: the card says so.
-    if (s.tab && this.from.tab && (this.phase === "card" || this.phase === "failed")) void this.pause()
+    // The app runs in a tab: the card pauses (it says so, and frees its own copy). The tab went away: it offers Open again.
+    if (s.tab && this.from.tab && (this.phase === "card" || this.phase === "failed" || this.phase === "open")) await this.pause()
+    else if (!s.tab && this.phase === "tab") this.unpause()
   }
 
   // The session's state, asked again when older than maxAgeMs; null when the relay didn't answer.
@@ -783,14 +785,20 @@ class McpAppDoor implements McpApp {
 
   // ── Open in new tab ──
 
-  /** Asks the host to open the tab link (ui/open-link), then pauses the card. */
+  /**
+   * Asks the host to open the tab link (ui/open-link). The card pauses only once the session's state names a tab (the
+   * page there handed in its link): a refusal ({isError: true}, or an error), a popup blocker or a tab that didn't
+   * start leave the card as it was.
+   */
   private async openInTab(): Promise<void> {
     const url = this.from.tab
     if (!url || this.tabbing || !this.caps.openLinks) return
     this.tabbing = true
     this.cardInfo()
     try {
-      await this.h.host.request("ui/open-link", { url })
+      const r = await this.h.host.request("ui/open-link", { url }) as { isError?: unknown } | null
+      this.note = r?.isError === true ? "The chat didn't open the tab." : `Opening ${this.title} in a browser tab: this card pauses once it runs there.`
+      if (r?.isError === true) return
     } catch (e) {
       this.note = `The chat didn't open the tab: ${String((e as { message?: string })?.message ?? e).slice(0, 200)}`
       return
@@ -798,7 +806,17 @@ class McpAppDoor implements McpApp {
       this.tabbing = false
       this.cardInfo()
     }
-    await this.pause()
+    for (const ms of [1_500, 4_000, 8_000, 15_000, 30_000]) setTimeout(() => { if (this.phase !== "tab") void this.refreshListening() }, ms)
+  }
+
+  /** The tab went away (closed, or gone quiet): the card offers Open (and Continue, with kept work) again. */
+  private unpause(): void {
+    if (this.phase !== "tab") return
+    this.phase = "card"
+    this.note = ""
+    if (this.opts.save && this.opts.restore) void readSavedInfo(this.opts.appId).then((i) => { this.saved = i; this.cardInfo() })
+    this.layout()
+    this.cardInfo()
   }
 
   /** The app runs in a tab now: keep its work and free it here (if it ran), and show the card, which says where it is. */
@@ -822,10 +840,11 @@ class McpAppDoor implements McpApp {
 // ── The tab door: the app in the relay's browser tab for an app session ────
 
 // icon: the manifest's card icon ("" for none), cleaned before it shows (cleanSvgIcon), as on the card.
-interface TabInfo { relay: string; link: string; host: string; name: string; title: string; icon: string; session: string; options: string }
+// key: the tab key from the link's fragment (the session id sealed for the tab: it opens the tab's endpoints only).
+interface TabInfo { relay: string; link: string; host: string; name: string; title: string; icon: string; key: string; options: string }
 
 const ORIGIN_RE = /^https?:\/\/[A-Za-z0-9.-]+(?::\d{1,5})?$/
-const SESSION_RE = /^ass\.[A-Za-z0-9_-]{40,800}$/
+const TAB_KEY_RE = /^atk\.[A-Za-z0-9_-]{40,1500}$/
 const OPTIONS_RE = /^[A-Za-z0-9_-]{1,16384}$/
 const TAB_STATE_MS = 15_000
 
@@ -841,7 +860,7 @@ function tabLoader(): TabInfo | null {
     || typeof t.title !== "string" || t.title.length > 64 || (t.icon !== undefined && (typeof t.icon !== "string" || t.icon.length > 8192))) return null
   return {
     relay: l!.relay, link: l!.link, host: t.host, name: t.name, title: t.title, icon: typeof t.icon === "string" ? t.icon : "",
-    session: typeof t.session === "string" ? t.session : "", options: typeof t.options === "string" ? t.options : "",
+    key: typeof t.key === "string" ? t.key : "", options: typeof t.options === "string" ? t.options : "",
   }
 }
 
@@ -914,16 +933,20 @@ function tabPage(t: TabInfo, opts: AppOptions) {
 }
 
 class TabRefused extends Error {}
+// The relay gave the session to a newer tab while this one's link was renewed.
+class TabReplaced extends Error {}
 
 async function openTab(t: TabInfo, opts: AppOptions): Promise<TabApp> {
   await domReady()
   const ui = tabPage(t, opts)
   const options = tabOptions(t.options)
-  if (!SESSION_RE.test(t.session) || options === null) {
+  if (!TAB_KEY_RE.test(t.key) || options === null) {
     ui.cover(`This link to ${ui.title} is incomplete. Ask your AI to open the app again for a new link.`, "not connected")
-    throw new Error("the tab's link is incomplete: no session, or options that don't decode")
+    throw new Error("the tab's link is incomplete: no tab key, or options that don't decode")
   }
-  const events = `${t.relay}/apps/${t.host}/s/${t.session}`
+  // The tab's endpoints, same-origin; the key goes in a header, never in a URL.
+  const base = `${t.relay}/apps/${t.host}/tab`
+  const key = { "x-as-tab-key": t.key }
   let booted = false
   let gone = false
   let mine = ""  // the session id of this tab's link: the relay names the session's tab by it
@@ -936,12 +959,13 @@ async function openTab(t: TabInfo, opts: AppOptions): Promise<TabApp> {
       : !booted ? { status: 503, body: { error: `${ui.title} is still starting in the browser tab: call again in a few seconds.` } }
       : tool.handler(ctx),
   }))
-  const register = async (token: string): Promise<boolean> => {
-    const res = await fetch(`${events}/tab`, { method: "POST", headers: { "content-type": "text/plain" }, body: JSON.stringify({ token }) })
-    const j = await res.json().catch(() => null) as { replaced?: unknown; error?: { message?: unknown } } | null
+  // was: this tab's link before (its link session was renewed): the relay gives it back only if no newer tab took it.
+  const register = async (token: string, was?: string): Promise<void> => {
+    const res = await fetch(`${base}/link`, { method: "POST", headers: { "content-type": "text/plain", ...key }, body: JSON.stringify({ token, ...(was ? { was } : {}) }) })
+    const j = await res.json().catch(() => null) as { error?: { code?: unknown; message?: unknown } } | null
+    if (res.status === 409 && j?.error?.code === "tab_replaced") throw new TabReplaced()
     if (!res.ok) throw new TabRefused(typeof j?.error?.message === "string" ? j.error.message : `HTTP ${res.status}`)
     mine = TOKEN_IN_URL.exec(`/v1/t/${token}/`)![2]!
-    return j?.replaced === true
   }
   let session: Session
   try {
@@ -953,7 +977,8 @@ async function openTab(t: TabInfo, opts: AppOptions): Promise<TabApp> {
         const token = fresh ? TOKEN_IN_URL.exec(fresh)?.[1] : undefined
         if (fresh && token && !gone) {
           link = fresh
-          await register(token).catch((e) => ui.cover(`${ui.title} lost its connection to your AI: ${String((e as Error)?.message ?? e)}`, "not connected"))
+          await register(token, mine).catch((e) => e instanceof TabReplaced ? replacedHere()
+            : ui.cover(`${ui.title} lost its connection to your AI: ${String((e as Error)?.message ?? e)}`, "not connected"))
         }
         await opts.onSessionChanged?.(info)
       },
@@ -963,11 +988,10 @@ async function openTab(t: TabInfo, opts: AppOptions): Promise<TabApp> {
     ui.cover(`${ui.title} could not connect to ${new URL(t.link).host}: ${String((e as Error)?.message ?? e)}`, "not connected")
     throw e
   }
-  let replaced: boolean
   try {
     const minted = await session.mintAgentToken({ label: "tab" })
     link = minted.url
-    replaced = await register(minted.token)
+    await register(minted.token)
   } catch (e) {
     session.close()
     const why = e instanceof TabRefused ? e.message : String((e as Error)?.message ?? e)
@@ -981,8 +1005,8 @@ async function openTab(t: TabInfo, opts: AppOptions): Promise<TabApp> {
     try { JSON.stringify(data) } catch (e) { data = { error: `can't be sent as JSON: ${String((e as { message?: string })?.message ?? e)}` } }
     if (text.length > MAX_EVENT_TEXT) text = text.slice(0, MAX_EVENT_TEXT - 1) + "…"
     // hold=0: no chat to send an event to, so the relay keeps every one for the agent's next listen.
-    const send = (d: unknown) => fetch(`${events}/event?hold=0`, {
-      method: "POST", headers: { "content-type": "text/plain" }, body: JSON.stringify({ kind, text, ...(d !== undefined ? { data: d } : {}) }),
+    const send = (d: unknown) => fetch(`${base}/event?hold=0`, {
+      method: "POST", headers: { "content-type": "text/plain", ...key }, body: JSON.stringify({ kind, text, ...(d !== undefined ? { data: d } : {}) }),
     })
     try {
       let res = await send(data)
@@ -1005,7 +1029,7 @@ async function openTab(t: TabInfo, opts: AppOptions): Promise<TabApp> {
     if (gone) return
     ui.connected(session.connected)
     try {
-      const res = await fetch(`${events}/state`)
+      const res = await fetch(`${base}/state?tab=${mine}`, { headers: key })
       if (!res.ok) return
       const j = (await res.json()) as { listening?: unknown; tab?: unknown }
       ui.listening(j.listening === true)
@@ -1014,8 +1038,12 @@ async function openTab(t: TabInfo, opts: AppOptions): Promise<TabApp> {
   }
   const timer = setInterval(() => void poll(), TAB_STATE_MS)
   document.addEventListener("visibilitychange", () => void poll())
-  // Closing or reloading the tab ends its link at once (a reload hands in a new one).
-  addEventListener("pagehide", () => { try { session.close() } catch { /* already closed */ } })
+  // Closing or reloading the tab ends its link at once (a reload hands in a new one), and the session has no tab then
+  // (a paused card offers Open again).
+  addEventListener("pagehide", () => {
+    if (!gone) void fetch(`${base}/leave`, { method: "POST", keepalive: true, headers: { "content-type": "text/plain", ...key }, body: JSON.stringify({ id: mine }) }).catch(() => {})
+    try { session.close() } catch { /* already closed */ }
+  })
 
   try {
     await opts.boot(ui.app, options)
@@ -1029,11 +1057,10 @@ async function openTab(t: TabInfo, opts: AppOptions): Promise<TabApp> {
   }
   booted = true
   const list = opts.tools.map((x) => `${(x.method ?? "POST").toUpperCase()} ${x.path}`).join(", ")
-  void post("opened", `The person opened ${ui.title} in a browser tab${replaced ? ", in place of the tab that had it before (that one stopped)" : ""}. ` +
-    `Use it with ${t.name}_call and this session: GET /tools.json lists its tools (${list}).`)
+  void post("opened", `The person opened ${ui.title} in a browser tab. Use it with ${t.name}_call and this session: GET /tools.json lists its tools (${list}).`)
   void poll()
   return {
-    door: "tab", session, appSession: t.session,
+    door: "tab", session,
     completeTask: (taskId, result) => session.completeTask(taskId, result),
     tell: (kind, text, data) => post(kind, text, data),
     updateModelContext: async () => {},

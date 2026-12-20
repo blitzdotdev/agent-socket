@@ -12,7 +12,7 @@
 //   H.grantDelay       ms before answering a mode request
 //   H.sizes            size-changed notifications, each with the display mode at the time
 //   H.messages         ui/message params; H.modelContext the last ui/update-model-context params
-//   H.links            ui/open-link params; H.refuseLinks: answer them with an error ("Link opening denied by user")
+//   H.links            ui/open-link params; H.refuseLinks: answer them {isError: true} (the person or the host refused)
 //   H.modeRequests     the modes asked for
 //   H.call(method, params) → the app's JSON-RPC answer (tools/list, tools/call, ui/resource-teardown)
 //   H.setMode(mode)    the host changes the display mode itself (e.g. back to the chat)
@@ -51,7 +51,8 @@ addEventListener('message', async (e) => {
     if (m.method === 'ui/message') { H.messages.push(m.params); return reply(m.id, {}) }
     if (m.method === 'ui/open-link') {
       H.links.push(m.params)
-      return H.refuseLinks ? send({ jsonrpc: '2.0', id: m.id, error: { code: -32000, message: 'Link opening denied by user' } }) : reply(m.id, {})
+      // The spec's McpUiOpenLinkResult: a refusal is a result with isError, not a JSON-RPC error.
+      return reply(m.id, H.refuseLinks ? { isError: true } : {})
     }
     if (m.method === 'ui/update-model-context') { H.modelContext = m.params; return reply(m.id, {}) }
     return send({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'not here' } })

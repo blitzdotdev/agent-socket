@@ -41,7 +41,7 @@
 
 import { NO_SESSION_HEADER, RelayServer, SessionServer } from "./relay-do"
 import { AppSession } from "./app-session"
-import { AppHost, PAGE_STEP, handleApps } from "./apps"
+import { AppHost, PAGE_STEP, TAB_STEP, handleApps } from "./apps"
 import { GLOBAL_KEY, LIMIT_KEY_HEADER, LimitsServer, addressKey, globalLimits, sessionLimits } from "./limits"
 import type { Env } from "./types"
 import { SESSION_ID_RE, generateSessionId, parseAgentToken } from "./tokens"
@@ -231,7 +231,7 @@ const limitedAt = new Map<string, number>()
 async function appsLimited(req: Request, env: Env): Promise<Response | null> {
   if ((await env.APPS_RATE_LIMIT.limit({ key: req.headers.get("cf-connecting-ip") ?? "" })).success) return null
   const url = new URL(req.url)
-  const m = url.pathname.match(/^\/apps\/([^/]+)\/(?:(mcp)|script\.js|(tab)|s\/[^/]+\/(event|state|fallback|tab))$/)
+  const m = url.pathname.match(/^\/apps\/([^/]+)\/(?:(mcp)|script\.js|(tab)(?:\/(link|event|state|leave))?|s\/[^/]+\/(event|state|fallback))$/)
   const host = m && appOrigin(m[1]!, env) ? m[1]! : "(invalid)"
   // A flood is refused request by request: recorded at most once per serving host and app host per isolate every 10 s.
   const key = `${url.host} ${host}`
@@ -239,7 +239,8 @@ async function appsLimited(req: Request, env: Env): Promise<Response | null> {
   if (m && now - (limitedAt.get(key) ?? 0) >= LIMITED_EVERY_MS) {
     if (limitedAt.size >= 1000) limitedAt.clear()
     limitedAt.set(key, now)
-    usage(req, env, m[2] ? "app_mcp" : "page")({ step: m[4] ? PAGE_STEP[m[4] as keyof typeof PAGE_STEP] : m[3] ? "tab_page" : "request", detail: m[4] || m[3] ? undefined : m[2] ? "mcp" : "script", outcome: "rate_limited", host })
+    const step = m[4] ? TAB_STEP[m[4] as keyof typeof TAB_STEP] : m[5] ? PAGE_STEP[m[5] as keyof typeof PAGE_STEP] : m[3] ? "tab_page" : "request"
+    usage(req, env, m[2] ? "app_mcp" : "page")({ step, detail: m[5] || m[3] ? undefined : m[2] ? "mcp" : "script", outcome: "rate_limited", host })
   }
   return errorResponse("rate_limited", "too many app requests from this address: at most 300 in 10 s", 429, { "retry-after": "10" })
 }
