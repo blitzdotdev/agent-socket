@@ -87,9 +87,13 @@ export default async function () {
       ["a bad name", goodManifest({ name: "Counter-App" }), /name must match/],
       ["a script on another host", goodManifest({ script: "https://evil.example.org/x.js" }), /script must be on/],
       ["an icon that isn't SVG", goodManifest({ card: { title: "x", icon: "<img src=x>" } }), /inline SVG/],
-      ["an icon with an event handler", goodManifest({ card: { title: "x", icon: '<svg><image href="x" onerror="alert(1)"/></svg>' } }), /must only draw/],
-      ["an icon with a script", goodManifest({ card: { title: "x", icon: "<svg><script>alert(1)</script></svg>" } }), /must only draw/],
-      ["an icon linking out", goodManifest({ card: { title: "x", icon: '<svg><use href="https://evil.example.org/i.svg#a"/></svg>' } }), /must only draw/],
+      ...[
+        '<svg><image href="x" onerror="alert(1)"/></svg>', "<svg><script>alert(1)</script></svg>", '<svg><use href="https://evil.example.org/i.svg#a"/></svg>',
+        // From the review of the first version: a "/" before a handler, a handler right after a quote, HTML inside <desc>, CSS escapes and image-set.
+        "<svg ><desc><img/src/onerror=alert(1)></desc></svg>", "<svg ><rect/onmouseover=alert(1) width=9 height=9 /></svg>", '<svg><rect width="9"onclick=alert(1) /></svg>',
+        "<svg ><animate/onbegin=alert(1) attributeName=x dur=1s></animate></svg>", '<svg><rect fill="u\\72 l(https://x.example/f.svg#a)"/></svg>',
+        "<svg><rect style=\"background:image-set('https://x.example/a.png' 1x)\"/></svg>", '<svg><rect title="a>b" onclick=x /></svg>', '<svg><rect class="as-title"/></svg>',
+      ].map((icon) => [`an icon that does more than draw: ${icon}`, goodManifest({ card: { title: "x", icon } }), /card\.icon must only draw/]),
       ["no open.inputSchema", goodManifest({ open: { description: "x" } }), /inputSchema/],
       ["a bad CSP domain", goodManifest({ csp: { connectDomains: ["http://api.example.com"] } }), /is not https/],
       ["a bad display", goodManifest({ display: "sidebar" }), /display must be "inline" or "fullscreen"/],
@@ -103,6 +107,10 @@ export default async function () {
       const r = await appClient(s.host).legacy("tools/list")
       a.ok(r.error?.code === -32603 && re.test(r.error.message) && r.error.message.includes("/.well-known/agent-socket-app.json"), `a manifest with ${why} → an error saying so`, { r })
     }
+    const richIcon = '<svg viewBox="0 0 48 48" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" aria-hidden="true"><defs><linearGradient id="g"><stop offset="0" stop-color="red"/></linearGradient></defs>' +
+      '<path d="M10 18 L17 9 H31 Z" fill="url(\'#g\')" stroke="currentColor" stroke-width="3" stroke-linejoin="round" opacity=".75"/><circle r="2" fill="url( #g)"/><use href = "#g"/><use xlink:href="#g"/><title>Icon</title></svg>'
+    const drawn = await app(goodManifest({ card: { title: "x", icon: richIcon } }))
+    a.ok((await appClient(drawn.host).legacy("tools/list")).result?.tools, "an icon that only draws (gradients, url(#id), use #id, namespaces, title) is fine")
     const scriptCdn = await app(goodManifest({ script: "https://cdn.example.com/app.js" }))
     a.ok((await appClient(scriptCdn.host).legacy("tools/list")).result?.tools, "a script on a resourceDomains host is fine")
 
