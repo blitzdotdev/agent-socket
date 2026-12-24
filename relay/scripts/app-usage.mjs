@@ -14,7 +14,9 @@ import fs from "node:fs"
 
 const DATASET = "agent_socket_app_events"
 // Outcomes that aren't errors (usage.ts).
-const OK = ["ok", "started", "stored", "sent", "timeout", "replaced"]
+const OK = ["ok", "started", "stored", "sent", "timeout", "replaced",
+  // A browser tab: handed in its link, closed; a call that became a task. All normal (apps.ts).
+  "registered", "left", "task"]
 
 const args = process.argv.slice(2)
 const errors = args.includes("--errors")
