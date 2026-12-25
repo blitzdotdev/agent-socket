@@ -126,6 +126,21 @@ export default async function () {
     await sleep(500)
     a.equal(two.map((c) => c.exitCode).sort(), [1, null], "two started together: one stays")
     for (const c of two) c.kill("SIGKILL")
+    // The same with an old socket file left behind (a killed one leaves it, then launchd and a hand-started one race):
+    // both find nobody answering and remove it, and before, the later one stayed without its socket.
+    for (let round = 0; round < 5; round++) {
+      const stale = fs.mkdtempSync(path.join(m.home, "s-"))
+      const dead = spawn(process.execPath, [path.join(PKG, "bin", "agent-socket-shell.mjs"), "serve", "--relay", RELAY_HTTP], { env: { ...m.env, HOME: stale }, stdio: "ignore" })
+      const sock = path.join(stale, ".agent-socket", "shell", "serve.sock")
+      await until("the first one's socket", () => fs.existsSync(sock))
+      dead.kill("SIGKILL")
+      await until("it to be gone", () => dead.exitCode !== null || dead.signalCode !== null)
+      const racing = [1, 2].map(() => spawn(process.execPath, [path.join(PKG, "bin", "agent-socket-shell.mjs"), "serve", "--relay", RELAY_HTTP], { env: { ...m.env, HOME: stale }, stdio: "ignore" }))
+      await until("one of two to refuse, with an old socket file", () => racing.some((c) => c.exitCode !== null))
+      await sleep(500)
+      a.equal(racing.map((c) => c.exitCode).sort(), [1, null], `two started together over an old socket file: one stays (round ${round + 1})`)
+      for (const c of racing) c.kill("SIGKILL")
+    }
 
     // The same link after every way of stopping. The command that was running is lost, and its agent hears so.
     const r = await fetch(`${base}/run`, { method: "POST", body: "sleep 30" })
