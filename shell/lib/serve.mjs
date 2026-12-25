@@ -50,7 +50,8 @@ export async function serve({ relay, version, agentsMd, managed }) {
       if (e.code !== "EADDRINUSE") throw e
       if (await ask("status")) refuse()
       fs.rmSync(SOCK, { force: true })
-      await listen()
+      // Two can find the same old file and both remove it: the one whose second try finds the address taken stops.
+      try { await listen() } catch (e2) { if (e2.code === "EADDRINUSE") refuse(); throw e2 }
     }
     // Two can find such a file together, and the later one's socket replaces the other's: that one stays.
     await new Promise((res) => setTimeout(res, 300))
