@@ -47,28 +47,30 @@ export async function asAdmin(cmd, { user, relayArgs, pkg }) {
   if (process.platform !== "darwin") throw new Error("sudo and --user set up macOS's launchd. On Linux, run `npx -y @agent-socket/shell@latest serve` as that user under your own service manager.")
   if (!user || user === "root") throw new Error(`name the user it runs as (not root): ${adminCommand("install", "<name>")}`)
   if (!/^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/.test(user)) throw new Error(`not a user name: ${user}`)
-  const home = homeOf(user)
-  const uid = Number(run("/usr/bin/id", ["-u", user]).stdout.trim())
-  if (!Number.isInteger(uid)) throw new Error(`no user ${user} on this Mac`)
-  if (uid === 0) throw new Error(`${user} is root: name a user that isn't`)
   const label = `dev.agentsocket.shell.${user}`, daemon = `/Library/LaunchDaemons/${label}.plist`
-  const shellLog = path.join(home, ".agent-socket", "shell", "shell.log")
   const stopDaemon = async () => {
     launchctl("bootout", `system/${label}`)
     for (let i = 0; i < 40 && launchctl("print", `system/${label}`).status === 0; i++) await sleep(250)
   }
+  // Stopping needs nothing of the user's (not their home, not even the account): it happens before anything that can
+  // fail.
+  const had = fs.existsSync(daemon)
+  if (cmd === "uninstall") {
+    await stopDaemon()
+    fs.rmSync(daemon, { force: true })
+  }
+  let home
+  try { home = homeOf(user) } catch (e) { throw cmd === "uninstall" && had ? new Error(`The daemon is stopped and removed. ${e.message}, so the link wasn't ended here.`) : e }
+  const uid = Number(run("/usr/bin/id", ["-u", user]).stdout.trim())
+  if (!Number.isInteger(uid)) throw new Error(`no user ${user} on this Mac`)
+  if (uid === 0) throw new Error(`${user} is root: name a user that isn't`)
+  const shellLog = path.join(home, ".agent-socket", "shell", "shell.log")
 
   if (cmd === "status" && !fs.existsSync(daemon)) {
     out(`Not set up for ${user}: ${adminCommand("install", user)}`)
     process.exitCode = 1
     return
   }
-  // Stopping needs nothing of the user's: it happens even when the steps below can't run.
-  if (cmd === "uninstall") {
-    await stopDaemon()
-    fs.rmSync(daemon, { force: true })
-  }
-
   // The user runs this same Node, now and from boot (the daemon's file names it): one they can run, and can't change
   // (root runs it too, the next time an admin runs this).
   const node = stableNode(process.execPath)
