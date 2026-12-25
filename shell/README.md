@@ -32,9 +32,9 @@ The link lasts 60 minutes (`--for 2h`, `--for none`; `+` adds 30 minutes while i
 For a machine you give to agents, such as a Mac VM: install it once and leave it.
 
 ```bash
-npx @agent-socket/shell install     # prints the link
-npx @agent-socket/shell status      # link, version, log
-npx @agent-socket/shell uninstall   # stops it and ends the link
+npx @agent-socket/shell@latest install     # prints the link
+npx @agent-socket/shell@latest status      # link, version, log
+npx @agent-socket/shell@latest uninstall   # stops it and ends the link
 ```
 
 **Commands then run as they arrive, and nobody is asked.** Whoever has the link can do anything you can do on that Mac, for as long as it is installed. Don't install it on a computer with accounts or files the agents shouldn't reach.
@@ -63,7 +63,7 @@ For a Mac nobody sits at:
 
 `install` again to switch to the version you run it from, or to pick up a changed `PATH` or Node.js; the link stays the same.
 
-On Linux, run `npx -y @agent-socket/shell@latest serve` under your own service manager, set to restart it (with systemd, `Restart=always`, and `KillMode=process` so that what agents left running survives). It keeps its link and log the same way. It doesn't update itself: each start gets the latest version.
+On Linux, run `npx -y @agent-socket/shell@latest serve` under your own service manager, set to restart it (with systemd, `Restart=always`, and `KillMode=process` so that what agents left running survives). It keeps its link and log the same way. It doesn't update itself: each start gets the latest version. To end its link, stop the service and run `npx @agent-socket/shell@latest uninstall`.
 
 ## How commands run
 

@@ -298,6 +298,7 @@ class McpAppDoor implements McpApp {
   private phase: Phase = "card"
   private failure = ""
   private inlineApp = false
+  private pausing = false  // pause() is running (it awaits the save and the teardown)
   private listening: boolean | null = null
   private lastHeight = 0
   private laidOut = false
@@ -825,13 +826,16 @@ class McpAppDoor implements McpApp {
 
   /** The app runs in a tab now: keep its work and free it here (if it ran), and show the card, which says where it is. */
   private async pause(): Promise<void> {
-    if (this.phase === "tab" || this.phase === "opening" || this.phase === "booting") return
-    const ran = this.phase === "open"
-    if (ran) {
-      await this.queueSave(false).catch(() => false)
-      await Promise.resolve().then(() => this.opts.teardown?.()).catch(() => {})
-      this.el("as-app").replaceChildren()
-    }
+    // Timers, visibilitychange and page tool calls can all ask while the save or teardown below is awaited: once.
+    if (this.pausing || this.phase === "tab" || this.phase === "opening" || this.phase === "booting") return
+    this.pausing = true
+    try {
+      if (this.phase === "open") {
+        await this.queueSave(false).catch(() => false)
+        await Promise.resolve().then(() => this.opts.teardown?.()).catch(() => {})
+        this.el("as-app").replaceChildren()
+      }
+    } finally { this.pausing = false }
     this.phase = "tab"
     this.inlineApp = false
     document.documentElement.classList.remove("as-failed")

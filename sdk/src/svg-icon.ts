@@ -2,7 +2,7 @@
 // currentColor. The manifest is not covered by an app's `integrity` pin, so an icon must not be able to run code
 // or load anything: only listed shape elements and drawing attributes stay, links only to #ids in the icon, and
 // no style or class. Returns null for anything that isn't an SVG. The relay checks the same lists
-// (relay/src/app-manifest.ts, ICON_*), so keep them in step.
+// (relay/src/icon-check.ts, ICON_*), so keep them in step.
 
 const SVG = "http://www.w3.org/2000/svg"
 const SHAPES = new Set([

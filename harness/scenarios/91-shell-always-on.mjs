@@ -218,6 +218,29 @@ export default async function () {
     const l2 = on.link
     const b2 = `${RELAY_HTTP}/v1/t/${/\/v1\/t\/([^/]+)/.exec(l2)[1]}`
     a.equal(output(await run(b2, "echo late")), "late", "…and works once it is there, with a log it can't write")
+
+    // uninstall off a Mac (no launchd: the service is the person's own). Kept sessions never expire, so an uninstall
+    // that can't reach the relay keeps what ends the link, and a later one ends it.
+    if (process.platform !== "darwin") {
+      const away = fs.mkdtempSync(path.join(m.home, "u-"))
+      const awayDir = path.join(away, ".agent-socket", "shell")
+      fs.mkdirSync(awayDir, { recursive: true })
+      fs.writeFileSync(path.join(awayDir, "session.json"), JSON.stringify({ relay: "http://127.0.0.1:9", sessionId: "s", secret: "x", link: "http://127.0.0.1:9/v1/t/as_x/agents.md" }))
+      fs.writeFileSync(path.join(awayDir, "shell.log"), "old log\n")
+      const offline = spawnSync(process.execPath, [path.join(PKG, "bin", "agent-socket-shell.mjs"), "uninstall"], { env: { ...m.env, HOME: away }, encoding: "utf8", timeout: 20_000 })
+      a.ok(/Run uninstall again/.test(offline.stdout) && fs.existsSync(path.join(awayDir, "session.json")) && !fs.existsSync(path.join(awayDir, "shell.log")),
+        "uninstall that can't reach the relay keeps only session.json, to end the link later", { out: offline.stdout + offline.stderr, left: fs.readdirSync(awayDir) })
+      // One on the relay directly (late's line above is slowed on purpose), stopped (machine() would start it again).
+      const gone = machine(RELAY_HTTP, {})
+      gone.start()
+      const up = await until("a shell to uninstall", async () => { const st = await gone.status(); return st?.connected && st }, 30_000)
+      gone.stop()
+      await sleep(500)
+      const base = `${RELAY_HTTP}/v1/t/${/\/v1\/t\/([^/]+)/.exec(up.link)[1]}`
+      const done = spawnSync(process.execPath, [path.join(PKG, "bin", "agent-socket-shell.mjs"), "uninstall"], { env: gone.env, encoding: "utf8", timeout: 30_000 })
+      a.ok(/Removed\. The link no longer works/.test(done.stdout) && !fs.existsSync(gone.dir), "uninstall off a Mac ends the link and removes the folder", { out: done.stdout + done.stderr })
+      a.ok((await fetch(`${base}/agents.md`)).status >= 400, "…and the link answers no more")
+    }
   } catch (e) {
     e.message += `\n--- shell.log ---\n${m.log().slice(-2500)}\n--- stderr ---\n${m.errors.slice(-1500)}\n${late?.errors ?? ""}`
     throw e

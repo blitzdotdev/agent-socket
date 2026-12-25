@@ -890,6 +890,8 @@ async function main() {
       // Default puts the built-in prompt back (and unsets the setting).
       await popupPage.bringToFront()
       await popupPage.click("#reset-copy-prefix")
+      // The popup removes the setting first, then shows the default: wait for it (reading at once raced).
+      await popupPage.waitForFunction((d) => document.querySelector("#copy-prefix").value === d, { timeout: 5000 }, DEFAULT_COPY_PREFIX).catch(() => {})
       const back = await popupPage.$eval("#copy-prefix", (i) => i.value)
       const stored = await popupPage.evaluate(() => chrome.storage.local.get("copy_prefix"))
       await testPage.bringToFront()

@@ -128,12 +128,17 @@ export async function status() {
 }
 
 export async function uninstall() {
-  macOnly()
   surviveClosedOutput()
+  const mac = process.platform === "darwin"
   const saved = readJson("session.json")
-  fs.rmSync(PLIST, { force: true })
-  await stop()
+  if (mac) {
+    fs.rmSync(PLIST, { force: true })
+    await stop()
+  }
   const ended = saved?.secret ? await endSession({ baseUrl: saved.relay, sessionId: saved.sessionId, secret: saved.secret }) : true
-  fs.rmSync(DIR, { recursive: true, force: true })
-  out(`Removed. ${ended ? "The link no longer works." : "The relay couldn't be told, so the link stays and says \"offline\". Nothing answers it any more."}`)
+  if (ended) fs.rmSync(DIR, { recursive: true, force: true })
+  // The relay couldn't be told: keep only what ends the link (kept sessions never expire), so a later uninstall can.
+  else for (const f of fs.readdirSync(DIR)) if (f !== "session.json") fs.rmSync(path.join(DIR, f), { recursive: true, force: true })
+  const service = mac ? "" : " Stop the service that runs `serve` too (systemd, for example)."
+  out(ended ? `Removed. The link no longer works.${service}` : `Removed, but the relay couldn't be told, so the link stays (it says "offline"). Run uninstall again when this machine is online to end it.${service}`)
 }

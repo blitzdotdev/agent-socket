@@ -51,6 +51,7 @@ const RELAY = (opt("--relay") || process.env.AGENT_SOCKET_URL || "https://agents
 if (typeof WebSocket !== "function") die(`needs Node.js 22 or newer (this is ${process.version}).`)
 
 // ── always on ──────────────────────────────────────────────────────────
+if (args[0] && !args[0].startsWith("-") && !["install", "status", "uninstall", "serve", "help"].includes(args[0])) die(`unknown command: ${args[0]} (see --help)`)
 if (["install", "status", "uninstall"].includes(args[0])) {
   const service = await import("../lib/service.mjs")
   try { await service[args[0]]({ relay: RELAY, relayGiven: !!(opt("--relay") || process.env.AGENT_SOCKET_URL), version: VERSION }) } catch (e) { die(e.message) }

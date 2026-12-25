@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Extension, on updating**: as with 0.8.0, a tab connected before the update needs a new link: Chrome's update reloads the extension and its background worker, so the old link answers `503 app_offline`. Connect again and paste the new link.
+- **SDK** (0.4.0): an in-chat card's `pause()` can no longer run twice when a timer, the page becoming visible and a page tool call arrive together (the app's teardown ran twice).
+- **Shell** (0.2.0): `uninstall` works off a Mac too (it ends the saved link and removes the folder; stop your own service as well). When it can't reach the relay it keeps `session.json`, so a later `uninstall` still ends the link (kept sessions don't expire). A misspelled command says so instead of starting the terminal mode. Two shells starting together over an old socket file leave one (#52).
 - **Extension**: the AI can work in pages embedded in the tab (a game, a map, a payment form). `/page_info` lists `frames`, and the page tools take `frame`. Each frame needs an allowed site, like the tab: on another one, a subdomain too, the call is refused and the person gets an **Allow** that leaves the page as it is.
 - **Shell**: `npx @agent-socket/shell install` keeps it on, on a Mac: it starts at login, comes back after a crash, updates itself from npm (and goes back if the new version doesn't connect), and keeps the same link. Commands run as they arrive, several at once, without asking anyone, and each is logged. For a machine you give to agents. `status` and `uninstall` go with it; `serve` runs the same thing under your own service manager. Without a command nothing changes: every command still waits for you in the terminal.
 - **Relay** and **SDK**: `keep: true` in `register` and `resume` (`connect({ keep: true })`): the relay holds the session, and so its links, until the app ends it, instead of for 24 hours. The always-on shell does, so its link never changes, however long its computer is off.
