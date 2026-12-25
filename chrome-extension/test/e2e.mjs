@@ -2066,7 +2066,16 @@ async function main() {
       await waitFor(async () => eventsOf(await actEntries(), "person_said").some((e) => e.summary === "You wrote to the AI"))
       await popupPage.evaluate(() => chrome.storage.local.set({ activity_level: "summary" }))
       if (/PRIVATE/.test(JSON.stringify(await actEntries()))) throw new Error("the text was kept")
+    })
+
+    await step("Stop takes an open question's buttons out of an open popup", async () => {
+      const base = baseOf((await snapOf(tabA)).url)
+      const buttons = () => popupPage.evaluate(() => document.querySelectorAll("#talk-options button").length)
+      await testPage.bringToFront()
+      await callAt(base, "/say", { text: "Go on?", options: ["Yes", "No"] })
+      await waitFor(async () => (await buttons()) === 3)
       await sendToSW(popupPage, { type: "disconnect", tabId: tabA })
+      await waitFor(async () => (await buttons()) === 0)
     })
 
     await step("edge: site access turned off ends every session, with the reason", async () => {

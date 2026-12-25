@@ -333,8 +333,10 @@ const talkCard = $("#talk-card"), talkOptions = $("#talk-options"), talkInput = 
 let askShown = null  // the open question's id
 function renderTalk(talk) {
   talkCard.hidden = !talk  // (null too from a worker older than this popup)
-  if (!talk) { askShown = null; return }
-  const q = talk.ask, said = q ?? talk.note
+  const q = talk?.ask ?? null
+  if ((q?.id ?? null) !== askShown) showQuestion(q)
+  if (!talk) return
+  const said = q ?? talk.note
   $("#talk-said").hidden = !said
   $("#talk-by").textContent = `${said?.by || "AI"}:`
   $("#talk-text").textContent = said?.text ?? ""
@@ -342,7 +344,8 @@ function renderTalk(talk) {
   const last = talk.last
   talkState.hidden = !last || !!q
   if (last) talkState.textContent = `You: ${last.text.slice(0, 80)}${last.text.length > 80 ? "…" : ""} · ${last.sent ? "the AI has it" : "the AI gets it with its next action; if it has stopped, write in your chat"}`
-  if ((q?.id ?? null) === askShown) return
+}
+function showQuestion(q) {
   askShown = q?.id ?? null
   talkOptions.hidden = !q
   talkOptions.replaceChildren(...(q ? [
