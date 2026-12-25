@@ -56,9 +56,12 @@ if (typeof WebSocket !== "function") die(`needs Node.js 22 or newer (this is ${p
 if (args[0] && !args[0].startsWith("-") && !["install", "status", "uninstall", "serve", "help"].includes(args[0])) die(`unknown command: ${args[0]} (see --help)`)
 if (["install", "status", "uninstall"].includes(args[0]) && process.getuid?.() === 0 && process.platform === "darwin") {
   // sudo on a Mac: set it up for a user, as a system daemon (a Mac nobody logs in to), in one command. Elsewhere root
-  // keeps the plain paths (a root-run `serve` on Linux still has status and uninstall).
+  // keeps the plain paths (a root-run `serve` on Linux still has status and uninstall). The user is always named:
+  // falling back to the admin's own account would put commands-without-asking on the admin's computer.
+  const user = opt("--user")
+  if (!user || user.startsWith("-")) die(`with sudo, name the user it runs as: sudo npx @agent-socket/shell@latest ${args[0]} --user <name>`)
   const { asAdmin } = await import("../lib/admin.mjs")
-  try { await asAdmin(args[0], { user: opt("--user") || process.env.SUDO_USER, relay: RELAY, relayArgs: opt("--relay") ? ["--relay", opt("--relay")] : [], pkg: PKG }) } catch (e) { die(e.message) }
+  try { await asAdmin(args[0], { user, relay: RELAY, relayArgs: opt("--relay") ? ["--relay", opt("--relay")] : [], pkg: PKG }) } catch (e) { die(e.message) }
   process.exit(process.exitCode ?? 0)
 }
 if (args.includes("--user")) die(`--user needs sudo: sudo npx @agent-socket/shell ${args[0] ?? "install"} --user ${opt("--user") ?? "<name>"}`)

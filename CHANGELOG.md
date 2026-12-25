@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.7.1
+
+Shell `@agent-socket/shell` 0.2.1 (SDK 0.4.0, extension 0.9.0 unchanged).
 
 - **Shell** (0.2.1): always on, on a Mac nobody logs in to (a Mac VM run for agents): `sudo npx @agent-socket/shell install --user <name>` sets it up in one command, as a system daemon that runs as `<name>` from boot. Root only puts the daemon in place; the files, updates and the link stay the user's. A plain `install` there prepares it and prints that command; until now it waited for a desktop login that never came. `uninstall --user` with sudo stops it and ends the link.
 

@@ -34,9 +34,10 @@ function keptRelay(home) {
     const relay = JSON.parse(fs.readFileSync(fd, "utf8")).relay
     if (typeof relay !== "string") return null
     // A URL and nothing more: http(s), no credentials, query or fragment (IPv6 hosts like http://[::1]:8787 too).
+    // Returned as saved, not re-serialized: serve resumes the kept session only for the exact same string.
     const u = new URL(relay)
-    if (!/^https?:$/.test(u.protocol) || u.username || u.password || u.search || u.hash) return null
-    return `${u.origin}${u.pathname.replace(/\/+$/, "")}`
+    if (!/^https?:$/.test(u.protocol) || u.username || u.password || u.search || u.hash || /[\s<>"'`]/.test(relay)) return null
+    return relay
   } catch { return null } finally { if (fd !== undefined) fs.closeSync(fd) }
 }
 
