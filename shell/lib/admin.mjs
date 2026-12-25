@@ -100,7 +100,9 @@ export async function asAdmin(cmd, { user, relay, relayArgs, pkg }) {
     let link = null
     for (let i = 0; i < 40 && !link; i++) {
       await sleep(i ? 1000 : 2000)
-      const found = /^Link: (\S+)/m.exec(asUser(["status"], true).stdout ?? "")?.[1]
+      // Connected, not just running: a reinstall's status shows the saved link before it reconnects.
+      const st = asUser(["status"], true).stdout ?? ""
+      const found = /^On · /m.test(st) ? /^Link: (\S+)/m.exec(st)?.[1] : undefined
       // The user's process printed it: keep it to a plain URL, nothing that could move the admin's terminal.
       if (found && /^https?:\/\/[\x21-\x7e]+$/.test(found)) link = found
     }
