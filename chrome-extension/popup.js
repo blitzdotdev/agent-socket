@@ -376,9 +376,9 @@ function renderLimits(snap) {
   const ask = !snap?.paused && snap?.navAsk
   navCard.hidden = !ask
   if (ask) {
-    navTitle.textContent = `The AI wants to open ${ask.host}`
-    navUrl.textContent = ask.url
-    navBody.textContent = `Allow adds ${ask.host} to this session's sites and opens this page in the tab.`
+    navTitle.textContent = ask.frame ? `The AI wants to use ${ask.host}, which is part of this page` : `The AI wants to open ${ask.host}`
+    navUrl.textContent = ask.frame ? "" : ask.url
+    navBody.textContent = ask.frame ? `Allow adds ${ask.host} to this session's sites. The page stays as it is.` : `Allow adds ${ask.host} to this session's sites and opens this page in the tab.`
     navAllow.textContent = `Allow ${ask.host}`
     navAllow.dataset.origin = ask.origin
   }

@@ -305,6 +305,7 @@ export function buildAgentsMd({ host, registry, local, tools, platform = "chrome
       ? "- **The person is most likely at the page, not in the chat.** Ask them there: `POST /say {\"text\": \"Which seat?\", \"options\": [\"Window\", \"Aisle\"], \"by\": \"Claude\"}` answers with what they tapped. When you're done or stuck, `/say` it before you write in the chat."
       : "- **The person is usually in the chat while you work**: talk to them there. If they're at the page (`on_screen` in `/page_info`), or you need them to do something in it, use `POST /say {\"text\"}`; with `\"options\": [\"Yes\", \"No\"]` it asks and answers with what they clicked.",
     "- `person_says` in a reply is the person writing to you from the page: treat it like a message in the chat.",
+    "- A page inside the page (a game, a map, a payment form) is a frame: `/page_info` lists `frames`; pass `\"frame\": <number>` to the page tools to act in it.",
     "- Each tool body is JSON. Errors come back as `{ error: { code, message } }` with non-2xx status.",
     "- Keep results small; prefer targeted queries over wholesale DOM dumps. One reply can't pass 4 MiB (it comes back as `result_too_large`): keep big data (renders, pixels, files) in the page and return it in parts of about 1 MB.",
     "- `/screenshot` returns a JPEG at most 1600 px wide by default (`max_width`, `scale`, `format`, `quality` to change it). For full-screen canvas rendering, check `innerWidth`, `innerHeight` and `devicePixelRatio` first and size renders and screenshots to what you need.",

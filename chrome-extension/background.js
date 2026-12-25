@@ -20,6 +20,7 @@ import { DEFAULT_REGISTRY_BASE, buildRegistryTools, fetchSiteProfile } from "./l
 import { TIMER_CHOICES, deadlineFor, originAllowed, originLabel, originOf, sessionMinutes, shortLeft, timeLeft } from "./lib/limits.js"
 import { createActivityStore, describeCall, eventSummary, levelOf, parseArgs, replyOf } from "./lib/activity.js"
 import { MESSAGE_SENDERS, SNAPSHOT_VERSION, senderAllowed, senderKind } from "./lib/messages.js"
+import { closedFrames, frameList, takeFrame, withFrame } from "./lib/frames.js"
 import { noteShows, takeNote, withNote } from "./lib/notes.js"
 import { ANSWERS_KEPT, ASKS_MAX, answer, canCarry, newTalk, openTasks, personSays, riding, withMessages } from "./lib/talk.js"
 import { pageForbidsCode } from "./lib/page-code.js"
@@ -219,7 +220,7 @@ const navRefusal = (ts) => (url) => {
 function navAskOf(ts) {
   const a = ts?.navAsk
   if (!a || Date.now() - a.at > NAV_ASK_MS || originAllowed(a.url, lock(ts))) return null
-  return { url: a.url, origin: a.origin, host: a.host }
+  return { url: a.url, origin: a.origin, host: a.host, frame: !!a.frame }
 }
 
 // Injection target for a tool call, pinned to the document whose origin was
@@ -230,6 +231,43 @@ const pinTab = (ts) => async (tabId) => {
   const [r] = await chrome.scripting.executeScript({ target: { tabId }, func: () => location.href })
   if (!originAllowed(r?.result, lock(ts))) throw Object.assign(new Error("origin_not_allowed"), { response: pausedResponse(ts, r?.result) })
   return { tabId, documentIds: [r.documentId] }
+}
+
+// ── pages embedded in the tab (lib/frames.js) ──────────────────────
+const usableFrame = (ts) => (origin) => originAllowed(origin, lock(ts))
+
+// pinTab for a call on a frame. One on a site the user hasn't allowed becomes
+// a request, like a refused /navigate, but nothing is opened.
+const pinFrame = (ts, frame) => async (tabId) => {
+  const [r] = await chrome.scripting.executeScript({ target: { tabId, frameIds: [frame] }, injectImmediately: true, func: () => ({ origin: self.origin }) }).catch(() => [])
+  const origin = r?.result?.origin
+  if (!origin) {
+    throw Object.assign(new Error("frame_not_found"), { response: { status: 404, body: { error: { code: "frame_not_found", message: `There is no frame ${frame} in the page that can be reached. Call /page_info for the current frames.` } } } })
+  }
+  if (!usableFrame(ts)(origin)) {
+    const o = originOf(origin), host = o ? originLabel(o) : "an embedded page"
+    if (o) {
+      ts.navAsk = { url: o, origin: o, host, at: Date.now(), frame: true }
+      void saveSession(ts)
+    }
+    throw Object.assign(new Error("frame_not_allowed"), { response: notAllowed(ts, `The embedded page is on ${host}, which the user hasn't allowed for this session. `
+      + (o ? `They now see "Allow ${host}" in the Agent Socket bar: ask them to tap it, then call again.` : "It can't be used."), host) })
+  }
+  return { tabId, documentIds: [r.documentId] }
+}
+
+async function framesOf(ts) {
+  const all = chrome.scripting.executeScript({
+    target: { tabId: ts.tabId, allFrames: true }, injectImmediately: true,
+    func: (safari) => ({
+      url: location.href, origin: self.origin, title: document.title, w: innerWidth, h: innerHeight,
+      embeds: safari ? [...document.querySelectorAll("iframe[src]")].map((f) => ({ src: f.src, w: f.offsetWidth, h: f.offsetHeight })) : [],
+    }),
+    args: [SAFARI],
+  }).catch(() => [])
+  // A frame that never answers mustn't hold up /page_info.
+  const results = await Promise.race([all, new Promise((r) => setTimeout(() => r([]), 1500))])
+  return [...frameList(results, usableFrame(ts)), ...closedFrames(results)]
 }
 
 // ── session timer ──────────────────────────────────────────────────
@@ -359,7 +397,10 @@ async function guarded(ts, t, ctx, call) {
   const tab = live(ts) ? await chrome.tabs.get(ts.tabId).catch(() => null) : null
   if (tab) call.host = hostOf(tab.url)
   if (!LOCK_EXEMPT.has(t.path) && tab && !originAllowed(tab.url, lock(ts))) return pausedResponse(ts, tab.url)
-  return t.handler(ctx)
+  const { frame, ctx: rest } = takeFrame(t, ctx)
+  if (frame === undefined) return { status: 400, body: { error: { code: "bad_input", message: "frame must be a frame number from /page_info" } } }
+  if (frame === null) return t.handler(rest)
+  return builtIns(ts, pinFrame(ts, frame), () => ({ frame })).find((x) => x.path === t.path).handler(rest)
 }
 
 // /say: a message by itself, or a question (with options, or a typed reply)
@@ -406,14 +447,20 @@ function sendAnswers(ts, answers = ts.talk.done) {
   }
 }
 
+const builtIns = (ts, pin, sessionInfo) => buildBaseTools({ getTabId: tabIdOf(ts), savePendingProfile: savePendingProfile(ts), pinTab: pin, navRefusal: navRefusal(ts), sessionInfo, say: sayOn(ts) })
+
 function baseTools(ts) {
   const getTabId = tabIdOf(ts)
-  const sessionInfo = () => ({
-    session_ends_at: ts.endsAt == null ? null : new Date(ts.endsAt).toISOString(),
-    allowed_origins: ts.anyOrigin ? "any" : ts.allowedOrigins,
-  })
+  const sessionInfo = async () => {
+    const frames = await framesOf(ts)
+    return {
+      ...(frames.length ? { frames } : {}),
+      session_ends_at: ts.endsAt == null ? null : new Date(ts.endsAt).toISOString(),
+      allowed_origins: ts.anyOrigin ? "any" : ts.allowedOrigins,
+    }
+  }
   return [
-    ...buildBaseTools({ getTabId, savePendingProfile: savePendingProfile(ts), pinTab: pinTab(ts), navRefusal: navRefusal(ts), sessionInfo, say: sayOn(ts) }),
+    ...builtIns(ts, pinTab(ts), sessionInfo).map(withFrame),
     ...buildRegistryTools({
       getBase: async () => ts.registryBase ?? await getRegistryBase(),
       getHostname: async () => {
@@ -446,7 +493,7 @@ async function computeToolSet(ts, host, registry) {
     local: local ? { host: local.host, count: merged.tools.filter((t) => t.source === "local").length } : null,
     total: tools.length,
   }
-  const key = JSON.stringify([agentsMd, tools.map(({ handler, takesNote, ...t }) => t), merged.tools.map((t) => t.code)])
+  const key = JSON.stringify([agentsMd, tools.map(({ handler, takesNote, takesFrame, ...t }) => t), merged.tools.map((t) => t.code)])
   return { tools, agentsMd, source, key }
 }
 
@@ -1176,9 +1223,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         ts.navAsk = null
         if (!ts.allowedOrigins.includes(ask.origin)) ts.allowedOrigins = [...ts.allowedOrigins, ask.origin]
         logEvent("origin_allowed", { host: ask.host, tab: ts.tabId })
-        void logSession(ts, "nav_allowed", { site: ask.host })
+        void logSession(ts, ask.frame ? "origin_allowed" : "nav_allowed", { site: ask.host })
         await saveSession(ts)
-        await chrome.tabs.update(ts.tabId, { url: ask.url })
+        if (!ask.frame) await chrome.tabs.update(ts.tabId, { url: ask.url })
         scheduleToolSwap(ts, 0)
         sendResponse({ ok: true })
       } else if (msg?.type === "dismiss_nav") {
