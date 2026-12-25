@@ -219,6 +219,14 @@ export default async function () {
     const b2 = `${RELAY_HTTP}/v1/t/${/\/v1\/t\/([^/]+)/.exec(l2)[1]}`
     a.equal(output(await run(b2, "echo late")), "late", "…and works once it is there, with a log it can't write")
 
+    // A Mac with nobody logged in: the system daemon's file (launchd itself needs a Mac and an admin).
+    const { plist } = await import(path.join(PKG, "lib", "service.mjs"))
+    const daemon = plist(RELAY_HTTP, true), agent = plist(RELAY_HTTP, false), me = os.userInfo().username
+    a.ok(daemon.includes(`<key>UserName</key><string>${me}</string>`) && daemon.includes(`<key>HOME</key><string>${os.homedir()}</string>`)
+      && daemon.includes(`<string>dev.agentsocket.shell.${me}</string>`) && /<key>RunAtLoad<\/key><true\/>/.test(daemon) && /<key>KeepAlive<\/key><true\/>/.test(daemon),
+      "the no-login daemon runs as this user, with its home, from boot", { daemon })
+    a.ok(!agent.includes("UserName") && agent.includes("<string>dev.agentsocket.shell</string>"), "the desktop agent's file is as before")
+
     // uninstall off a Mac (no launchd: the service is the person's own). Kept sessions never expire, so an uninstall
     // that can't reach the relay keeps what ends the link, and a later one ends it.
     if (process.platform !== "darwin") {

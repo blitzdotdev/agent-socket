@@ -37,6 +37,8 @@ npx @agent-socket/shell@latest status      # link, version, log
 npx @agent-socket/shell@latest uninstall   # stops it and ends the link
 ```
 
+**A Mac with nobody logged in** (a Mac VM run for agents): `install` sees that there is no desktop session and gets it ready as a system daemon that runs as you, from boot, with no login. An admin runs the one `sudo` command it prints, once; updates and the link need nothing more. `uninstall` asks the admin to remove the daemon first, then ends the link.
+
 **Commands then run as they arrive, and nobody is asked.** Whoever has the link can do anything you can do on that Mac, for as long as it is installed. Don't install it on a computer with accounts or files the agents shouldn't reach.
 
 - It starts when you log in, comes back after a crash, and checks npm for a new version every hour. It switches when no command is running (after a day of waiting, anyway), and goes back to the version before if the new one doesn't connect.

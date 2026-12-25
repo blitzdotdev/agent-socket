@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Shell** (0.2.1): always on, on a Mac with nobody logged in to the desktop (a Mac VM run for agents). `install` gets it ready as a system daemon that runs as the same user from boot, and prints the one `sudo` command an admin runs; until now it waited for a desktop login that never came. Updates and the link work as before. `status` says when the admin's step is missing; `uninstall` asks for the daemon to be removed first, then ends the link.
+
 ## 0.7.0
 
 SDK `@agent-socket/sdk` 0.4.0, shell `@agent-socket/shell` 0.2.0, Chrome extension 0.9.0, Blender add-on 0.1.0 (unchanged).
