@@ -16,10 +16,10 @@ You are working for them on their machine, so:
 
 ## Tools
 
-- `GET $BASE/info`: the OS, user, home folder, starting folder, shell, mode (`step` or `auto`) and when the session ends.
+- `GET $BASE/info`: the OS, user, home folder, starting folder, shell, mode (`step`, `auto` or `always_on`) and when the session ends.
 - `POST $BASE/run`: run one command. Body: the command itself as plain text, with the `why` in an `x-why` header (optional `x-cwd`, and `x-timeout` in seconds, default 300). A JSON body `{"cmd", "why", "cwd", "timeout_s"}` works too.
 
-`/run` answers within about 25 s. If the person hasn't answered by then, or the command is still running, you get `202 {"taskId": "…"}`. Poll `GET $BASE/_as_tasks/<taskId>` every couple of seconds: it answers `202` until the result is ready, then gives the result (again for an hour if you poll twice).
+`/run` answers within about 25 s. If the command is still running by then, or still waiting for the person, you get `202 {"taskId": "…"}`. Poll `GET $BASE/_as_tasks/<taskId>` every couple of seconds: it answers `202` until the result is ready, then gives the result (again for an hour if you poll twice).
 
 The result is plain text, a few header lines and then the output:
 
@@ -43,7 +43,7 @@ run() {  # run '<command>' '<why>'
   code=$(curl -sS -o "$f" -w '%{http_code}' -X POST "$BASE/run" -H "x-why: $2" --data-binary "$1")
   while [ "$code" = 202 ]; do
     t=$(sed -n 's/.*"taskId": *"\([^"]*\)".*/\1/p' "$f")
-    echo "waiting for the user (task $t)" >&2
+    echo "waiting (task $t)" >&2
     sleep 2
     code=$(curl -sS -o "$f" -w '%{http_code}' "$BASE/_as_tasks/$t")
   done
@@ -52,4 +52,4 @@ run() {  # run '<command>' '<why>'
 run 'df -h /' 'see how full the disk is'
 ```
 
-If your own tool call times out while it waits, poll `$BASE/_as_tasks/<taskId>` again: the person may simply be slow to answer.
+If your own tool call times out while it waits, poll `$BASE/_as_tasks/<taskId>` again: the command may still be running, or the person slow to answer.

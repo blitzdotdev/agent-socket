@@ -1,0 +1,207 @@
+// 91-shell-always-on — the shell that `install` sets up (shell/lib/launch.mjs, serve.mjs, update.mjs),
+// against the relay, with a stand-in for launchd (starts it again whenever it exits) and one for npm.
+// Covers: commands at once and with no terminal, the 202 path, the login shell; the same link after
+// kill -9, SIGTERM and a restart asked for; a lost command → 410; a second instance refused; updates:
+// a wrong checksum, a version that crashes, one that never connects (both go back), a good one (same
+// link); the session ended → a new link; the relay down at start; a log that can't be written.
+// Not covered here: launchd itself (install, status, uninstall), which needs a Mac.
+
+import { execFileSync, spawn, spawnSync } from "node:child_process"
+import crypto from "node:crypto"
+import fs from "node:fs"
+import http from "node:http"
+import net from "node:net"
+import os from "node:os"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
+import { Assert } from "../lib/assert.mjs"
+import { RELAY_HTTP } from "../lib/relay.mjs"
+import { endSession } from "../../sdk/dist/index.js"
+
+const PKG = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../shell")
+const VERSION = JSON.parse(fs.readFileSync(path.join(PKG, "package.json"), "utf8")).version
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+async function until(what, fn, ms = 20_000) {
+  const end = Date.now() + ms
+  for (;;) {
+    const v = await fn()
+    if (v) return v
+    if (Date.now() > end) throw new Error(`timed out: ${what}`)
+    await sleep(100)
+  }
+}
+
+// What `install` puts in the folder, and what launchd does with it.
+function machine(relay, env) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "as-on-"))
+  const dir = path.join(home, ".agent-socket", "shell")
+  fs.mkdirSync(path.join(dir, "versions"), { recursive: true })
+  fs.cpSync(PKG, path.join(dir, "versions", VERSION), { recursive: true })
+  fs.copyFileSync(path.join(PKG, "lib", "launch.mjs"), path.join(dir, "launch.mjs"))
+  fs.writeFileSync(path.join(dir, "state.json"), JSON.stringify({ current: VERSION, path: process.env.PATH }))
+  fs.writeFileSync(path.join(home, ".profile"), "export FROM_PROFILE=yes\n")
+  const m = { home, dir, starts: 0, child: null, stopped: false, errors: "" }
+  m.env = { ...process.env, HOME: home, SHELL: "/bin/sh", AGENT_SOCKET_SHELL_HOLD_MS: "1500", ...env }
+  m.start = () => {
+    m.starts++
+    m.child = spawn(process.execPath, [path.join(dir, "launch.mjs"), relay], { env: m.env, stdio: ["ignore", "ignore", "pipe"] })
+    m.child.stderr.on("data", (d) => { m.errors += d })
+    m.child.on("exit", () => { if (!m.stopped) setTimeout(m.start, 200) })
+  }
+  m.stop = () => { m.stopped = true; m.child?.kill("SIGKILL") }
+  m.read = (f) => { try { return JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")) } catch { return null } }
+  m.log = () => { try { return fs.readFileSync(path.join(dir, "shell.log"), "utf8") } catch { return "" } }
+  m.cli = (...args) => spawnSync(process.execPath, [path.join(PKG, "bin", "agent-socket-shell.mjs"), ...args], { env: m.env, encoding: "utf8", timeout: 10_000 })
+  m.restart = () => new Promise((res, rej) => { const c = net.connect(path.join(dir, "serve.sock"), () => c.write("restart\n")); c.on("data", () => {}); c.on("close", res); c.on("error", rej) })
+  return m
+}
+
+async function run(base, body, headers = {}) {
+  let r = await fetch(`${base}/run`, { method: "POST", body, headers })
+  let taskId = null
+  while (r.status === 202) { taskId = (await r.json()).taskId; await sleep(200); r = await fetch(`${base}/_as_tasks/${taskId}`) }
+  return { status: r.status, text: await r.text(), taskId }
+}
+const output = (r) => r.text.slice(r.text.indexOf("\n---\n") + 5).trim()
+const info = async (base) => { const r = await fetch(`${base}/info`); return r.status === 200 ? r.json() : null }
+
+export default async function () {
+  const a = new Assert("91-shell-always-on")
+
+  // npm's stand-in: `latest` is what the test sets it to.
+  let latest = null
+  const tarballs = new Map()
+  const npm = http.createServer((req, res) => {
+    if (req.url === "/@agent-socket%2fshell/latest" && latest) return res.end(JSON.stringify(latest))
+    const t = tarballs.get(req.url)
+    res.statusCode = t ? 200 : 404
+    res.end(t)
+  })
+  await new Promise((r) => npm.listen(0, "127.0.0.1", r))
+  const NPM = `http://127.0.0.1:${npm.address().port}`
+  const publish = (version, { bin, sum } = {}) => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "as-on-pkg-")), dir = path.join(tmp, "package")
+    fs.cpSync(PKG, dir, { recursive: true })
+    const pkg = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"))
+    fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ ...pkg, version }))
+    if (bin) fs.writeFileSync(path.join(dir, "bin", "agent-socket-shell.mjs"), bin)
+    execFileSync("tar", ["-czf", "p.tgz", "package"], { cwd: tmp })
+    const bytes = fs.readFileSync(path.join(tmp, "p.tgz"))
+    fs.rmSync(tmp, { recursive: true, force: true })
+    tarballs.set(`/${version}.tgz`, bytes)
+    latest = { version, engines: pkg.engines, dist: { tarball: `${NPM}/${version}.tgz`, integrity: sum ?? `sha512-${crypto.createHash("sha512").update(bytes).digest("base64")}` } }
+  }
+
+  const m = machine(RELAY_HTTP, { AGENT_SOCKET_SHELL_NPM: NPM, AGENT_SOCKET_SHELL_UPDATE_MS: "300", AGENT_SOCKET_SHELL_TRIAL_MS: "400" })   // three trials fit in the 3 s this relay holds a session
+  let late = null, proxy = null
+  try {
+    m.start()
+    const link = (await until("the link", () => m.read("session.json")?.link && m.read("session.json"))).link
+    const base = link.replace(/\/agents\.md$/, "")
+    const i = await info(base)
+    a.equal([i.mode, i.session_ends_at, i.client], ["always_on", null, `agent-socket shell ${VERSION}`], "GET /info: always on, no end")
+    const notes = await (await fetch(link)).text()
+    a.ok(/Nobody reads the commands first/.test(notes) && !/A person reads every command/.test(notes) && /## A helper for a shell sandbox/.test(notes), "agents.md says nobody reads the commands, and has the tools and the helper")
+    a.equal(fs.statSync(path.join(m.dir, "session.json")).mode & 0o777, 0o600, "session.json is the owner's only")
+
+    // At once: a quick command answers while a slow one runs.
+    const slow = run(base, "sleep 3; echo slow", { "x-why": "a long build" })
+    await until("the slow command running", async () => (await info(base)).running === 1)
+    const t0 = Date.now()
+    a.equal(output(await run(base, "echo quick")), "quick", "a second command runs at once")
+    a.ok(Date.now() - t0 < 1500, "…without waiting for the first", { ms: Date.now() - t0 })
+    const s = await slow
+    a.ok(s.taskId && output(s) === "slow", "the slow one comes back through its task", s)
+    a.equal(output(await run(base, "cat; echo end; echo $FROM_PROFILE; pwd")), `end\nyes\n${fs.realpathSync(m.home)}`, "no input to wait for, a login shell, in the home folder")
+    a.ok(/a long build\n\$ sleep 3; echo slow/.test(m.log()) && /#1 done · exit 0/.test(m.log()), "the log has the command, its why and how it ended")
+
+    const second = m.cli("serve", "--relay", RELAY_HTTP)
+    a.ok(second.status === 1 && /Already running/.test(second.stderr), "a second one refuses to start", { out: second.stderr })
+    a.ok(m.cli("status").stdout.includes(link), "status shows the link")
+
+    // The same link after every way of stopping. The command that was running is lost, and its agent hears so.
+    const r = await fetch(`${base}/run`, { method: "POST", body: "sleep 30" })
+    const { taskId } = await r.json()
+    for (const [how, stop] of [["kill -9", () => m.child.kill("SIGKILL")], ["SIGTERM", () => m.child.kill("SIGTERM")], ["a restart asked for", () => m.restart()]]) {
+      const { pid } = m.child
+      await stop()
+      await until(`back after ${how}`, async () => m.child.pid !== pid && await info(base))
+      a.equal(output(await run(base, "echo back")), "back", `the same link works after ${how}`)
+      if (how === "kill -9") a.equal((await fetch(`${base}/_as_tasks/${taskId}`)).status, 410, "the command that was lost → 410")
+    }
+    a.equal(m.read("session.json").link, link, "one link through all of it")
+
+    // Updates.
+    const client = async () => (await info(base))?.client
+    publish("99.0.0", { sum: "sha512-wrong" })
+    await m.restart()
+    await until("the checksum refused", () => /99\.0\.0: the download doesn't match npm's checksum/.test(m.log()))
+    a.ok(await client() === `agent-socket shell ${VERSION}` && !fs.existsSync(path.join(m.dir, "versions", "99.0.0")), "a wrong checksum: not used")
+
+    for (const [version, what, bin] of [["99.0.1", "crashes", "throw new Error('broken release')"], ["99.0.2", "never connects", "setInterval(() => {}, 1000)"]]) {
+      publish(version, { bin })
+      await m.restart()
+      await until(`back from ${version}`, async () => m.read("state.json")?.skip?.version === version && await client() === `agent-socket shell ${VERSION}`, 30_000)
+      a.pass(`a version that ${what}: back to the one before, same link`)
+      const { starts } = m
+      await sleep(1500)
+      a.equal(m.starts, starts, "…and it isn't tried again")
+    }
+
+    publish("99.0.3")
+    const busy = run(base, "sleep 4; echo survived")
+    await m.restart()
+    await sleep(1500)
+    a.equal(await client(), `agent-socket shell ${VERSION}`, "no switch while a command runs")
+    a.equal(output(await busy), "survived", "…which ends normally")
+    await until("the good version", async () => await client() === "agent-socket shell 99.0.3")
+    a.pass("a good version: running, same link")
+    await until("the trial over", () => !m.read("state.json").trial)
+    a.equal(fs.readdirSync(path.join(m.dir, "versions")).sort(), [VERSION, "99.0.3"].sort(), "only it and the one before are kept")
+
+    // The session ended for good: a new link, saved.
+    const { sessionId, secret } = m.read("session.json")
+    await endSession({ baseUrl: RELAY_HTTP, sessionId, secret })
+    const fresh = await until("a new link", () => m.read("session.json").link !== link && m.read("session.json").link)
+    a.equal(output(await run(fresh.replace(/\/agents\.md$/, ""), "echo new")), "new", "the session ended → a new link, saved")
+
+    // Installing the version that is still on trial, twice even, keeps the last good one to go back to.
+    const two = spawnSync(process.execPath, ["--input-type=module", "-e", `
+      import fs from "node:fs"; import { at, readJson, writeJson } from "${PKG}/lib/files.mjs"; import { switchTo } from "${PKG}/lib/update.mjs"
+      const place = (v) => fs.mkdirSync(at("versions", v), { recursive: true })
+      place("1.0.0"); writeJson("state.json", { current: "1.0.0" })
+      for (const v of ["2.0.0", "2.0.0"]) { place(v); switchTo(v) }
+      const a = readJson("state.json"); place("3.0.0"); switchTo("3.0.0")
+      console.log(JSON.stringify([a, readJson("state.json"), fs.readdirSync(at("versions")).sort()]))`], { env: { ...process.env, HOME: fs.mkdtempSync(path.join(m.home, "h-")) }, encoding: "utf8" })
+    const trial = { previous: "1.0.0", trial: { starts: 0 } }
+    a.equal(JSON.parse(two.stdout || "null"), [{ current: "2.0.0", ...trial }, { current: "3.0.0", ...trial }, ["1.0.0", "3.0.0"]], "a switch during a trial goes back to the version that worked", { stderr: two.stderr })
+
+    // The network not up at login, a log that can't be written, and no readable state.json.
+    const port = await new Promise((res) => { const x = net.createServer().listen(0, "127.0.0.1", () => { const p = x.address().port; x.close(() => res(p)) }) })
+    late = machine(`http://127.0.0.1:${port}`, { AGENT_SOCKET_SHELL_NPM: NPM, AGENT_SOCKET_SHELL_UPDATE_MS: "300" })
+    fs.mkdirSync(path.join(late.dir, "shell.log"))
+    fs.writeFileSync(path.join(late.dir, "state.json"), "")
+    late.start()
+    await sleep(1500)
+    a.ok(late.child.exitCode === null && late.starts === 1, "the relay unreachable at start: it stays and keeps trying")
+    publish("99.0.4")
+    late.child.kill("SIGKILL")
+    await until("an update without the relay", () => late.read("state.json")?.current === "99.0.4")
+    a.pass("it finds an update though it can't connect")
+    const target = new URL(RELAY_HTTP)
+    proxy = net.createServer((c) => { const u = net.connect(target.port, target.hostname); c.pipe(u).pipe(c); for (const x of [c, u]) x.on("error", () => { c.destroy(); u.destroy() }) }).listen(port, "127.0.0.1")
+    const l2 = await until("the late link", () => late.read("session.json")?.link)
+    const b2 = `${RELAY_HTTP}/v1/t/${/\/v1\/t\/([^/]+)/.exec(l2)[1]}`
+    a.equal(output(await run(b2, "echo late")), "late", "…and works once it is there, with a log it can't write")
+  } catch (e) {
+    e.message += `\n--- shell.log ---\n${m.log().slice(-2500)}\n--- stderr ---\n${m.errors.slice(-1500)}\n${late?.errors ?? ""}`
+    throw e
+  } finally {
+    m.stop()
+    late?.stop()
+    npm.close()
+    proxy?.close()
+    for (const x of [m, late]) if (x) fs.rmSync(x.home, { recursive: true, force: true, maxRetries: 3 })
+  }
+  return a
+}
