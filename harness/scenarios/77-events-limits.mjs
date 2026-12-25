@@ -82,8 +82,11 @@ export default async function () {
     a.equal(await page(sb, "b2"), 429, "…and so is a page event")
     // The retries of b1 and c1 come due together: whichever goes first takes the deliveries' last place this minute.
     const retried = await hooks.waitFor(() => sent("b1").length + sent("c1").length === 3, 10_000)
-    const polled = result(await ev(sb, "events/poll", { cursor }))
-    a.ok(retried && polled?.nextPollMs > 2000, "while agent requests are refused a retry still goes: deliveries have their own count", { b1: sent("b1").length, c1: sent("c1").length, polled })
+    const raw = await ev(sb, "events/poll", { cursor })
+    const polled = result(raw)
+    a.ok(retried && polled?.nextPollMs > 2000, "while agent requests are refused a retry still goes: deliveries have their own count", { b1: sent("b1").length, c1: sent("c1").length, polled,
+      // It failed twice on CI (12-20, 12-24) with no result: what came back instead, and when in the minute.
+      status: raw.status, raw: raw.json, second: new Date().getUTCSeconds() })
     const waiting = sent("b1").length === 1 ? "b1" : "c1"
     await sleep(2000)
     a.equal(sent(waiting).length, 1, "…the other waits: the relay's deliveries for this minute are spent")

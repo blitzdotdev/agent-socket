@@ -11,6 +11,8 @@ const DEFAULT_HEARTBEAT_INTERVAL_MS = 25_000;
 const DEFAULT_HEARTBEAT_TIMEOUT_MS = 50_000;
 // A resume's `tasks` and `calls`: the relay reads at most this many of each.
 const MAX_REPORTED = 100;
+// How long a socket may take to open before the attempt counts as failed.
+const WS_OPEN_TIMEOUT_MS = 15_000;
 // The relay refused a resume: wrong secret, or the session already ended.
 class ResumeRejected extends Error {
     closeCode;
@@ -528,7 +530,11 @@ class SessionImpl {
             const onOpen = () => { cleanup(); resolve(); };
             const onError = (e) => { cleanup(); reject(e instanceof Error ? e : new Error("ws failed to open")); };
             const onClose = () => onError(null);
+            // iOS Safari can leave a socket opened after a suspension in CONNECTING for
+            // good, with no event: without this the reconnect would never try again.
+            const timer = setTimeout(() => onError(new Error(`ws open timeout after ${WS_OPEN_TIMEOUT_MS}ms`)), WS_OPEN_TIMEOUT_MS);
             const cleanup = () => {
+                clearTimeout(timer);
                 ws.removeListener("open", onOpen);
                 ws.removeListener("error", onError);
                 ws.removeListener("close", onClose);

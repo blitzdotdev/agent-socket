@@ -178,3 +178,47 @@ a.link-danger { color: var(--err); }
 
 footer { margin-top: 4px; min-height: 18px; }
 #error-msg { color: var(--err); }
+
+/* iPhone and iPad (Safari build): the popup is a sheet, used with a finger. */
+html.ios body { width: auto; font-size: 16px; padding: 16px 16px calc(16px + env(safe-area-inset-bottom, 0px)); -webkit-text-size-adjust: 100%; }
+/* The link is what the user came for: right under the tab. */
+html.ios body { display: flex; flex-direction: column; }
+html.ios body > * { order: 2; }
+html.ios :is(header, #stale-card, #changed-card, #tab-card, #talk-card, #paused-card, #nav-card) { order: 0; }
+html.ios #link-card { order: 1; }
+html.ios .actions { flex: none; }
+/* Safari puts the name above the popup itself, in the phone's light or dark
+   style, so the popup follows that style too. */
+html.ios { color-scheme: light dark; }
+html.ios body { position: relative; }
+html.ios h1 { display: none; }
+html.ios header { position: absolute; right: 30px; top: 32px; margin: 0; }
+@media (prefers-color-scheme: light) {
+  html.ios {
+    --bg: #f2f2f7; --card: #fff; --fg: #1c1c1e; --muted: #67676c; --border: #dcdce1;
+    --ok: #1a8a34; --warn: #a35a00; --err: #d3222a; --paused: #4454c9; --accent: #e0005a;
+  }
+  html.ios :is(.url-row input, select, .profile-list pre) { background: #fff; }
+  html.ios :is(.warn-banner, .changed-banner) { background: #fff6e5; border-color: #e5b566; }
+  html.ios .paused-banner { background: #eef0ff; }
+  html.ios :is(.changed-banner, .paused-banner) button:not(.ghost) { color: #fff; }
+}
+html.ios section { padding: 12px 14px; border-radius: 10px; }
+html.ios .small, html.ios .profile-list, html.ios .warn-banner, html.ios .changed-banner .warn-body, html.ios details summary { font-size: 14px; }
+html.ios button { min-height: 44px; border-radius: 10px; }
+html.ios button.small { min-height: 40px; padding: 6px 12px; font-size: 14px; }
+html.ios button.tab-row { min-height: 0; border-radius: 0; }
+/* Under 16px Safari zooms the page when the field gets focus. */
+html.ios .url-row input, html.ios select { font-size: 16px; min-height: 40px; }
+html.ios .url-row { gap: 8px; }
+html.ios label.check { min-height: 40px; }
+html.ios label.check input { width: 20px; height: 20px; }
+html.ios .ellipsis, html.ios .tab-text .ellipsis { max-width: 100%; }
+html.ios a.link-danger { padding: 8px 0 8px 12px; }
+
+#talk-said { margin-bottom: 8px; font-size: 1.05em; overflow-wrap: anywhere; }
+#talk-by { color: var(--accent); }
+#talk-options { flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+#talk-options button { flex: 1 1 auto; overflow-wrap: anywhere; }
+#talk-state { margin-top: 6px; }
+#talk-options .skip { flex: 0 0 auto; }

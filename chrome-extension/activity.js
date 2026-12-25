@@ -52,7 +52,8 @@ function entryNode(e) {
     el("span", { class: "host", title: e.host ?? "", text: e.host || "" }),
     el("span", { class: "tool", text: isCall ? e.tool : "session" }),
     el("span", { class: "summary", title: [e.summary, e.message].filter(Boolean).join("\n") },
-      e.summary ?? "", e.error ? el("span", { class: "err-code", text: ` · ${e.error}` }) : null),
+      e.summary ?? "", e.error ? el("span", { class: "err-code", text: ` · ${e.error}` }) : null,
+      e.note ? el("div", { class: "muted note", text: `${e.by ? `${e.by}: ` : ""}“${e.note}”` }) : null),
     isCall ? el("span", { class: `st ${statusClass(e.status)}`, title: e.error ?? "", text: String(e.status) }) : el("span"),
     el("span", { class: "ms", text: isCall ? duration(e.ms) : "" }),
     del)

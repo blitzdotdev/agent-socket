@@ -85,6 +85,8 @@ function startRelay() {
   return {
     child,
     log: logFile,
+    pause: () => process.kill(-child.pid, "SIGSTOP"),
+    resume: () => process.kill(-child.pid, "SIGCONT"),
     stop: () => new Promise((resolve) => {
       child.__stopped = true
       child.on("exit", () => resolve())
@@ -177,6 +179,11 @@ function startStatic() {
     const ct = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json" }[ext] ?? "application/octet-stream"
     // ?csp: a page whose CSP forbids eval (new Function), like x.com or GitHub.
     const csp = url.searchParams.has("csp") ? { "content-security-policy": "script-src 'self' 'unsafe-inline'" } : {}
+    // ?frames: two pages inside the page, one of the same site's subdomain, and one too small to matter.
+    if (url.searchParams.has("frames")) {
+      body = `<!doctype html><title>Framed</title><h1>Outside</h1><iframe src="http://${SITE_HOST}:${STATIC_PORT}/test-page.html?inner" width=400 height=300></iframe>
+        <iframe src="http://sub.${SITE_HOST}:${STATIC_PORT}/test-page.html?inner" width=400 height=300></iframe><iframe src="http://${OTHER_HOST}:${STATIC_PORT}/test-page.html" width=1 height=1></iframe>`
+    }
     // ?spin=<ms>: the page's main thread is busy for that long right after load.
     const spin = parseInt(url.searchParams.get("spin") ?? "", 10)
     if (spin > 0 && ext === ".html") {
@@ -207,7 +214,7 @@ async function launchChrome(extDir) {
       `--load-extension=${extDir}`,
       `--user-data-dir=${userDataDir}`,
       "--window-size=1280,900",
-      `--host-resolver-rules=MAP ${SITE_HOST} 127.0.0.1, MAP ${GENERIC_SITE_HOST} 127.0.0.1, MAP ${OTHER_HOST} 127.0.0.1`,
+      `--host-resolver-rules=MAP ${SITE_HOST} 127.0.0.1, MAP *.${SITE_HOST} 127.0.0.1, MAP ${GENERIC_SITE_HOST} 127.0.0.1, MAP ${OTHER_HOST} 127.0.0.1`,
     ],
     defaultViewport: null,
   })
@@ -350,7 +357,7 @@ async function main() {
       if (!/registry_search[\s\S]*save_site_profile[\s\S]*Keep[\s\S]*registry_submit/.test(t)) throw new Error("missing workflow")
     })
 
-    const BASE_PATHS = ["/eval", "/page_info", "/dom_query", "/click", "/fill", "/wait_for", "/navigate", "/scroll",
+    const BASE_PATHS = ["/say", "/eval", "/page_info", "/dom_query", "/click", "/fill", "/wait_for", "/navigate", "/scroll",
       "/get_text", "/get_html", "/screenshot", "/save_site_profile", "/registry_search", "/registry_get", "/registry_submit"]
     const toolPaths = async (base) => (await (await fetch(`${base}/tools.json`)).json()).tools.map((t) => t.path)
     const sameSet = (a, b) => [...a].sort().join(",") === [...b].sort().join(",")
@@ -1874,6 +1881,8 @@ async function main() {
       const yId = await tabIdOf(y)
       const ry = await sendToSW(popupPage, { type: "connect", tabId: yId })
       await testPage.bringToFront()
+      // The registry's late answer saves the record once more: only then can it be moved.
+      await waitFor(() => popupPage.evaluate(async (id) => (await chrome.storage.session.get(`as_session:${id}`))[`as_session:${id}`]?.registry?.status !== "loading", yId), 10000)
       // As if the record had been saved under a tab id that no longer exists.
       await popupPage.evaluate(async (id) => {
         const v = (await chrome.storage.session.get(`as_session:${id}`))[`as_session:${id}`]
@@ -1961,6 +1970,144 @@ async function main() {
       await waitFor(async () => (await callAt(baseOf(rc.url), "/eval", { code: "return 1" })).json?.value === 1, 10000)
     })
 
+    // ── talking in the tab (lib/notes.js, lib/talk.js) ─────────────────
+    const taskAt = async (base, id) => { const r = await fetch(`${base}/_as_tasks/${id}`); return { status: r.status, json: await r.json() } }
+    const barSays = async (page) => (await pillHtml(page)).match(/<b>([^<]*)<\/b><b>:<\/b> <span>([^<]*)/)?.slice(1).join(": ") ?? null
+
+    await step("a call's note shows in the bar under the name sent with it; the tool never gets it", async () => {
+      const base = baseOf((await sendToSW(popupPage, { type: "connect", tabId: tabA })).url)
+      const r = await callAt(base, "/dom_query", { selector: "#counter", note: "Looking for the counter", by: "Claude" })
+      if (r.status !== 200 || r.json.total !== 1) throw new Error(JSON.stringify(r))
+      await waitFor(async () => (await barSays(testPage)) === "Claude: Looking for the counter")
+      await callAt(base, "/page_info", { note: "Me too" })  // another agent, no name: nothing is remembered
+      await waitFor(async () => (await barSays(testPage)) === "AI: Me too")
+      const said = await callAt(base, "/say", { text: "<b>Done</b>", by: "Agent Socket" })
+      if (said.json?.shown !== true) throw new Error(JSON.stringify(said))
+      await waitFor(async () => (await barSays(testPage)) === "AI: &lt;b&gt;Done&lt;/b&gt;")
+    })
+
+    await step("a question stays open across a worker restart; the answer is the call's result", async () => {
+      const base = baseOf((await snapOf(tabA)).url)
+      const q = await callAt(base, "/say", { text: "Which seat?", options: ["Window", "Aisle"], by: "Claude" })
+      if (q.status !== 202) throw new Error(JSON.stringify(q))
+      await waitFor(async () => /<button type="button">Aisle<\/button>/.test(await pillHtml(testPage)))
+      await restartWorker()
+      await waitFor(async () => (await callAt(base, "/page_info")).status === 200, 15000)
+      const open = await taskAt(base, q.json.taskId)
+      if (open.status !== 202) throw new Error(`after the restart: ${JSON.stringify(open)}`)
+      const id = (await snapOf(tabA)).talk.ask.id
+      if ((await sendToSW(popupPage, { type: "answer", tabId: tabA, id, index: 9 })).ok) throw new Error("took an option that isn't there")
+      if (!(await sendToSW(popupPage, { type: "answer", tabId: tabA, id, index: 1 })).ok) throw new Error("answer refused")
+      await waitFor(async () => { const r = await taskAt(base, q.json.taskId); return r.status === 200 && r.json.answer === "Aisle" })
+      if ((await callAt(base, "/say", { text: "x", options: ["one"] })).status !== 400) throw new Error("one option taken")
+    })
+
+    await step("a click on an option the page has hidden doesn't answer; one the person sees does", async () => {
+      const base = baseOf((await snapOf(tabA)).url)
+      await testPage.bringToFront()
+      const q = await callAt(base, "/say", { text: "Buy it?", options: ["Yes, buy", "No"] })
+      const option = async () => {
+        const { cdp, pill } = await pillNodes(testPage)
+        const find = (n) => n.nodeName === "BUTTON" && n.children?.[0]?.nodeValue === "Yes, buy" ? n : (n.children ?? []).map(find).find(Boolean)
+        const b = pill && find(pill)
+        return b ? center(cdp, b) : null
+      }
+      await waitFor(async () => !!(await option()))
+      await sleep(900)
+      const host = (css) => testPage.evaluate((v) => { const s = document.querySelector("agent-socket-indicator").style; v ? s.setProperty("opacity", "0", "important") : s.removeProperty("opacity") }, css)
+      await host(true)
+      await sleep(500)
+      const at = await option()
+      await testPage.mouse.click(at.x, at.y)
+      await sleep(500)
+      if ((await taskAt(base, q.json.taskId)).status !== 202) throw new Error("answered by a click on an invisible button")
+      await host(false)
+      await testPage.bringToFront()
+      await sleep(700)
+      const now = await option()
+      await testPage.mouse.click(now.x, now.y)
+      await waitFor(async () => (await taskAt(base, q.json.taskId)).json.answer === "Yes, buy")
+    })
+
+    await step("an answer given while the relay can't be reached isn't lost when the worker restarts", async () => {
+      const base = baseOf((await snapOf(tabA)).url)
+      const q = await callAt(base, "/say", { text: "Which day?", options: ["Friday", "Sunday"] })
+      const id = (await snapOf(tabA)).talk.ask.id
+      const sessionId = (await snapOf(tabA)).sessionId
+      // Frozen, the relay takes no reconnect: the answer can't have been sent before the restart.
+      await fetch(`${RELAY_BASE}/_debug/kill-ws/${sessionId}`, { method: "POST" })
+      relay.pause()
+      try {
+        await waitFor(async () => (await snapOf(tabA)).status !== "connected")
+        if (!(await sendToSW(popupPage, { type: "answer", tabId: tabA, id, index: 0 })).ok) throw new Error("answer refused")
+        await restartWorker()
+      } finally { relay.resume() }
+      await waitFor(async () => { const r = await taskAt(base, q.json.taskId); return r.status === 200 && r.json.answer === "Friday" }, 15000)
+    })
+
+    await step("typed in the popup: an answer, and a message that comes with the next reply", async () => {
+      const base = baseOf((await snapOf(tabA)).url)
+      const q = await callAt(base, "/say", { text: "What is it for?", wait: true })
+      await testPage.bringToFront()
+      await waitFor(() => popupPage.evaluate(() => document.querySelector("#talk-text").textContent === "What is it for?"))
+      const type = (text) => popupPage.evaluate((v) => { document.querySelector("#talk-input").value = v; document.querySelector("#talk-form").requestSubmit() }, text)
+      await type("A school visit")
+      await waitFor(async () => (await taskAt(base, q.json.taskId)).json.answer === "A school visit")
+      await waitFor(() => popupPage.evaluate(() => document.querySelector("#talk-input").placeholder === "Write to the AI"))
+      await type("Use my work email")
+      await waitFor(async () => (await snapOf(tabA)).talk.last?.text === "Use my work email")
+      const r = await callAt(base, "/get_text", { selector: "#counter" })
+      if (r.json.person_says?.[0]?.text !== "Use my work email") throw new Error(JSON.stringify(r.json))
+      const lines = eventsOf(await actEntries(), "person_said").map((e) => e.summary)
+      for (const want of ["You: Aisle", "You: A school visit", "You: Use my work email"]) if (!lines.includes(want)) throw new Error(`log: ${lines}`)
+    })
+
+    await step("Tool + result only: the log keeps no note, message or answer", async () => {
+      const base = baseOf((await snapOf(tabA)).url)
+      await popupPage.evaluate(() => chrome.storage.local.set({ activity_level: "minimal" }))
+      await callAt(base, "/page_info", { note: "PRIVATE-1", by: "Claude" })
+      await callAt(base, "/say", { text: "PRIVATE-2" })
+      await sendToSW(popupPage, { type: "person_say", tabId: tabA, text: "PRIVATE-3" })
+      await waitFor(async () => eventsOf(await actEntries(), "person_said").some((e) => e.summary === "You wrote to the AI"))
+      await popupPage.evaluate(() => chrome.storage.local.set({ activity_level: "summary" }))
+      if (/PRIVATE/.test(JSON.stringify(await actEntries()))) throw new Error("the text was kept")
+    })
+
+    await step("Stop takes an open question's buttons out of an open popup", async () => {
+      const base = baseOf((await snapOf(tabA)).url)
+      const buttons = () => popupPage.evaluate(() => document.querySelectorAll("#talk-options button").length)
+      await testPage.bringToFront()
+      await callAt(base, "/say", { text: "Go on?", options: ["Yes", "No"] })
+      await waitFor(async () => (await buttons()) === 3)
+      await sendToSW(popupPage, { type: "disconnect", tabId: tabA })
+      await waitFor(async () => (await buttons()) === 0)
+    })
+
+    await step("frames: a page inside the page is used by its number, and only on an allowed site", async () => {
+      const f = await browser.newPage()
+      await f.goto(`${testUrl}?frames`, { waitUntil: "load" })
+      const fId = await tabIdOf(f)
+      const base = baseOf((await sendToSW(popupPage, { type: "connect", tabId: fId })).url)
+      let info
+      await waitFor(async () => (info = (await callAt(base, "/page_info")).json).frames?.length === 2)
+      const own = info.frames.find((x) => x.usable), sub = info.frames.find((x) => !x.usable)
+      // A subdomain is another site to the lock, as for the tab; only its origin is told.
+      if (!own?.url.endsWith("?inner") || sub?.url !== `http://sub.${SITE_HOST}:${STATIC_PORT}` || "title" in sub) throw new Error(JSON.stringify(info.frames))
+      if ((await callAt(base, "/dom_query", { selector: "#counter" })).json.total !== 0) throw new Error("the page itself has no counter")
+      const inOwn = await callAt(base, "/eval", { frame: own.frame, code: "return location.search + document.querySelectorAll('#counter').length" })
+      if (inOwn.json?.value !== "?inner1") throw new Error(JSON.stringify(inOwn))
+      const before = f.url()
+      const no = await callAt(base, "/dom_query", { selector: "#counter", frame: sub.frame })
+      if (no.status !== 403 || no.json.error.code !== "origin_not_allowed") throw new Error(JSON.stringify(no))
+      await waitFor(async () => (await pillHtml(f)).includes(`AI wants to use sub.${SITE_HOST}:${STATIC_PORT} in this page`))
+      await sendToSW(popupPage, { type: "allow_nav", tabId: fId, origin: sub.url })
+      const yes = await callAt(base, "/dom_query", { selector: "#counter", frame: sub.frame })
+      if (yes.json?.total !== 1 || f.url() !== before) throw new Error(`${JSON.stringify(yes)} ${f.url()}`)
+      if ((await callAt(base, "/click", { selector: "a", frame: 999999 })).json.error.code !== "frame_not_found") throw new Error("a frame that isn't there")
+      if ((await callAt(base, "/click", { selector: "a", frame: "x" })).status !== 400) throw new Error("not a number")
+      await f.close()
+    })
+
     await step("edge: site access turned off ends every session, with the reason", async () => {
       const r1 = await sendToSW(popupPage, { type: "connect", tabId: tabA })
       const r2 = await sendToSW(popupPage, { type: "connect", tabId: cspId })
@@ -1968,7 +2115,7 @@ async function main() {
       await d.goto(`chrome://extensions/?id=${extId}`)
       await sleep(1000)
       await d.evaluate(() => {
-        const find = (n) => n && (n.id === "hostAccess" ? n : [...(n.children ?? []), ...(n.shadowRoot ? [n.shadowRoot] : [])].map(find).find(Boolean))
+        const find = (n) => n && (n.id === "hostAccess" || n.id === "newHostAccess" ? n : [...(n.children ?? []), ...(n.shadowRoot ? [n.shadowRoot] : [])].map(find).find(Boolean))
         const sel = find(document.documentElement)
         sel.value = "ON_CLICK"
         sel.dispatchEvent(new Event("change", { bubbles: true }))

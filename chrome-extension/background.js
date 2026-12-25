@@ -20,6 +20,12 @@ import { DEFAULT_REGISTRY_BASE, buildRegistryTools, fetchSiteProfile } from "./l
 import { TIMER_CHOICES, deadlineFor, originAllowed, originLabel, originOf, sessionMinutes, shortLeft, timeLeft } from "./lib/limits.js"
 import { createActivityStore, describeCall, eventSummary, levelOf, parseArgs, replyOf } from "./lib/activity.js"
 import { MESSAGE_SENDERS, SNAPSHOT_VERSION, senderAllowed, senderKind } from "./lib/messages.js"
+import { closedFrames, frameList, takeFrame, withFrame } from "./lib/frames.js"
+import { noteShows, takeNote, withNote } from "./lib/notes.js"
+import { ANSWERS_KEPT, ASKS_MAX, answer, canCarry, newTalk, openTasks, personSays, riding, withMessages } from "./lib/talk.js"
+import { pageForbidsCode } from "./lib/page-code.js"
+import { STORE } from "./lib/target.js"
+import { IOS, NO_ACCESS, PRODUCT, SAFARI, canReach } from "./lib/platform.js"
 
 // ── state ──────────────────────────────────────────────────────────
 // One tab session per connected tab (tabId → newTabSession()). Each has its
@@ -46,6 +52,8 @@ function newTabSession(tabId) {
     toolsKey: null,        // fingerprint of the registered tool set, to skip no-op updates
     toolsHost: null,       // host (with port) whose site tools are loaded
     toolCallAt: null,      // the relay serves agents.md/tools.json itself; tool calls are our only sign of the AI
+    note: null,            // { text, by, at, stays }: what an AI last said it is doing, and its name or null (lib/notes.js)
+    talk: newTalk(),       // what the person wrote back, and open questions (lib/talk.js)
     toolName: null,        // the tool of that call, for the pill ("last: click 2m ago")
     // Set when the link changed after the user already had one (the relay
     // refused a resume, so the SDK opened a new session with a new link):
@@ -62,6 +70,7 @@ function newTabSession(tabId) {
     sessionIds: [],        // relay session ids this tab has had (a changed link adds one), for its activity
     held: null,            // saved session the relay is holding while we wait to resume it
     resumeRetry: null,     // { timer, attempt }: pending retry of that resume
+    reconnectNow: null,    // while the SDK waits out its backoff: skip the wait (see wake)
     swapTimer: null,
     toolsChain: Promise.resolve(),
   }
@@ -75,8 +84,10 @@ const noteSessionId = (ts, id) => { if (id && !ts.sessionIds.includes(id)) ts.se
 
 // Default relay base. Overridable in the popup via chrome.storage.local.relay_base.
 const DEFAULT_BASE = "https://agentsocket.dev"
-// Requested from the popup on Connect (a user gesture), not at install.
-const SITE_ACCESS = { origins: ["<all_urls>"] }
+const PLATFORM = !SAFARI ? "chrome" : IOS ? "safari-ios" : "safari-mac"
+// Safari suspends the extension with the page (iPhone: seconds after leaving
+// Safari) and the socket is often dead on return, so a dead one must show fast.
+const HEARTBEAT = SAFARI ? { heartbeatIntervalMs: 10_000, heartbeatTimeoutMs: 8_000 } : {}
 
 // ── connection diagnostics ─────────────────────────────────────────
 // The last few connection events, shown in the popup's Settings to debug
@@ -98,11 +109,11 @@ logEvent("worker_start")
 const activity = createActivityStore(chrome.storage.local)
 const PRUNE_ALARM = "as-activity-prune"
 
-async function logCall(t, ctx, call, at, result, error) {
+async function logCall(t, ctx, call, at, result, error, note, by) {
   try {
     const level = levelOf((await chrome.storage.local.get("activity_level")).activity_level)
     const d = describeCall({ method: ctx?.method ?? t.method ?? "POST", path: t.path, args: parseArgs(ctx?.body), result, error, level })
-    await activity.add({ kind: "call", at, ms: Date.now() - at, session: call.session, host: call.host, level, ...d })
+    await activity.add({ kind: "call", at, ms: Date.now() - at, session: call.session, host: call.host, level, ...d, ...(note && level !== "minimal" ? { note, ...(by ? { by } : {}) } : {}) })
   } catch (e) { console.warn("[as-ext] activity log write failed:", e?.message ?? e) }
 }
 
@@ -137,7 +148,7 @@ async function frontTab() {
 }
 
 // ── /eval on CSP-strict pages ─────────────────────────────────────
-// Without chrome.userScripts, page code runs through new Function(), which a
+// Without chrome.userScripts, page code runs through lib/page-code.js, which a
 // page's Content Security Policy can forbid. The popup warns about it only
 // for a connected tab whose page does forbid it: probed once per document
 // (cleared when the tab starts loading another), or learned from a real
@@ -153,12 +164,7 @@ async function evalBlockedOn(tabId, recheck = false) {
   if (!tab || !originAllowed(tab.url, lock(ts))) return false
   let blocked = false
   try {
-    const [r] = await chrome.scripting.executeScript({
-      target: { tabId },
-      world: "MAIN",
-      func: () => { try { return new Function("return 1")() === 1 } catch { return false } },
-    })
-    blocked = r?.result === false
+    blocked = await pageForbidsCode(tabId)
   } catch {}  // can't probe this page (chrome://, no access): don't claim it's blocked
   evalBlocked.set(tabId, blocked)
   return blocked
@@ -169,7 +175,7 @@ async function evalBlockedOn(tabId, recheck = false) {
 // checked on every call (links the AI clicked, redirects, /eval `location=`,
 // the user browsing all land here). The registry tools don't touch the page,
 // so they stay usable while paused.
-const LOCK_EXEMPT = new Set(["/registry_search", "/registry_get", "/registry_submit"])
+const LOCK_EXEMPT = new Set(["/say", "/registry_search", "/registry_get", "/registry_submit"])
 const lock = (ts) => ({ origins: ts.allowedOrigins, any: ts.anyOrigin })
 const allowedLabel = (ts) => ts.allowedOrigins.length === 1 ? originLabel(ts.allowedOrigins[0]) : ts.allowedOrigins.length ? "the allowed sites" : null
 
@@ -214,7 +220,7 @@ const navRefusal = (ts) => (url) => {
 function navAskOf(ts) {
   const a = ts?.navAsk
   if (!a || Date.now() - a.at > NAV_ASK_MS || originAllowed(a.url, lock(ts))) return null
-  return { url: a.url, origin: a.origin, host: a.host }
+  return { url: a.url, origin: a.origin, host: a.host, frame: !!a.frame }
 }
 
 // Injection target for a tool call, pinned to the document whose origin was
@@ -225,6 +231,43 @@ const pinTab = (ts) => async (tabId) => {
   const [r] = await chrome.scripting.executeScript({ target: { tabId }, func: () => location.href })
   if (!originAllowed(r?.result, lock(ts))) throw Object.assign(new Error("origin_not_allowed"), { response: pausedResponse(ts, r?.result) })
   return { tabId, documentIds: [r.documentId] }
+}
+
+// ── pages embedded in the tab (lib/frames.js) ──────────────────────
+const usableFrame = (ts) => (origin) => originAllowed(origin, lock(ts))
+
+// pinTab for a call on a frame. One on a site the user hasn't allowed becomes
+// a request, like a refused /navigate, but nothing is opened.
+const pinFrame = (ts, frame) => async (tabId) => {
+  const [r] = await chrome.scripting.executeScript({ target: { tabId, frameIds: [frame] }, injectImmediately: true, func: () => ({ origin: self.origin }) }).catch(() => [])
+  const origin = r?.result?.origin
+  if (!origin) {
+    throw Object.assign(new Error("frame_not_found"), { response: { status: 404, body: { error: { code: "frame_not_found", message: `There is no frame ${frame} in the page that can be reached. Call /page_info for the current frames.` } } } })
+  }
+  if (!usableFrame(ts)(origin)) {
+    const o = originOf(origin), host = o ? originLabel(o) : "an embedded page"
+    if (o) {
+      ts.navAsk = { url: o, origin: o, host, at: Date.now(), frame: true }
+      void saveSession(ts)
+    }
+    throw Object.assign(new Error("frame_not_allowed"), { response: notAllowed(ts, `The embedded page is on ${host}, which the user hasn't allowed for this session. `
+      + (o ? `They now see "Allow ${host}" in the Agent Socket bar: ask them to tap it, then call again.` : "It can't be used."), host) })
+  }
+  return { tabId, documentIds: [r.documentId] }
+}
+
+async function framesOf(ts) {
+  const all = chrome.scripting.executeScript({
+    target: { tabId: ts.tabId, allFrames: true }, injectImmediately: true,
+    func: (safari) => ({
+      url: location.href, origin: self.origin, title: document.title, w: innerWidth, h: innerHeight,
+      embeds: safari ? [...document.querySelectorAll("iframe[src]")].map((f) => ({ src: f.src, w: f.offsetWidth, h: f.offsetHeight })) : [],
+    }),
+    args: [SAFARI],
+  }).catch(() => [])
+  // A frame that never answers mustn't hold up /page_info.
+  const results = await Promise.race([all, new Promise((r) => setTimeout(() => r([]), 1500))])
+  return [...frameList(results, usableFrame(ts)), ...closedFrames(results)]
 }
 
 // ── session timer ──────────────────────────────────────────────────
@@ -314,20 +357,33 @@ const summarize = (p, withTools) => ({
 
 // Every tool call: refused if the timer ran out or the tab is off the allowed
 // sites, then run; either way written to the activity log.
-const track = (ts) => (t) => ({ ...t, handler: async (ctx) => {
+const track = (ts) => (t) => ({ ...t, handler: async (sent) => {
   const at = Date.now()
+  const { note, by, ctx } = takeNote(t, sent)
+  if (note && live(ts) && !expired(ts)) showNote(ts, note, by)
   const call = { session: sessionIdOf(ts), host: ts.toolsHost ?? "" }
   let result
   try {
     result = await guarded(ts, t, ctx, call)
   } catch (e) {
-    await logCall(t, ctx, call, at, undefined, e)
+    await logCall(t, ctx, call, at, undefined, e, note, by)
     throw e
   }
-  await logCall(t, ctx, call, at, result)
+  await logCall(t, ctx, call, at, result, undefined, note, by)
   if (replyOf(result).body?.error?.code === "csp_blocked_enable_user_scripts") evalBlocked.set(ts.tabId, true)
-  return result
+  if (!canCarry(result)) return result
+  const messages = riding(ts.talk, Date.now())
+  if (messages.length) void saveSession(ts)  // which of them have been sent
+  return withMessages(result, messages)
 } })
+
+// Shown by the bar, which the message makes redraw at once.
+function showNote(ts, text, by, stays = false) {
+  ts.note = { text, by, at: Date.now(), stays }
+  redrawPill(ts)
+}
+const redrawPill = (ts) => void chrome.tabs.sendMessage(ts.tabId, { type: "as_pill_refresh" }).catch(() => {})
+const noteOf = (ts) => ts?.note && noteShows(ts.note, ts.toolCallAt, Date.now()) ? { text: ts.note.text, by: ts.note.by } : null
 
 async function guarded(ts, t, ctx, call) {
   if (expired(ts)) {
@@ -341,17 +397,70 @@ async function guarded(ts, t, ctx, call) {
   const tab = live(ts) ? await chrome.tabs.get(ts.tabId).catch(() => null) : null
   if (tab) call.host = hostOf(tab.url)
   if (!LOCK_EXEMPT.has(t.path) && tab && !originAllowed(tab.url, lock(ts))) return pausedResponse(ts, tab.url)
-  return t.handler(ctx)
+  const { frame, ctx: rest } = takeFrame(t, ctx)
+  if (frame === undefined) return { status: 400, body: { error: { code: "bad_input", message: "frame must be a frame number from /page_info" } } }
+  if (frame === null) return t.handler(rest)
+  return builtIns(ts, pinFrame(ts, frame), () => ({ frame })).find((x) => x.path === t.path).handler(rest)
 }
+
+// /say: a message by itself, or a question (with options, or a typed reply)
+// whose answer comes as the task's result. On a site the user hasn't allowed,
+// the bar only says that the AI is paused.
+const sayOn = (ts) => async (text, by, question) => {
+  const tab = await chrome.tabs.get(ts.tabId).catch(() => null)
+  if (!tab || pauseInfo(ts, tab.url)) return { shown: false, reason: "the tab is on a site the user hasn't allowed" }
+  if (!question) {
+    showNote(ts, text, by, true)
+    return { shown: true, text }
+  }
+  if (ts.talk.asks.length >= ASKS_MAX) return { status: 429, body: { error: { code: "too_many_questions", message: `${ASKS_MAX} questions are already waiting for the person.` } } }
+  const id = `say_${crypto.randomUUID()}`
+  ts.talk.asks.push({ id, text, by, options: question.options, at: Date.now() })
+  await saveSession(ts)
+  redrawPill(ts)
+  return { status: 202, taskId: id }
+}
+
+// The person's reply, sent as the question's result: now, or once the session is back.
+function finishAsk(ts, id, reply) {
+  const body = answer(ts.talk, id, reply, Date.now())
+  if (!body) return false
+  ts.talk.done = [...ts.talk.done, { id, body }].slice(-ANSWERS_KEPT)
+  sendAnswers(ts, [ts.talk.done.at(-1)])
+  void logPersonSaid(ts, body.answer)
+  void saveSession(ts)
+  redrawPill(ts)
+  return true
+}
+// "Tool + result only" keeps no text, the person's own included.
+async function logPersonSaid(ts, text) {
+  const minimal = levelOf((await chrome.storage.local.get("activity_level")).activity_level) === "minimal"
+  await logSession(ts, "person_said", minimal ? { hidden: true } : { text: text?.slice(0, 200) })
+}
+// An answer stays saved after it is sent: the SDK holds it only in memory until
+// the relay has it, so a restarted worker sends the last ones again. (The
+// relay ignores those it has.)
+function sendAnswers(ts, answers = ts.talk.done) {
+  if (!ts.session) return
+  for (const d of answers) {
+    try { ts.session.completeTask(d.id, { status: 200, body: d.body }) } catch {}  // the session has ended
+  }
+}
+
+const builtIns = (ts, pin, sessionInfo) => buildBaseTools({ getTabId: tabIdOf(ts), savePendingProfile: savePendingProfile(ts), pinTab: pin, navRefusal: navRefusal(ts), sessionInfo, say: sayOn(ts) })
 
 function baseTools(ts) {
   const getTabId = tabIdOf(ts)
-  const sessionInfo = () => ({
-    session_ends_at: ts.endsAt == null ? null : new Date(ts.endsAt).toISOString(),
-    allowed_origins: ts.anyOrigin ? "any" : ts.allowedOrigins,
-  })
+  const sessionInfo = async () => {
+    const frames = await framesOf(ts)
+    return {
+      ...(frames.length ? { frames } : {}),
+      session_ends_at: ts.endsAt == null ? null : new Date(ts.endsAt).toISOString(),
+      allowed_origins: ts.anyOrigin ? "any" : ts.allowedOrigins,
+    }
+  }
   return [
-    ...buildBaseTools({ getTabId, savePendingProfile: savePendingProfile(ts), pinTab: pinTab(ts), navRefusal: navRefusal(ts), sessionInfo }),
+    ...builtIns(ts, pinTab(ts), sessionInfo).map(withFrame),
     ...buildRegistryTools({
       getBase: async () => ts.registryBase ?? await getRegistryBase(),
       getHostname: async () => {
@@ -372,8 +481,8 @@ async function computeToolSet(ts, host, registry) {
   const local = findLocalProfile(kept, host, hostnameOf(`http://${host}`))
   const merged = mergeSiteTools(registry?.profile?.tools, local?.tools, BASE_TOOL_PATHS)
   if (merged.dropped.length) console.warn("[as-ext] skipped unusable site tools:", merged.dropped)
-  const tools = [...baseTools(ts), ...buildSiteTools({ tools: merged.tools }, tabIdOf(ts), pinTab(ts))].map(track(ts))
-  const agentsMd = buildAgentsMd({ host, registry, local, tools })
+  const tools = [...baseTools(ts), ...buildSiteTools({ tools: merged.tools }, tabIdOf(ts), pinTab(ts))].map(withNote).map(track(ts))
+  const agentsMd = buildAgentsMd({ host, registry, local, tools, platform: PLATFORM, sharing: !STORE })
   const source = {
     registry: {
       status: registry?.status ?? "none",
@@ -384,7 +493,7 @@ async function computeToolSet(ts, host, registry) {
     local: local ? { host: local.host, count: merged.tools.filter((t) => t.source === "local").length } : null,
     total: tools.length,
   }
-  const key = JSON.stringify([agentsMd, tools.map(({ handler, ...t }) => t), merged.tools.map((t) => t.code)])
+  const key = JSON.stringify([agentsMd, tools.map(({ handler, takesNote, takesFrame, ...t }) => t), merged.tools.map((t) => t.code)])
   return { tools, agentsMd, source, key }
 }
 
@@ -454,7 +563,7 @@ async function refreshAllTools() {
 async function updateBadge(ts) {
   const tabId = ts.tabId, changed = !!ts.linkChanged
   await chrome.action.setBadgeText({ tabId, text: changed ? "NEW" : "AI" }).catch(() => {})
-  await chrome.action.setBadgeBackgroundColor({ tabId, color: changed ? "#fb4" : "#f06" }).catch(() => {})
+  await chrome.action.setBadgeBackgroundColor?.({ tabId, color: changed ? "#fb4" : "#f06" })?.catch(() => {})
   await chrome.action.setBadgeTextColor?.({ tabId, color: changed ? "#000" : "#fff" })?.catch(() => {})
   await chrome.action.setTitle({ tabId, title: changed ? "Agent Socket: your link changed. Click to copy the new one." : "Agent Socket" }).catch(() => {})
 }
@@ -563,7 +672,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 
 // Chrome can swap a tab's id (prerendered or restored pages): the session
 // moves to the new id with its link, timer and sites.
-chrome.tabs.onReplaced.addListener((addedTabId, removedTabId) => {
+chrome.tabs.onReplaced?.addListener((addedTabId, removedTabId) => {
   void restored.then(() => {
     const ts = sessions.get(removedTabId)
     if (ts) return rebind(ts, addedTabId)
@@ -587,12 +696,15 @@ async function rebind(ts, tabId) {
 }
 
 // Site access turned off (chrome://extensions → Site access): no session can
-// act any more, so all of them end, and each popup says why.
+// act any more, so all of them end, and each popup says why. (Safari allows
+// site by site: only the tabs it no longer lets us reach.)
 chrome.permissions.onRemoved.addListener(() => {
   void (async () => {
     await restored
-    if (await chrome.permissions.contains(SITE_ACCESS)) return
-    for (const ts of [...sessions.values()]) void stopConnect(ts, "access_removed")
+    for (const ts of [...sessions.values()]) {
+      const tab = await chrome.tabs.get(ts.tabId).catch(() => null)
+      if (tab && !(await canReach(tab))) void stopConnect(ts, "access_removed")
+    }
   })()
 })
 
@@ -606,13 +718,13 @@ chrome.permissions.onRemoved.addListener(() => {
 // down), a saved session is kept and retried with backoff, here and on every
 // later worker start, until the relay answers: it then resumes, or refuses
 // and a new link is made.
-// `as_session:<tabId>` → { tabId, base, registryBase, sessionId, secret, url, token, registry, linkChanged, endsAt, allowedOrigins, anyOrigin, navAsk, toolsHost }
+// `as_session:<tabId>` → { tabId, base, registryBase, sessionId, secret, url, token, registry, linkChanged, endsAt, allowedOrigins, anyOrigin, navAsk, toolsHost, talk }
 const SAVED_PREFIX = "as_session:"
 const savedKey = (tabId) => `${SAVED_PREFIX}${tabId}`
 
 async function saveSession(ts) {
   if (!live(ts)) return
-  const limits = { endsAt: ts.endsAt, allowedOrigins: ts.allowedOrigins, anyOrigin: ts.anyOrigin, navAsk: ts.navAsk, toolsHost: ts.toolsHost }
+  const limits = { endsAt: ts.endsAt, allowedOrigins: ts.allowedOrigins, anyOrigin: ts.anyOrigin, navAsk: ts.navAsk, toolsHost: ts.toolsHost, talk: ts.talk }
   if (!ts.session) {
     // Still waiting to resume: keep the saved session, with the user's latest
     // timer and sites, and whether they have copied a changed link since.
@@ -672,6 +784,7 @@ async function restoreSession(saved) {
   ts.anyOrigin = !!saved.anyOrigin
   ts.navAsk = saved.navAsk ?? null
   ts.toolsHost = saved.toolsHost ?? null
+  ts.talk = { ...newTalk(), ...saved.talk }
   // While it resumes, its link (and any unacknowledged change) stays on show:
   // the relay is holding it.
   ts.linkChanged = saved.linkChanged ?? null
@@ -766,8 +879,10 @@ async function doConnect(ts, saved) {
     await discard(ts, e.message)
     throw e
   }
-  if (!(await chrome.permissions.contains(SITE_ACCESS))) {
-    const e = new Error("site access not granted — click Connect in the extension popup to allow it")
+  // A Safari resume can come while the tab is on a site it doesn't let us
+  // reach: that session is paused, not over.
+  if (!(SAFARI && saved) && !(await canReach(tab))) {
+    const e = new Error(NO_ACCESS)
     await discard(ts, e.message)
     throw e
   }
@@ -775,7 +890,8 @@ async function doConnect(ts, saved) {
   // A resumed session stays on the relay and registry it started with; new
   // ones use the current Settings.
   const base = saved?.base || settings.relay_base || DEFAULT_BASE
-  const resume = saved ? { sessionId: saved.sessionId, secret: saved.secret } : undefined
+  // Open questions are tasks of the session: named here, they stay open.
+  const resume = saved ? { sessionId: saved.sessionId, secret: saved.secret, tasks: openTasks(ts.talk) } : undefined
   ts.base = base
   ts.registryBase = saved?.registryBase ?? saved?.registry?.base ?? await getRegistryBase()
 
@@ -806,8 +922,8 @@ async function doConnect(ts, saved) {
   const registryBase = ts.registryBase
   const savedAnswer = saved?.registry && saved.registry.hostname === hostname && saved.registry.base === registryBase
     && saved.registry.status !== "loading" ? saved.registry : null
-  const answer = savedAnswer ? null : fetchSiteProfile(registryBase, hostname)
-  const registry = savedAnswer ?? { status: "loading", hostname, base: registryBase }
+  const siteAnswer = savedAnswer || STORE ? null : fetchSiteProfile(registryBase, hostname)
+  const registry = savedAnswer ?? { status: STORE ? "none" : "loading", hostname, base: registryBase }
 
   const reconnectBackoff = exponentialBackoff()
   let s, toolSet
@@ -818,7 +934,8 @@ async function doConnect(ts, saved) {
     s = await connect({
       baseUrl: base,
       appId: "as_app_anon",
-      appDescription: `Chrome extension driving one browser tab on ${host || "unknown host"}.`,
+      appDescription: `${PRODUCT.replace(/^an? /, "")} driving one browser tab on ${host || "unknown host"}.`,
+      ...HEARTBEAT,
       agentsMd,
       tools,
       onDisconnect: (info) => {
@@ -827,10 +944,12 @@ async function doConnect(ts, saved) {
         logEvent(info.attempt === 1 ? "drop" : "retry_failed", { code: info.code, reason: info.reason, attempt: info.attempt, tab: ts.tabId })
         ts.status = { status: info.attempt === 1 ? "disconnected" : "reconnect-failed", reason: info.reason, attempt: info.attempt }
         reconnectBackoff(info)
+        ts.reconnectNow = info.reconnect  // a no-op once the backoff has fired
       },
       // The usual reconnect resumes the same session: the URL is unchanged.
       onReconnect: ({ sessionId, resumed }) => {
         if (s !== ts.session || !resumed) return
+        ts.reconnectNow = null
         logEvent("resumed", { sessionId, tab: ts.tabId })
         ts.status = { status: "connected", sessionId }
         void saveSession(ts)
@@ -841,6 +960,7 @@ async function doConnect(ts, saved) {
       onSessionChanged: async ({ priorSessionId, sessionId, tokensRemapped, reason, closeCode, offlineMs }) => {
         if (s !== ts.session) return
         if (sessionId !== priorSessionId) {
+          ts.talk = newTalk()  // its questions went with the old session
           logEvent(reason === "replaced" ? "replaced" : reason === "no_resume_secret" ? "no_resume" : "resume_refused", { code: closeCode, sessionId: priorSessionId, offlineMs, tab: ts.tabId })
           logEvent("new_session", { sessionId, tab: ts.tabId })
         } else {
@@ -877,6 +997,7 @@ async function doConnect(ts, saved) {
       // connect() falls back to a fresh session only when the relay refuses (4401).
       logEvent("resume_refused", { code: 4401, sessionId: resume.sessionId, afterRestart: true, tab: ts.tabId })
       logEvent("new_session", { sessionId: s.sessionId, tab: ts.tabId })
+      ts.talk = newTalk()
     } else {
       logEvent("connected", { sessionId: s.sessionId, tab: ts.tabId })
       void logSession(ts, "connected", { session: s.sessionId, host })
@@ -892,11 +1013,12 @@ async function doConnect(ts, saved) {
     if (saved?.url && !kept) void logSession(ts, "link_changed", { session: s.sessionId, prior: saved.sessionId })
     ts.session = s
     ts.held = null
+    sendAnswers(ts)
     noteSessionId(ts, s.sessionId)
     ts.url = link.url
     ts.token = link.token
     ts.registry = registry
-    ts.registryPending = answer ? registry : null
+    ts.registryPending = siteAnswer ? registry : null
     ts.source = toolSet.source
     ts.toolsKey = toolSet.key
     ts.toolsHost = host
@@ -919,7 +1041,7 @@ async function doConnect(ts, saved) {
   await saveSession(ts)
   ts.status = { status: "connected", sessionId: ts.session.sessionId }
   await showIndicator(ts)
-  if (answer) applyLateRegistry(ts, registry, answer)
+  if (siteAnswer) applyLateRegistry(ts, registry, siteAnswer)
   // A Keep or delete, or the tab moving to another site, while we were
   // connecting: pick it up (no-op otherwise).
   void refreshLiveTools(ts).catch(() => {})
@@ -969,6 +1091,9 @@ function hostnameOf(url) { try { return new URL(url).hostname } catch { return "
 
 const tabInfo = (tab) => ({ id: tab.id, windowId: tab.windowId, title: tab.title, url: tab.url, favIconUrl: tab.favIconUrl })
 
+// The question to show: the oldest one still open.
+const askOf = (ts) => ts?.talk.asks[0] ?? null
+
 // The popup's view of `tabId`: its session if it has one, plus the other connected tabs.
 async function snapshot(tabId) {
   const ts = sessions.get(tabId) ?? null
@@ -998,6 +1123,7 @@ async function snapshot(tabId) {
     siteLock: ts ? { origins: ts.allowedOrigins, any: ts.anyOrigin } : null,
     paused: tab ? pauseInfo(ts, tab.url) : null,
     navAsk: navAskOf(ts),
+    talk: ts ? { note: noteOf(ts), ask: askOf(ts), last: ts.talk.messages.filter((m) => !m.to).at(-1) ?? null } : null,
     others,
     max: MAX_SESSIONS,
     // This tab's connection events (and the worker's own).
@@ -1057,7 +1183,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           left: left == null ? null : shortLeft(left), soon: left != null && left < 60_000,
           paused: ts ? pauseInfo(ts, sender.tab.url) : null,
           navAsk: navAskOf(ts),
+          safari: SAFARI, ios: IOS,
+          note: noteOf(ts), ask: askOf(ts),
         })
+      } else if (msg?.type === "page_visible") {
+        const ts = sessions.get(pillTabId(sender))
+        if (ts) wake(ts)
+        sendResponse({ ok: !!ts })
       } else if (msg?.type === "set_timer") {
         // A new length from now (popup Change), or 0: no limit (Remove timer).
         const ts = await sessionFor(msg, sender)
@@ -1091,9 +1223,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         ts.navAsk = null
         if (!ts.allowedOrigins.includes(ask.origin)) ts.allowedOrigins = [...ts.allowedOrigins, ask.origin]
         logEvent("origin_allowed", { host: ask.host, tab: ts.tabId })
-        void logSession(ts, "nav_allowed", { site: ask.host })
+        void logSession(ts, ask.frame ? "origin_allowed" : "nav_allowed", { site: ask.host })
         await saveSession(ts)
-        await chrome.tabs.update(ts.tabId, { url: ask.url })
+        if (!ask.frame) await chrome.tabs.update(ts.tabId, { url: ask.url })
         scheduleToolSwap(ts, 0)
         sendResponse({ ok: true })
       } else if (msg?.type === "dismiss_nav") {
@@ -1101,6 +1233,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const ask = navAskOf(ts)
         ts.navAsk = null
         if (ask) void logSession(ts, "nav_dismissed", { site: ask.host })
+        await saveSession(ts)
+        sendResponse({ ok: true })
+      } else if (msg?.type === "answer") {
+        // The bar sends an option's index; the popup also typed text, or neither (skipped).
+        const ts = await sessionFor(msg, sender, { pill: true })
+        const text = fromPopup(sender) ? msg.text : undefined
+        if (!finishAsk(ts, msg.id, { index: msg.index, text })) throw new Error("that question is no longer open")
+        sendResponse({ ok: true })
+      } else if (msg?.type === "person_say") {
+        const ts = await sessionFor(msg, sender)
+        if (!personSays(ts.talk, msg.text, Date.now())) throw new Error("nothing to send")
+        void logPersonSaid(ts, ts.talk.messages.at(-1).text)
         await saveSession(ts)
         sendResponse({ ok: true })
       } else if (msg?.type === "remove_origin") {
@@ -1175,6 +1319,20 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   })()
   return true  // async response
 })
+
+// ── the user is back on the page ───────────────────────────────────
+// A page that was suspended (iPhone: another app was in front; a laptop that
+// slept) says so when it shows again. Don't wait out a backoff that was set
+// before the pause, and check a socket that only looks open.
+function wake(ts) {
+  if (ts.session?.connected) return ts.session.ping()
+  if (ts.session) {
+    const now = ts.reconnectNow
+    ts.reconnectNow = null
+    return now?.()
+  }
+  if (ts.held && !ts.connecting) startConnect(ts.tabId, ts.held).catch(() => {})
+}
 
 // ── keep-alive: MV3 service workers idle-kill after ~30s ──────────
 // Chrome wakes the SW briefly when an alarm fires, but the SW goes right

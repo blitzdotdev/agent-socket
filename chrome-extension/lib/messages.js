@@ -9,7 +9,8 @@
 // do must stay limited to that tab's own session.
 
 // The shape of the background's "snapshot" reply; bump it whenever that shape
-// changes. The popup always loads from disk, but Chrome keeps running the
+// changes in a way an older popup or worker can't cope with (a new field that
+// may be missing is fine). The popup always loads from disk, but Chrome keeps running the
 // background worker it loaded (even across worker restarts) until the
 // extension is reloaded. So once the folder is updated, a new popup can be
 // talking to an old worker: it compares this number to tell, and asks for a
@@ -24,10 +25,13 @@ export const MESSAGE_SENDERS = {
   disconnect_all: "popup",
   snapshot: "popup",
   pill_state: "pill",
+  page_visible: "pill",
   set_timer: "popup",
   allow_origin: "either",
   allow_nav: "either",
   dismiss_nav: "either",
+  answer: "either",
+  person_say: "popup",
   remove_origin: "popup",
   set_any_origin: "popup",
   pill_link: "pill",

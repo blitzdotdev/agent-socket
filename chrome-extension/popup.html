@@ -2,6 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Agent Socket</title>
   <link rel="stylesheet" href="popup.css">
 </head>
@@ -28,7 +29,7 @@
   </section>
 
   <div id="user-scripts-warn" class="warn-banner" hidden>
-    <div class="warn-title">/eval is disabled on CSP-strict sites</div>
+    <div class="warn-title" id="user-scripts-title">/eval is disabled on CSP-strict sites</div>
     <div class="warn-body" id="user-scripts-hint"></div>
     <div class="warn-actions">
       <button id="open-ext-details" class="ghost small">Open extension details</button>
@@ -50,6 +51,16 @@
     </div>
     <div id="connect-live" class="sr-only" role="status"></div>
     <div id="tools-source" class="muted small" hidden></div>
+  </section>
+
+  <section id="talk-card" hidden>
+    <div id="talk-said" hidden><b id="talk-by"></b> <span id="talk-text"></span></div>
+    <div id="talk-options" class="row" hidden></div>
+    <form id="talk-form" class="url-row">
+      <input id="talk-input" maxlength="2000" autocomplete="off" enterkeyhint="send" />
+      <button id="talk-send">Send</button>
+    </form>
+    <div class="muted small" id="talk-state" hidden></div>
   </section>
 
   <section id="paused-card" class="paused-banner" role="alert" hidden>
@@ -100,6 +111,7 @@
     <div class="url-row">
       <input id="link-input" readonly />
       <button id="copy-btn">Copy</button>
+      <button id="share-btn" class="ghost" hidden>Share</button>
     </div>
     <div class="muted small" id="copy-hint">Anyone with this link can drive the tab until you stop.</div>
   </section>
@@ -128,10 +140,10 @@
       <input id="relay-input" placeholder="https://agentsocket.dev" />
       <button id="save-relay">Save</button>
     </div>
-    <div class="row">
+    <div class="row" id="registry-label">
       <label for="registry-input" class="muted small">Tool registry URL</label>
     </div>
-    <div class="url-row">
+    <div class="url-row" id="registry-row">
       <input id="registry-input" placeholder="https://registry.agentsocket.dev" />
       <button id="save-registry">Save</button>
     </div>
@@ -168,6 +180,7 @@
 
   <footer>
     <div class="muted small" id="error-msg"></div>
+    <div class="muted small" id="version"></div>
   </footer>
 
   <script type="module" src="popup.js"></script>

@@ -38,6 +38,8 @@ interface MintedTokenInfo {
   sessionId: string
 }
 
+// How long a socket may take to open before the attempt counts as failed.
+const WS_OPEN_TIMEOUT_MS = 15_000
 // The relay refused a resume: wrong secret, or the session already ended.
 class ResumeRejected extends Error {
   constructor(readonly closeCode: number) { super("resume rejected") }
@@ -499,7 +501,11 @@ class SessionImpl implements Session {
       const onOpen = () => { cleanup(); resolve() }
       const onError = (e: unknown) => { cleanup(); reject(e instanceof Error ? e : new Error("ws failed to open")) }
       const onClose = () => onError(null)
+      // iOS Safari can leave a socket opened after a suspension in CONNECTING for
+      // good, with no event: without this the reconnect would never try again.
+      const timer = setTimeout(() => onError(new Error(`ws open timeout after ${WS_OPEN_TIMEOUT_MS}ms`)), WS_OPEN_TIMEOUT_MS)
       const cleanup = () => {
+        clearTimeout(timer)
         ws.removeListener("open", onOpen as any)
         ws.removeListener("error", onError as any)
         ws.removeListener("close", onClose)
