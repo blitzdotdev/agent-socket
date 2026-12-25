@@ -33,7 +33,7 @@ function homeOf(user) {
 // link is followed before a `..` after it applies, so nothing is collapsed in advance.
 export function pathsOf(file) {
   const seen = new Set(["/"])
-  let cur = "/", parts = path.resolve(file).split("/").filter(Boolean), hops = 0
+  let cur = "/", parts = (file.startsWith("/") ? file : `${process.cwd()}/${file}`).split("/").filter(Boolean), hops = 0
   while (parts.length) {
     const part = parts.shift()
     if (part === ".") continue
