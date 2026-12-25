@@ -21,7 +21,9 @@ const DAEMON_LABEL = `${LABEL}.${USER}`
 const DAEMON_PLIST = `/Library/LaunchDaemons/${DAEMON_LABEL}.plist`
 const DAEMON_FILE = at(`${DAEMON_LABEL}.plist`)   // the daemon's file, ready for an admin to put in place
 // The admin's command names a relay other than the default, so a private relay isn't lost on the way.
-const relayFlag = (relay) => relay && relay !== "https://agentsocket.dev" ? ` --relay ${relay}` : ""
+// The admin pastes it into a shell, so anything beyond plain URL characters is single-quoted.
+const shellArg = (s) => /^[A-Za-z0-9._~:\/@%+=,-]+$/.test(s) ? s : `'${s.replace(/'/g, "'\\''")}'`
+const relayFlag = (relay) => relay && relay !== "https://agentsocket.dev" ? ` --relay ${shellArg(relay)}` : ""
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const out = (s = "") => process.stdout.write(s + "\n")
 const cmd = (bin, ...args) => { const r = spawnSync(bin, args, { encoding: "utf8" }); return { ok: r.status === 0, text: `${r.stdout ?? ""}${r.stderr ?? ""}`.trim() } }
