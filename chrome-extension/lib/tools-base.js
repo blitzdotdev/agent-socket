@@ -7,6 +7,9 @@
 
 import { normalizeLocalHost, validateProfile } from "./profiles.js"
 import { SEAL_HEADER, SealError, checkSealKey } from "./sdk/index.js"
+import { SAFARI } from "./platform.js"
+import { STORE } from "./target.js"
+import { runWithoutUserScripts } from "./page-code.js"
 
 // ── helpers ─────────────────────────────────────────────────────────
 
@@ -134,35 +137,31 @@ export function userScriptsAvailable() {
   catch { return false }
 }
 
-const CSP_HINT = "This site's Content Security Policy blocks running code without chrome.userScripts. Ask the user to enable it: chrome://extensions → Agent Socket → Details → 'Allow User Scripts' (Chrome 138+; on Chrome 135–137 turn on Developer mode instead)."
+const CSP_HINT = SAFARI
+  ? "This site's Content Security Policy blocks running code from /eval, and Safari has no way around it. The other tools (/page_info, /dom_query, /get_text, /get_html, /click, /fill, /wait_for, /scroll, /navigate, /screenshot) still work here: use those."
+  : STORE ? "Running code in the page is off until the user allows it. Ask them to open chrome://extensions → Agent Socket → Details and turn on 'Allow User Scripts', then call again. Until then use the other tools: /page_info, /dom_query, /get_text, /get_html, /click, /fill, /wait_for, /scroll, /navigate, /screenshot."
+  : "This site's Content Security Policy blocks running code without chrome.userScripts. Ask the user to enable it: chrome://extensions → Agent Socket → Details → 'Allow User Scripts' (Chrome 138+; on Chrome 135–137 turn on Developer mode instead)."
 
 /**
  * Run `code` (see buildPageScript) in the tab's MAIN world. Primary path:
  * chrome.userScripts.execute injects the source directly, bypassing page CSP.
- * Fallback: scripting.executeScript + new Function(), which works on pages
- * that allow 'unsafe-eval'.
+ * Fallback: lib/page-code.js, on pages that allow 'unsafe-eval' (not in the
+ * Chrome Web Store build).
  */
 async function runPageCode(target, code, args, timeoutMs) {
   const src = buildPageScript(code, args, timeoutMs)
-  let r
+  let r, failure
   if (userScriptsAvailable()) {
     try {
       ;[r] = await chrome.userScripts.execute({ target, world: "MAIN", js: [{ code: src }] })
       if (r?.error) return runtimeError(new Error(typeof r.error === "string" ? r.error : (r.error.message ?? "user script error")))
-    } catch { r = null /* e.g. cross-origin frame — try the fallback */ }
+    } catch (e) { r = null; failure = e /* e.g. cross-origin frame — try the fallback */ }
   }
   if (!r) {
-    try {
-      ;[r] = await chrome.scripting.executeScript({
-        target,
-        world: "MAIN",
-        func: (src) => {
-          try { return new Function("return " + src)() }
-          catch (e) { return { __err: e?.message ?? String(e), __stack: e?.stack } }
-        },
-        args: [src],
-      })
-    } catch (e) { return runtimeError(e) }
+    if (!runWithoutUserScripts) {
+      return failure ? runtimeError(failure) : { status: 400, body: { error: { code: "csp_blocked_enable_user_scripts", message: CSP_HINT } } }
+    }
+    try { r = await runWithoutUserScripts(target, src) } catch (e) { return runtimeError(e) }
     if (/unsafe-eval|Content Security Policy/i.test(r?.result?.__err ?? "")) {
       return { status: 400, body: { error: { code: "csp_blocked_enable_user_scripts", message: CSP_HINT, page_error: r.result.__err } } }
     }
@@ -720,6 +719,10 @@ export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusa
         const notVisible = { status: 409, body: { error: { code: "tab_not_visible", message: "The connected tab is not the selected tab of its window, so it can't be captured. Ask the user to switch to it." } } }
         const tab = await chrome.tabs.get(tabId)
         if (!tab.active) return notVisible
+        // iPhone: the tab stays "selected" with another app in front, and the capture is blank.
+        const away = SAFARI && await execInPage(target, () => document.visibilityState === "hidden").catch((e) => e)
+        if (away instanceof Error) return runtimeError(away)
+        if (away) return { status: 409, body: { error: { code: "tab_not_visible", message: "The page isn't on screen (another app or tab is in front), so it can't be captured. Ask the user to go back to it." } } }
         try {
           const captured = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" })
           if (!(await chrome.tabs.get(tabId)).active) return notVisible
@@ -732,7 +735,7 @@ export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusa
     // ── 12. Save profile (pending until the user keeps it) ──────────
     {
       path: "/save_site_profile",
-      description: "Save tools you built for a site on the user's computer. Workflow: check /registry_search and /registry_get first; explore with /eval; then save here. The save is PENDING: the extension popup shows it to the user with Keep / Discard, and nothing loads until they click Keep. Once kept for this tab's host, the tools appear in tools.json on this same URL (re-fetch it) and on later connections; local tools replace registry tools with the same path. A save replaces any earlier local profile for that host, so include every tool you want. To share with everyone, also call /registry_submit.",
+      description: STORE ? "Save tools you built for a site on the user's computer. Explore with /eval first, then save here. The save is PENDING: the extension popup shows it to the user with their code and Keep / Discard, and nothing loads until they click Keep. Once kept for this tab's host, the tools appear in tools.json on this same URL (re-fetch it) and on later connections. They run through Chrome's user scripts, like /eval. A save replaces any earlier profile for that host, so include every tool you want." : "Save tools you built for a site on the user's computer. Workflow: check /registry_search and /registry_get first; explore with /eval; then save here. The save is PENDING: the extension popup shows it to the user with Keep / Discard, and nothing loads until they click Keep. Once kept for this tab's host, the tools appear in tools.json on this same URL (re-fetch it) and on later connections; local tools replace registry tools with the same path. A save replaces any earlier local profile for that host, so include every tool you want. To share with everyone, also call /registry_submit.",
       input_schema: {
         type: "object",
         required: ["tools"],
@@ -777,7 +780,7 @@ export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusa
           status: "pending_user_approval",
           host: key,
           tool_count: v.tools.length,
-          message: "Saved as pending. Ask the user to click Keep in the Agent Socket popup; after that the tools appear in tools.json on this same URL (re-fetch it). To share them with everyone, call /registry_submit.",
+          message: "Saved as pending. Ask the user to click Keep in the Agent Socket popup; after that the tools appear in tools.json on this same URL (re-fetch it)." + (STORE ? "" : " To share them with everyone, call /registry_submit."),
         }
       },
     },

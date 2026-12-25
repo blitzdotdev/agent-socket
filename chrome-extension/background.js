@@ -20,6 +20,9 @@ import { DEFAULT_REGISTRY_BASE, buildRegistryTools, fetchSiteProfile } from "./l
 import { TIMER_CHOICES, deadlineFor, originAllowed, originLabel, originOf, sessionMinutes, shortLeft, timeLeft } from "./lib/limits.js"
 import { createActivityStore, describeCall, eventSummary, levelOf, parseArgs, replyOf } from "./lib/activity.js"
 import { MESSAGE_SENDERS, SNAPSHOT_VERSION, senderAllowed, senderKind } from "./lib/messages.js"
+import { pageForbidsCode } from "./lib/page-code.js"
+import { STORE } from "./lib/target.js"
+import { IOS, NO_ACCESS, PRODUCT, SAFARI, canReach } from "./lib/platform.js"
 
 // ── state ──────────────────────────────────────────────────────────
 // One tab session per connected tab (tabId → newTabSession()). Each has its
@@ -62,6 +65,7 @@ function newTabSession(tabId) {
     sessionIds: [],        // relay session ids this tab has had (a changed link adds one), for its activity
     held: null,            // saved session the relay is holding while we wait to resume it
     resumeRetry: null,     // { timer, attempt }: pending retry of that resume
+    reconnectNow: null,    // while the SDK waits out its backoff: skip the wait (see wake)
     swapTimer: null,
     toolsChain: Promise.resolve(),
   }
@@ -75,8 +79,10 @@ const noteSessionId = (ts, id) => { if (id && !ts.sessionIds.includes(id)) ts.se
 
 // Default relay base. Overridable in the popup via chrome.storage.local.relay_base.
 const DEFAULT_BASE = "https://agentsocket.dev"
-// Requested from the popup on Connect (a user gesture), not at install.
-const SITE_ACCESS = { origins: ["<all_urls>"] }
+const PLATFORM = !SAFARI ? "chrome" : IOS ? "safari-ios" : "safari-mac"
+// Safari suspends the extension with the page (iPhone: seconds after leaving
+// Safari) and the socket is often dead on return, so a dead one must show fast.
+const HEARTBEAT = SAFARI ? { heartbeatIntervalMs: 10_000, heartbeatTimeoutMs: 8_000 } : {}
 
 // ── connection diagnostics ─────────────────────────────────────────
 // The last few connection events, shown in the popup's Settings to debug
@@ -137,7 +143,7 @@ async function frontTab() {
 }
 
 // ── /eval on CSP-strict pages ─────────────────────────────────────
-// Without chrome.userScripts, page code runs through new Function(), which a
+// Without chrome.userScripts, page code runs through lib/page-code.js, which a
 // page's Content Security Policy can forbid. The popup warns about it only
 // for a connected tab whose page does forbid it: probed once per document
 // (cleared when the tab starts loading another), or learned from a real
@@ -153,12 +159,7 @@ async function evalBlockedOn(tabId, recheck = false) {
   if (!tab || !originAllowed(tab.url, lock(ts))) return false
   let blocked = false
   try {
-    const [r] = await chrome.scripting.executeScript({
-      target: { tabId },
-      world: "MAIN",
-      func: () => { try { return new Function("return 1")() === 1 } catch { return false } },
-    })
-    blocked = r?.result === false
+    blocked = await pageForbidsCode(tabId)
   } catch {}  // can't probe this page (chrome://, no access): don't claim it's blocked
   evalBlocked.set(tabId, blocked)
   return blocked
@@ -373,7 +374,7 @@ async function computeToolSet(ts, host, registry) {
   const merged = mergeSiteTools(registry?.profile?.tools, local?.tools, BASE_TOOL_PATHS)
   if (merged.dropped.length) console.warn("[as-ext] skipped unusable site tools:", merged.dropped)
   const tools = [...baseTools(ts), ...buildSiteTools({ tools: merged.tools }, tabIdOf(ts), pinTab(ts))].map(track(ts))
-  const agentsMd = buildAgentsMd({ host, registry, local, tools })
+  const agentsMd = buildAgentsMd({ host, registry, local, tools, platform: PLATFORM, sharing: !STORE })
   const source = {
     registry: {
       status: registry?.status ?? "none",
@@ -454,7 +455,7 @@ async function refreshAllTools() {
 async function updateBadge(ts) {
   const tabId = ts.tabId, changed = !!ts.linkChanged
   await chrome.action.setBadgeText({ tabId, text: changed ? "NEW" : "AI" }).catch(() => {})
-  await chrome.action.setBadgeBackgroundColor({ tabId, color: changed ? "#fb4" : "#f06" }).catch(() => {})
+  await chrome.action.setBadgeBackgroundColor?.({ tabId, color: changed ? "#fb4" : "#f06" })?.catch(() => {})
   await chrome.action.setBadgeTextColor?.({ tabId, color: changed ? "#000" : "#fff" })?.catch(() => {})
   await chrome.action.setTitle({ tabId, title: changed ? "Agent Socket: your link changed. Click to copy the new one." : "Agent Socket" }).catch(() => {})
 }
@@ -563,7 +564,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 
 // Chrome can swap a tab's id (prerendered or restored pages): the session
 // moves to the new id with its link, timer and sites.
-chrome.tabs.onReplaced.addListener((addedTabId, removedTabId) => {
+chrome.tabs.onReplaced?.addListener((addedTabId, removedTabId) => {
   void restored.then(() => {
     const ts = sessions.get(removedTabId)
     if (ts) return rebind(ts, addedTabId)
@@ -587,12 +588,15 @@ async function rebind(ts, tabId) {
 }
 
 // Site access turned off (chrome://extensions → Site access): no session can
-// act any more, so all of them end, and each popup says why.
+// act any more, so all of them end, and each popup says why. (Safari allows
+// site by site: only the tabs it no longer lets us reach.)
 chrome.permissions.onRemoved.addListener(() => {
   void (async () => {
     await restored
-    if (await chrome.permissions.contains(SITE_ACCESS)) return
-    for (const ts of [...sessions.values()]) void stopConnect(ts, "access_removed")
+    for (const ts of [...sessions.values()]) {
+      const tab = await chrome.tabs.get(ts.tabId).catch(() => null)
+      if (tab && !(await canReach(tab))) void stopConnect(ts, "access_removed")
+    }
   })()
 })
 
@@ -766,8 +770,10 @@ async function doConnect(ts, saved) {
     await discard(ts, e.message)
     throw e
   }
-  if (!(await chrome.permissions.contains(SITE_ACCESS))) {
-    const e = new Error("site access not granted — click Connect in the extension popup to allow it")
+  // A Safari resume can come while the tab is on a site it doesn't let us
+  // reach: that session is paused, not over.
+  if (!(SAFARI && saved) && !(await canReach(tab))) {
+    const e = new Error(NO_ACCESS)
     await discard(ts, e.message)
     throw e
   }
@@ -806,8 +812,8 @@ async function doConnect(ts, saved) {
   const registryBase = ts.registryBase
   const savedAnswer = saved?.registry && saved.registry.hostname === hostname && saved.registry.base === registryBase
     && saved.registry.status !== "loading" ? saved.registry : null
-  const answer = savedAnswer ? null : fetchSiteProfile(registryBase, hostname)
-  const registry = savedAnswer ?? { status: "loading", hostname, base: registryBase }
+  const answer = savedAnswer || STORE ? null : fetchSiteProfile(registryBase, hostname)
+  const registry = savedAnswer ?? { status: STORE ? "none" : "loading", hostname, base: registryBase }
 
   const reconnectBackoff = exponentialBackoff()
   let s, toolSet
@@ -818,7 +824,8 @@ async function doConnect(ts, saved) {
     s = await connect({
       baseUrl: base,
       appId: "as_app_anon",
-      appDescription: `Chrome extension driving one browser tab on ${host || "unknown host"}.`,
+      appDescription: `${PRODUCT.replace(/^an? /, "")} driving one browser tab on ${host || "unknown host"}.`,
+      ...HEARTBEAT,
       agentsMd,
       tools,
       onDisconnect: (info) => {
@@ -827,10 +834,12 @@ async function doConnect(ts, saved) {
         logEvent(info.attempt === 1 ? "drop" : "retry_failed", { code: info.code, reason: info.reason, attempt: info.attempt, tab: ts.tabId })
         ts.status = { status: info.attempt === 1 ? "disconnected" : "reconnect-failed", reason: info.reason, attempt: info.attempt }
         reconnectBackoff(info)
+        ts.reconnectNow = info.reconnect  // a no-op once the backoff has fired
       },
       // The usual reconnect resumes the same session: the URL is unchanged.
       onReconnect: ({ sessionId, resumed }) => {
         if (s !== ts.session || !resumed) return
+        ts.reconnectNow = null
         logEvent("resumed", { sessionId, tab: ts.tabId })
         ts.status = { status: "connected", sessionId }
         void saveSession(ts)
@@ -1057,7 +1066,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           left: left == null ? null : shortLeft(left), soon: left != null && left < 60_000,
           paused: ts ? pauseInfo(ts, sender.tab.url) : null,
           navAsk: navAskOf(ts),
+          safari: SAFARI, ios: IOS,
         })
+      } else if (msg?.type === "page_visible") {
+        const ts = sessions.get(pillTabId(sender))
+        if (ts) wake(ts)
+        sendResponse({ ok: !!ts })
       } else if (msg?.type === "set_timer") {
         // A new length from now (popup Change), or 0: no limit (Remove timer).
         const ts = await sessionFor(msg, sender)
@@ -1175,6 +1189,20 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   })()
   return true  // async response
 })
+
+// ── the user is back on the page ───────────────────────────────────
+// A page that was suspended (iPhone: another app was in front; a laptop that
+// slept) says so when it shows again. Don't wait out a backoff that was set
+// before the pause, and check a socket that only looks open.
+function wake(ts) {
+  if (ts.session?.connected) return ts.session.ping()
+  if (ts.session) {
+    const now = ts.reconnectNow
+    ts.reconnectNow = null
+    return now?.()
+  }
+  if (ts.held && !ts.connecting) startConnect(ts.tabId, ts.held).catch(() => {})
+}
 
 // ── keep-alive: MV3 service workers idle-kill after ~30s ──────────
 // Chrome wakes the SW briefly when an alarm fires, but the SW goes right

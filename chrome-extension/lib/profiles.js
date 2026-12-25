@@ -212,12 +212,54 @@ function oneLine(s, max) {
   return l.length > max ? `${l.slice(0, max - 1)}…` : l
 }
 
+// `sharing`: false in the Chrome Web Store build, which has no registry.
+const SHARED_PROFILES = [
+  "## Site profiles: reuse before you explore",
+  "",
+  "1. Before exploring a site, check the shared registry: `POST /registry_search {\"q\": \"...\"}`",
+  "   and `POST /registry_get {\"host\": \"...\"}` (notes + tool list).",
+  "2. Explore with `/eval` and `/dom_query`; prefer stable selectors and test each tool's code.",
+  "3. `POST /save_site_profile` saves tools for this site on the user's computer. They load only",
+  "   after the user clicks **Keep** in the extension popup; then they appear in `tools.json` on",
+  "   this same URL (re-fetch it). A save replaces the earlier local profile for that host.",
+  "4. `POST /registry_submit` shares a profile with everyone. Maintainers review it before it",
+  "   is published, so it won't be live right away.",
+]
+const LOCAL_PROFILES = [
+  "## Saving tools for a site",
+  "",
+  "1. Explore with `/dom_query` and `/eval`; prefer stable selectors and test each tool's code.",
+  "2. `POST /save_site_profile` saves tools for this site on the user's computer. They load only",
+  "   after the user clicks **Keep** in the extension popup; then they appear in `tools.json` on",
+  "   this same URL (re-fetch it). A save replaces the earlier profile for that host.",
+  "3. `/eval` and saved tools run through Chrome's user scripts, which the user has to allow once",
+  "   (chrome://extensions → Agent Socket → Details → Allow User Scripts). The other tools always work.",
+]
+
+// `platform`: "chrome", "safari-mac" or "safari-ios".
+function safariNotes(platform) {
+  if (platform === "chrome") return []
+  const notes = [
+    "- Safari has no user scripts: where a site's Content Security Policy forbids it, `/eval` and site tools return `csp_blocked_enable_user_scripts`. The other built-in tools work there.",
+    "- Safari asks the user before the extension can work on another site, so after a move to one the first calls can be refused until they allow it.",
+  ]
+  if (platform === "safari-ios") {
+    notes.unshift(
+      "- **The tab answers only while Safari is in front and the screen is on.** iOS suspends it when the user opens another app or the phone locks. Calls then return 503 `app_offline`: the link still works (it is held for 24 hours), so ask the user to go back to the tab in Safari, wait a few seconds and call again. Do the same after a call that got no answer, but check the page first: it may have run.",
+      "- It is a phone: a small touch viewport, often the site's mobile layout. Check `viewport` in `/page_info`.",
+      "- Only the user can do these on the device: Face ID, Apple Pay, passcodes, choosing a photo or file, and system pop-ups. Say what you need and wait.",
+      "- Before you submit, buy, send or delete something, say what it is in the chat and get the user's yes.",
+    )
+  }
+  return [platform === "safari-ios" ? "## This tab is on the user's iPhone or iPad" : "## This tab is in Safari", "", ...notes, ""]
+}
+
 /**
  * agents.md for a connection. `registry`: { status, profile? } from the
  * registry fetch; `local`: the kept local profile or null; `tools`: every
  * registered tool (base + site).
  */
-export function buildAgentsMd({ host, registry, local, tools }) {
+export function buildAgentsMd({ host, registry, local, tools, platform = "chrome", sharing = true }) {
   const profile = registry?.profile
   const loaded = []
   if (registry?.status === "ok") loaded.push(`the shared registry profile for **${profile.host}** (v${profile.version}, reviewed before publishing)`)
@@ -239,7 +281,7 @@ export function buildAgentsMd({ host, registry, local, tools }) {
   const md = [
     FRAMEWORK_PREAMBLE + `# Agent Socket — driving \`${host || "a browser tab"}\``,
     "",
-    "You are connected to a Chrome extension that exposes one browser tab the",
+    `You are connected to ${platform === "chrome" ? "a Chrome" : "a Safari"} extension that exposes one browser tab the`,
     "user chose as a set of HTTPS tool endpoints. Each call runs in the page's",
     "main world (it sees the same JS globals as if you'd opened DevTools).",
     "",
@@ -249,20 +291,12 @@ export function buildAgentsMd({ host, registry, local, tools }) {
     "",
     status,
     "",
+    ...safariNotes(platform),
     "## Tools",
     "",
     toolLines,
     "",
-    "## Site profiles: reuse before you explore",
-    "",
-    "1. Before exploring a site, check the shared registry: `POST /registry_search {\"q\": \"...\"}`",
-    "   and `POST /registry_get {\"host\": \"...\"}` (notes + tool list).",
-    "2. Explore with `/eval` and `/dom_query`; prefer stable selectors and test each tool's code.",
-    "3. `POST /save_site_profile` saves tools for this site on the user's computer. They load only",
-    "   after the user clicks **Keep** in the extension popup; then they appear in `tools.json` on",
-    "   this same URL (re-fetch it). A save replaces the earlier local profile for that host.",
-    "4. `POST /registry_submit` shares a profile with everyone. Maintainers review it before it",
-    "   is published, so it won't be live right away.",
+    ...(sharing ? SHARED_PROFILES : LOCAL_PROFILES),
     "",
     "## Working in the tab",
     "",
@@ -270,7 +304,7 @@ export function buildAgentsMd({ host, registry, local, tools }) {
     "- Keep results small; prefer targeted queries over wholesale DOM dumps. One reply can't pass 4 MiB (it comes back as `result_too_large`): keep big data (renders, pixels, files) in the page and return it in parts of about 1 MB.",
     "- `/screenshot` returns a JPEG at most 1600 px wide by default (`max_width`, `scale`, `format`, `quality` to change it). For full-screen canvas rendering, check `innerWidth`, `innerHeight` and `devicePixelRatio` first and size renders and screenshots to what you need.",
     "- Canvas, WebGL or 3D: drive frames yourself from `/eval` (call the app's render or step function), since `requestAnimationFrame` stops when the tab is in the background.",
-    "- Long tasks: run `await navigator.wakeLock.request(\"screen\")` in `/eval` so the laptop doesn't sleep (Chrome grants it only while the tab is visible).",
+    ...(platform === "chrome" ? ["- Long tasks: run `await navigator.wakeLock.request(\"screen\")` in `/eval` so the laptop doesn't sleep (Chrome grants it only while the tab is visible)."] : []),
     "- Secrets (a password, a token, an API key on the page) stay out of your context: read one with `/eval` and `\"seal\": true` (return the string; send your key in `x-as-seal-to`, which alone also seals the result; the reply is `{sealed}`, which you open with openssl into a file), and type one with `/fill {\"selector\", \"sealed\"}` (sealed to `GET $BASE/_as_seal_key`; it's typed, never returned). Recipes: Secrets, at the top. The activity log shows the user `[sealed]`, never the value.",
     "- Don't read back a field you filled with a sealed value: `/dom_query`, `/get_text` and `/get_html` show it (and password fields' value) as `[hidden]`, but `/eval` and `/screenshot` can show it.",
     "",

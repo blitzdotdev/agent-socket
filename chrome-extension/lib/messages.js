@@ -24,6 +24,7 @@ export const MESSAGE_SENDERS = {
   disconnect_all: "popup",
   snapshot: "popup",
   pill_state: "pill",
+  page_visible: "pill",
   set_timer: "popup",
   allow_origin: "either",
   allow_nav: "either",
