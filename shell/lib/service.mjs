@@ -39,16 +39,18 @@ export function stableNode(execPath) {
 const cleanPath = () => [...new Set((process.env.PATH ?? "").split(":"))].filter((p) => p && !/\/node_modules\/\.bin$|\/node-gyp-bin$/.test(p)).join(":")
 const xml = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;")
 
-// daemon: a system daemon running as this user (nobody logged in), with the home a login would give it.
-export function plist(relay, daemon = false) {
-  const args = [stableNode(process.execPath), at("launch.mjs"), relay]
+// daemon: a system daemon running as `user` (nobody logged in), with the home a login would give it. Root builds
+// the daemon's file with this itself (admin.mjs): it never copies one the user wrote.
+export function plist(relay, daemon = false, { user = USER, home = os.homedir() } = {}) {
+  const dir = path.join(home, ".agent-socket", "shell")
+  const args = [stableNode(process.execPath), path.join(dir, "launch.mjs"), relay]
   const asUser = daemon ? `
-  <key>UserName</key><string>${xml(USER)}</string>
-  <key>EnvironmentVariables</key><dict><key>HOME</key><string>${xml(os.homedir())}</string><key>USER</key><string>${xml(USER)}</string></dict>` : ""
+  <key>UserName</key><string>${xml(user)}</string>
+  <key>EnvironmentVariables</key><dict><key>HOME</key><string>${xml(home)}</string><key>USER</key><string>${xml(user)}</string></dict>` : ""
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-  <key>Label</key><string>${daemon ? DAEMON_LABEL : LABEL}</string>${asUser}
+  <key>Label</key><string>${daemon ? `${LABEL}.${user}` : LABEL}</string>${asUser}
   <key>ProgramArguments</key><array>${args.map((a) => `<string>${xml(a)}</string>`).join("")}</array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
@@ -56,8 +58,8 @@ export function plist(relay, daemon = false) {
   <key>AbandonProcessGroup</key><true/>
   <!-- Without it launchd slows down everything the agents run. -->
   <key>ProcessType</key><string>Interactive</string>
-  <key>StandardOutPath</key><string>${xml(at("launchd.log"))}</string>
-  <key>StandardErrorPath</key><string>${xml(at("launchd.log"))}</string>
+  <key>StandardOutPath</key><string>${xml(path.join(dir, "launchd.log"))}</string>
+  <key>StandardErrorPath</key><string>${xml(path.join(dir, "launchd.log"))}</string>
 </dict></plist>
 `
 }

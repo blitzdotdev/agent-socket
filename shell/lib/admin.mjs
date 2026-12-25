@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { plist } from "./service.mjs"
 
 const out = (s = "") => process.stdout.write(s + "\n")
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -17,12 +18,12 @@ function homeOf(user) {
   return home
 }
 
-export async function asAdmin(cmd, { user, relayArgs, pkg }) {
+export async function asAdmin(cmd, { user, relay, relayArgs, pkg }) {
   if (process.platform !== "darwin") throw new Error("sudo and --user set up macOS's launchd. On Linux, run `npx -y @agent-socket/shell@latest serve` as that user under your own service manager.")
   if (!user || user === "root") throw new Error("name the user it runs as: sudo npx @agent-socket/shell install --user <name> (not root)")
+  if (!/^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/.test(user)) throw new Error(`not a user name: ${user}`)
   const home = homeOf(user)
   const label = `dev.agentsocket.shell.${user}`, daemon = `/Library/LaunchDaemons/${label}.plist`
-  const prepared = path.join(home, ".agent-socket", "shell", `${label}.plist`)
 
   // npx put this package in root's cache, which the user can't read: they run a copy they can.
   const copy = fs.mkdtempSync(path.join(os.tmpdir(), "agent-socket-shell-"))
@@ -46,9 +47,18 @@ export async function asAdmin(cmd, { user, relayArgs, pkg }) {
 
     // install: the user's part (files, version, the daemon's file), then root's (put it in place, start it).
     const r = asUser(["install", "--for-admin", ...relayArgs])
-    if (r.status !== 0 || !fs.existsSync(prepared)) throw new Error(`setting it up as ${user} didn't finish (see above)`)
-    const placed = spawnSync("install", ["-m", "644", "-o", "root", "-g", "wheel", prepared, daemon], { encoding: "utf8" })
-    if (placed.status !== 0) throw new Error(`couldn't write ${daemon}: ${placed.stderr.trim()}`)
+    if (r.status !== 0) throw new Error(`setting it up as ${user} didn't finish (see above)`)
+    // The relay a reinstall keeps (as a plain install does) unless --relay names one: a URL, nothing more.
+    if (!relayArgs.length) {
+      try {
+        const kept = JSON.parse(fs.readFileSync(path.join(home, ".agent-socket", "shell", "session.json"), "utf8")).relay
+        if (typeof kept === "string" && /^https?:\/\/[A-Za-z0-9.:-]+\/?$/.test(kept)) relay = kept.replace(/\/$/, "")
+      } catch {}
+    }
+    // Root writes the daemon's file itself: one the user wrote could leave out UserName and run as root.
+    const tmp = `${daemon}.new-${process.pid}`
+    fs.writeFileSync(tmp, plist(relay, true, { user, home }), { mode: 0o644, flag: "wx" })
+    fs.renameSync(tmp, daemon)
     launchctl("bootout", `system/${label}`)
     const started = launchctl("bootstrap", "system", daemon)
     if (started.status !== 0) throw new Error(`launchd wouldn't start it: ${(started.stderr || started.stdout).trim()}`)

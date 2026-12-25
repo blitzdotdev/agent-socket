@@ -57,7 +57,7 @@ if (args[0] && !args[0].startsWith("-") && !["install", "status", "uninstall", "
 if (["install", "status", "uninstall"].includes(args[0]) && process.getuid?.() === 0) {
   // sudo: set it up for a user, as a system daemon (a Mac nobody logs in to), in one command.
   const { asAdmin } = await import("../lib/admin.mjs")
-  try { await asAdmin(args[0], { user: opt("--user") || process.env.SUDO_USER, relayArgs: opt("--relay") ? ["--relay", opt("--relay")] : [], pkg: PKG }) } catch (e) { die(e.message) }
+  try { await asAdmin(args[0], { user: opt("--user") || process.env.SUDO_USER, relay: RELAY, relayArgs: opt("--relay") ? ["--relay", opt("--relay")] : [], pkg: PKG }) } catch (e) { die(e.message) }
   process.exit(process.exitCode ?? 0)
 }
 if (args.includes("--user")) die(`--user needs sudo: sudo npx @agent-socket/shell ${args[0] ?? "install"} --user ${opt("--user") ?? "<name>"}`)
