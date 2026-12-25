@@ -43,12 +43,17 @@ export async function serve({ relay, version, agentsMd, managed }) {
   })
   const listen = () => new Promise((resolve, reject) => { door.once("error", reject); door.listen(SOCK, () => { door.off("error", reject); resolve() }) })
   const refuse = () => { console.error("Already running on this machine: see `agent-socket-shell status`."); process.exit(1) }
-  if (await ask("status")) refuse()
-  // The file is left by every process before this one. Without the socket (a full disk) go on: only `status` misses it.
+  // Without the socket (a full disk) go on: only `status` misses it.
   try {
-    fs.rmSync(SOCK, { force: true })
-    await listen()
-    // Two that started together both get here, and the later one's socket replaced the other's: that one stays.
+    // Of two that start together one gets the socket. A process that was killed leaves its file behind: nobody answers there.
+    try { await listen() } catch (e) {
+      if (e.code !== "EADDRINUSE") throw e
+      if (await ask("status")) refuse()
+      fs.rmSync(SOCK, { force: true })
+      await listen()
+    }
+    // Two can find such a file together, and the later one's socket replaces the other's: that one stays.
+    await new Promise((res) => setTimeout(res, 300))
     const owner = await ask("status")
     if (owner && owner.pid !== process.pid) refuse()
   } catch (e) { log(`serve.sock: ${e.message}`) }
