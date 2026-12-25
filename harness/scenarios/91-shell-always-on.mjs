@@ -247,6 +247,9 @@ export default async function () {
     a.equal(changeableBy(inShared, 99999), shared, "…as is one in a folder anyone can write")
     fs.chmodSync(shared, 0o1777)
     a.equal(changeableBy(inShared, 99999), null, "…but not under a sticky folder like /tmp, nor someone else's")
+    const linked = fs.mkdtempSync(path.join(os.tmpdir(), "as-link-")), viaLink = path.join(linked, "node")
+    fs.chmodSync(linked, 0o755); fs.symlinkSync(inShared, viaLink)
+    a.equal(changeableBy(viaLink, 99999), null, "…nor through a link (its own mode bits, 0777 here, mean nothing)")
 
     // uninstall off a Mac (no launchd: the service is the person's own). Kept sessions never expire, so an uninstall
     // that can't reach the relay keeps what ends the link, and a later one ends it.

@@ -29,12 +29,13 @@ function homeOf(user) {
 }
 
 // A path the user could change: theirs, or anyone's to write (without the sticky bit), at the path or any folder
-// above it, for the link and what it points to.
+// above it, for the link and what it points to. A link's own mode bits mean nothing (often 0777): only who owns it,
+// its folder and its target count.
 export function changeableBy(file, uid) {
   for (let p of new Set([file, fs.realpathSync(file)])) {
     for (;;) {
       const st = fs.lstatSync(p)
-      if (st.uid === uid || ((st.mode & 0o002) && !(st.mode & 0o1000))) return p
+      if (st.uid === uid || (!st.isSymbolicLink() && (st.mode & 0o002) && !(st.mode & 0o1000))) return p
       if (p === "/") break
       p = path.dirname(p)
     }
