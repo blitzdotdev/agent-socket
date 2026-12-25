@@ -110,6 +110,12 @@ export interface ConnectOptions {
    */
   resume?: { sessionId: string; secret: string; tasks?: string[] }
   /**
+   * Keep this session, and so its agent URLs, for as long as the app is away, until close() or endSession(). Without it
+   * the relay ends the session when the app has been away for 24 h (agentsocket.dev). For an app that is installed on a
+   * machine and saves its `resumeSecret`; without the secret nobody can end the session any more.
+   */
+  keep?: boolean
+  /**
    * Called when the WS drops, and again after each failed reconnect.
    * App decides when (or whether) to reconnect. Not called when the
    * initial connect() fails — that promise rejects instead.

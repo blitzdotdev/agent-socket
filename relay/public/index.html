@@ -570,6 +570,14 @@ footer a:hover{color:var(--ink)}
   <figcaption id="sh-cap" class="iso-legend"><span class="iso-caption">A cloud agent cleaning up a full disk. The commands and folders are an example.</span></figcaption>
 </figure>
     </div>
+    <h3 id="always-on" style="margin:34px 0 0;color:var(--ink);font-size:17px;line-height:1.35;font-weight:600">Leave it on for a Mac your agents use</h3>
+    <p>For a Mac that belongs to your agents, like a Mac VM, install the shell once and keep the link:</p>
+    <ol class="steps">
+      <li><span>Run <span class="chip">npx @agent-socket/shell install</span> on that Mac. It prints the link.</span></li>
+      <li><span>It starts again when you log in, comes back after a crash, and updates itself.</span></li>
+      <li><span>The link stays the same until you uninstall it, however long the Mac is off.</span></li>
+    </ol>
+    <p>Here commands run as they arrive, and nobody is asked. Whoever has the link can do anything you can do on that Mac, so don't install it on your own computer. <span class="chip">status</span> shows the link and <span class="chip">uninstall</span> ends it. <a href="https://github.com/blitzdotdev/agent-socket/tree/master/shell#always-on-mac">More about always on</a>.</p>
   </section>
 
   <section id="app" aria-labelledby="h-app">
@@ -656,8 +664,8 @@ footer a:hover{color:var(--ink)}
       <details><summary>How is this different from MCP?</summary><p>MCP is a protocol an AI client has to support, and the server usually has to be hosted and set up with OAuth. Agent Socket needs nothing from the client but web requests: the link is the whole setup. The tools are the same idea (a name, a description, an input schema), so moving between the two is easy. And if your agent's harness blocks web requests but allows MCP tools, the relay is an MCP server too: add <span class="chip">https://agentsocket.dev/mcp</span> once, and its four tools (<span class="chip">agents_md</span>, <span class="chip">tools_json</span>, <span class="chip">call</span>, <span class="chip">task_result</span>) work with the same link.</p></details>
       <details><summary>How is this different from Claude in Chrome?</summary><p>Claude in Chrome lets Claude act in your browser. Agent Socket gives you a link that any agent can call, including ones that run somewhere else, like a cloud coding session; and the same relay works for your own apps, not only the browser.</p></details>
       <details><summary>Does it work with ChatGPT or Gemini?</summary><p>It works with any agent that can send HTTP requests to a URL, including POST with a JSON body. Chat apps that can only open web pages can read the instructions but can't call the tools.</p></details>
-      <details><summary>Is it safe?</summary><p>The link is the key: anyone holding it can call the tools until the session ends, so share it only with the agent you mean to. The extension limits an agent to the one tab you connected and, by default, the site it was on; sessions stop after 60 minutes unless you change that; every action is logged on your computer for 7 days; and Stop ends everything at once. The shell runs nothing until you press Enter on it, unless you switch it to auto. The relay doesn't store calls or replies, apart from results of long-running calls until they're fetched.</p></details>
-      <details><summary>What does the relay keep?</summary><p>While a session lasts, its setup: the tool list, the instructions, a hash and an encrypted copy of each link, and results of long-running calls until they're fetched. Ending a session deletes it at once; a session left offline is deleted after 24 hours. Calls and replies are not stored. Details in the <a href="/privacy">privacy policy</a>.</p></details>
+      <details><summary>Is it safe?</summary><p>The link is the key: anyone holding it can call the tools until the session ends, so share it only with the agent you mean to. The extension limits an agent to the one tab you connected and, by default, the site it was on; sessions stop after 60 minutes unless you change that; every action is logged on your computer for 7 days; and Stop ends everything at once. The shell runs nothing until you press Enter on it, unless you switch it to auto or install it to stay on. The relay doesn't store calls or replies, apart from results of long-running calls until they're fetched.</p></details>
+      <details><summary>What does the relay keep?</summary><p>While a session lasts, its setup: the tool list, the instructions, a hash and an encrypted copy of each link, and results of long-running calls until they're fetched. Ending a session deletes it at once; a session left offline is deleted after 24 hours, except a shell you installed to stay on: that one stays until you uninstall it. Calls and replies are not stored. Details in the <a href="/privacy">privacy policy</a>.</p></details>
       <details><summary>Can I run my own relay?</summary><p>Yes. It's one Cloudflare Worker: <span class="chip">npx wrangler deploy</span> from the repo puts it on your account, and the SDK's <span class="chip">baseUrl</span> or the extension's Settings point at it. See <a href="https://github.com/blitzdotdev/agent-socket/blob/master/docs/self-hosting.md">docs/self-hosting.md</a>.</p></details>
       <details><summary>What does it cost?</summary><p>Nothing. The code is open source under Apache 2.0, and the hosted relay at agentsocket.dev is free to use.</p></details>
     </div>
@@ -676,7 +684,7 @@ footer a:hover{color:var(--ink)}
     </div>
     <div class="install">
       <b style="color:var(--ink)">The shell</b>
-      <p style="margin-top:6px"><span class="chip">npx @agent-socket/shell</span> in a terminal on macOS or Linux, with Node.js 22 or newer. Options: <span class="chip">--for 2h</span> or <span class="chip">--for none</span> for the timer. See <a href="https://github.com/blitzdotdev/agent-socket/tree/master/shell">shell/README.md</a>.</p>
+      <p style="margin-top:6px"><span class="chip">npx @agent-socket/shell</span> in a terminal on macOS or Linux, with Node.js 22 or newer. Options: <span class="chip">--for 2h</span> or <span class="chip">--for none</span> for the timer. To leave it on, on a Mac: <span class="chip">npx @agent-socket/shell install</span>. See <a href="https://github.com/blitzdotdev/agent-socket/tree/master/shell">shell/README.md</a>.</p>
     </div>
     <div class="install">
       <b style="color:var(--ink)">The SDK</b>
