@@ -85,6 +85,8 @@ function startRelay() {
   return {
     child,
     log: logFile,
+    pause: () => process.kill(-child.pid, "SIGSTOP"),
+    resume: () => process.kill(-child.pid, "SIGCONT"),
     stop: () => new Promise((resolve) => {
       child.__stopped = true
       child.on("exit", () => resolve())
@@ -1993,6 +1995,49 @@ async function main() {
       if (!(await sendToSW(popupPage, { type: "answer", tabId: tabA, id, index: 1 })).ok) throw new Error("answer refused")
       await waitFor(async () => { const r = await taskAt(base, q.json.taskId); return r.status === 200 && r.json.answer === "Aisle" })
       if ((await callAt(base, "/say", { text: "x", options: ["one"] })).status !== 400) throw new Error("one option taken")
+    })
+
+    await step("a click on an option the page has hidden doesn't answer; one the person sees does", async () => {
+      const base = baseOf((await snapOf(tabA)).url)
+      await testPage.bringToFront()
+      const q = await callAt(base, "/say", { text: "Buy it?", options: ["Yes, buy", "No"] })
+      const option = async () => {
+        const { cdp, pill } = await pillNodes(testPage)
+        const find = (n) => n.nodeName === "BUTTON" && n.children?.[0]?.nodeValue === "Yes, buy" ? n : (n.children ?? []).map(find).find(Boolean)
+        const b = pill && find(pill)
+        return b ? center(cdp, b) : null
+      }
+      await waitFor(async () => !!(await option()))
+      await sleep(900)
+      const host = (css) => testPage.evaluate((v) => { const s = document.querySelector("agent-socket-indicator").style; v ? s.setProperty("opacity", "0", "important") : s.removeProperty("opacity") }, css)
+      await host(true)
+      await sleep(500)
+      const at = await option()
+      await testPage.mouse.click(at.x, at.y)
+      await sleep(500)
+      if ((await taskAt(base, q.json.taskId)).status !== 202) throw new Error("answered by a click on an invisible button")
+      await host(false)
+      await testPage.bringToFront()
+      await sleep(700)
+      const now = await option()
+      await testPage.mouse.click(now.x, now.y)
+      await waitFor(async () => (await taskAt(base, q.json.taskId)).json.answer === "Yes, buy")
+    })
+
+    await step("an answer given while the relay can't be reached isn't lost when the worker restarts", async () => {
+      const base = baseOf((await snapOf(tabA)).url)
+      const q = await callAt(base, "/say", { text: "Which day?", options: ["Friday", "Sunday"] })
+      const id = (await snapOf(tabA)).talk.ask.id
+      const sessionId = (await snapOf(tabA)).sessionId
+      // Frozen, the relay takes no reconnect: the answer can't have been sent before the restart.
+      await fetch(`${RELAY_BASE}/_debug/kill-ws/${sessionId}`, { method: "POST" })
+      relay.pause()
+      try {
+        await waitFor(async () => (await snapOf(tabA)).status !== "connected")
+        if (!(await sendToSW(popupPage, { type: "answer", tabId: tabA, id, index: 0 })).ok) throw new Error("answer refused")
+        await restartWorker()
+      } finally { relay.resume() }
+      await waitFor(async () => { const r = await taskAt(base, q.json.taskId); return r.status === 200 && r.json.answer === "Friday" }, 15000)
     })
 
     await step("typed in the popup: an answer, and a message that comes with the next reply", async () => {

@@ -9,6 +9,7 @@ export const TEXT_MAX = 2000
 export const OPTION_MAX = 60
 export const OPTIONS_MAX = 6
 export const ASKS_MAX = 5
+export const ANSWERS_KEPT = 10
 const KEEP = 30
 // A message goes with every reply until this long after the first one that
 // carried it: agents can share a link, and each should see it.
@@ -71,5 +72,5 @@ export const withMessages = (result, messages) => (!messages.length ? result
   : typeof result.status !== "number" ? { ...result, person_says: messages }
     : { ...result, body: { ...result.body, person_says: messages } })
 
-/** Tasks a resumed session still has to finish. */
+/** Tasks a resumed session still has to finish, or may have to finish again. */
 export const openTasks = (talk) => [...talk.asks, ...talk.done].map((x) => x.id)
