@@ -33,6 +33,7 @@ class MockWebSocket {
     this.session = null
     this.frames = []
     setTimeout(() => {
+      if (this.mode === "hang") return  // stays CONNECTING, no event (iOS Safari after a suspension)
       if (this.mode === "down") {
         this.readyState = 3
         this._fire("error", {})
@@ -176,6 +177,22 @@ test("a drop resumes the same session: same URLs, no onSessionChanged", async ()
   assert.ok(tokensOf("S1").has(link.token))
   assert.equal(s.connected, true)
   s.close()
+})
+
+test("a reconnect whose socket never opens times out and tries again", async () => {
+  reset((n) => (n === 2 ? "hang" : "ok"))
+  const real = globalThis.setTimeout
+  globalThis.setTimeout = (fn, ms, ...a) => real(fn, ms === 15_000 ? 20 : ms, ...a)
+  try {
+    const reasons = [], reconnects = []
+    const s = await connect({ ...base, onDisconnect: (i) => { reasons.push(i.reason); quickRetry(i) }, onReconnect: (i) => reconnects.push(i) })
+    sockets[0].serverClose(1006, "")
+    await waitFor(() => reconnects.length === 1)
+    assert.match(reasons[1], /ws open timeout/)
+    assert.equal(sockets.length, 3)
+    assert.deepEqual(reconnects[0], { sessionId: "S1", resumed: true })
+    s.close()
+  } finally { globalThis.setTimeout = real }
 })
 
 test("resume re-sends the current tools and agentsMd", async () => {
