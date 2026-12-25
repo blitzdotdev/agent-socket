@@ -40,7 +40,9 @@ const cleanPath = () => [...new Set((process.env.PATH ?? "").split(":"))].filter
 const xml = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;")
 
 // daemon: a system daemon running as `user` (nobody logged in), with the home a login would give it. Root builds
-// the daemon's file with this itself (admin.mjs): it never copies one the user wrote.
+// the daemon's file with this itself (admin.mjs): it never copies one the user wrote. Its output goes to /dev/null:
+// launchd may open those files as root, and a path in the user's home could be a link to anywhere. The shell keeps
+// its own log (shell.log), written as the user.
 export function plist(relay, daemon = false, { user = USER, home = os.homedir() } = {}) {
   const dir = path.join(home, ".agent-socket", "shell")
   const args = [stableNode(process.execPath), path.join(dir, "launch.mjs"), relay]
@@ -58,8 +60,8 @@ export function plist(relay, daemon = false, { user = USER, home = os.homedir() 
   <key>AbandonProcessGroup</key><true/>
   <!-- Without it launchd slows down everything the agents run. -->
   <key>ProcessType</key><string>Interactive</string>
-  <key>StandardOutPath</key><string>${xml(path.join(dir, "launchd.log"))}</string>
-  <key>StandardErrorPath</key><string>${xml(path.join(dir, "launchd.log"))}</string>
+  <key>StandardOutPath</key><string>${xml(daemon ? "/dev/null" : path.join(dir, "launchd.log"))}</string>
+  <key>StandardErrorPath</key><string>${xml(daemon ? "/dev/null" : path.join(dir, "launchd.log"))}</string>
 </dict></plist>
 `
 }
@@ -100,7 +102,11 @@ export async function install({ relay, relayGiven, version, forAdmin = false }) 
   // Nobody logged in to the desktop (or it was installed that way before): a system daemon, put in place by an admin.
   if (forAdmin || fs.existsSync(DAEMON_PLIST) || !launchctl("print", DOMAIN).ok) {
     fs.writeFileSync(DAEMON_FILE, plist(relay, true))
-    if (forAdmin) return out(`Set up as ${USER} (version ${version}); starting it as a system daemon.`)
+    if (forAdmin) {
+      // A desktop agent from an earlier plain install would start a second copy at each login.
+      if (fs.existsSync(PLIST)) { fs.rmSync(PLIST, { force: true }); await stop() }
+      return out(`Set up as ${USER} (version ${version}); starting it as a system daemon.`)
+    }
     const placed = fs.existsSync(DAEMON_PLIST) && fs.readFileSync(DAEMON_PLIST, "utf8")
     if (up && placed === plist(relay, true)) {
       await ask("restart")
