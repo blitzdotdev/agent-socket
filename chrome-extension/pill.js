@@ -225,11 +225,18 @@
     text.textContent = state + (s.lastToolCallAt ? ` · last: ${tool} ${ago(Date.now() - s.lastToolCallAt)} ago` : " · waiting for AI")
   }
 
-  // Allow counts only for a real click on a button the page isn't covering
+  // Allow and an answer count only for a real click on a button the page isn't covering or hiding
   // (IntersectionObserver v2 visibility), so a page can't trick the user into it.
   let allowVisible = false
-  const seen = new IntersectionObserver((es) => { allowVisible = es.at(-1).isVisible }, { trackVisibility: true, delay: 100 })
+  let optsVisible = false
+  const seen = new IntersectionObserver((es) => {
+    for (const e of es) {
+      if (e.target === allow) allowVisible = e.isVisible
+      else optsVisible = e.isVisible ?? true  // Safari can't tell: one tap still answers there
+    }
+  }, { trackVisibility: true, delay: 100 })
   seen.observe(allow)
+  seen.observe(opts)
   allow.addEventListener("click", async (e) => {
     if (!e.isTrusted) return
     if (!allowVisible) {
@@ -263,6 +270,8 @@
       b.textContent = label
       b.addEventListener("click", async (e) => {
         if (!e.isTrusted || Date.now() - askedAt < 600) return
+        // The popup has the same buttons.
+        if (!optsVisible) return void openPopup("Answer")
         for (const x of opts.children) x.disabled = true
         const r = await chrome.runtime.sendMessage({ type: "answer", id: q.id, index }).catch(() => null)
         if (r?.ok) note = { text: `Sent: ${label}`, until: Date.now() + 3000 }
@@ -273,12 +282,12 @@
     }))
   }
   // Typing happens in the popup: a page can listen to its own keyboard.
-  reply.addEventListener("click", async (e) => {
-    if (!e.isTrusted) return
+  reply.addEventListener("click", (e) => { if (e.isTrusted) void openPopup("Reply") })
+  async function openPopup(what) {
     const o = await chrome.runtime.sendMessage({ type: "open_popup" }).catch(() => null)
-    if (!o?.ok) note = { text: ios ? "Reply in Safari's page menu: Agent Socket" : "Click the Agent Socket toolbar icon to reply", until: Date.now() + 6000 }
+    if (!o?.ok) note = { text: `${what} in ${ios ? "Safari's page menu: Agent Socket" : "the Agent Socket popup: click its toolbar icon"}`, until: Date.now() + 6000 }
     void refresh()
-  })
+  }
 
   no.addEventListener("click", async (e) => {
     if (!e.isTrusted) return

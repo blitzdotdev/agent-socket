@@ -22,7 +22,7 @@ import { createActivityStore, describeCall, eventSummary, levelOf, parseArgs, re
 import { MESSAGE_SENDERS, SNAPSHOT_VERSION, senderAllowed, senderKind } from "./lib/messages.js"
 import { frameList, takeFrame, withFrame } from "./lib/frames.js"
 import { noteShows, takeNote, withNote } from "./lib/notes.js"
-import { ASKS_MAX, answer, canCarry, newTalk, openTasks, personSays, riding, withMessages } from "./lib/talk.js"
+import { ANSWERS_KEPT, ASKS_MAX, answer, canCarry, newTalk, openTasks, personSays, riding, withMessages } from "./lib/talk.js"
 import { pageForbidsCode } from "./lib/page-code.js"
 import { STORE } from "./lib/target.js"
 import { IOS, NO_ACCESS, PRODUCT, SAFARI, canReach } from "./lib/platform.js"
@@ -420,8 +420,8 @@ const sayOn = (ts) => async (text, by, question) => {
 function finishAsk(ts, id, reply) {
   const body = answer(ts.talk, id, reply, Date.now())
   if (!body) return false
-  ts.talk.done.push({ id, body })
-  sendAnswers(ts)
+  ts.talk.done = [...ts.talk.done, { id, body }].slice(-ANSWERS_KEPT)
+  sendAnswers(ts, [ts.talk.done.at(-1)])
   void logPersonSaid(ts, body.answer)
   void saveSession(ts)
   redrawPill(ts)
@@ -432,9 +432,12 @@ async function logPersonSaid(ts, text) {
   const minimal = levelOf((await chrome.storage.local.get("activity_level")).activity_level) === "minimal"
   await logSession(ts, "person_said", minimal ? { hidden: true } : { text: text?.slice(0, 200) })
 }
-function sendAnswers(ts) {
+// An answer stays saved after it is sent: the SDK holds it only in memory until
+// the relay has it, so a restarted worker sends the last ones again. (The
+// relay ignores those it has.)
+function sendAnswers(ts, answers = ts.talk.done) {
   if (!ts.session) return
-  for (const d of ts.talk.done.splice(0)) {
+  for (const d of answers) {
     try { ts.session.completeTask(d.id, { status: 200, body: d.body }) } catch {}  // the session has ended
   }
 }
