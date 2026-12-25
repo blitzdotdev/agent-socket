@@ -33,17 +33,25 @@ export async function serve({ relay, version, agentsMd, managed }) {
 
   const running = new Map()
   let count = 0, session = null, link = null, restartAt = null
+  let ready = false   // the session's link is known and saved
 
   // ── one at a time: two processes with one saved session would keep taking it from each other
-  const status = () => ({ version, relay, connected: !!session?.connected, link, running: running.size, restarting: restartAt !== null })
+  const status = () => ({ version, relay, connected: ready && session.connected, link, running: running.size, restarting: restartAt !== null, pid: process.pid })
   const door = net.createServer((c) => {
     c.on("error", () => {})
     c.once("data", (d) => { if (String(d).trim() === "restart") restartWhenIdle("asked to"); c.end(JSON.stringify(status())) })
   })
   const listen = () => new Promise((resolve, reject) => { door.once("error", reject); door.listen(SOCK, () => { door.off("error", reject); resolve() }) })
-  if (await ask("status")) { console.error("Already running on this machine: see `agent-socket-shell status`."); process.exit(1) }
+  const refuse = () => { console.error("Already running on this machine: see `agent-socket-shell status`."); process.exit(1) }
+  if (await ask("status")) refuse()
   // The file is left by every process before this one. Without the socket (a full disk) go on: only `status` misses it.
-  try { fs.rmSync(SOCK, { force: true }); await listen() } catch (e) { log(`serve.sock: ${e.message}`) }
+  try {
+    fs.rmSync(SOCK, { force: true })
+    await listen()
+    // Two that started together both get here, and the later one's socket replaced the other's: that one stays.
+    const owner = await ask("status")
+    if (owner && owner.pid !== process.pid) refuse()
+  } catch (e) { log(`serve.sock: ${e.message}`) }
 
   // ── restarts: launchd starts this again. No session.close(): that would end the link for good.
   function restartWhenIdle(why) {
@@ -94,6 +102,7 @@ export async function serve({ relay, version, agentsMd, managed }) {
       if (url !== link) log(`${link ? "the link changed" : "link"}: ${url}`)
       link = url
       try { writeJson("session.json", { relay, sessionId: session.sessionId, secret: session.resumeSecret, link }) } catch (e) { log(`session.json: ${e.message}`) }
+      ready = true
       process.emit("agent-socket-shell:connected")   // launch.mjs: this version works
     } catch (e) {
       if (session.connected) { log(`couldn't read the link, trying again: ${e.message}`); setTimeout(save, 5000) }   // else: after the reconnect

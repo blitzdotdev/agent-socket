@@ -105,7 +105,7 @@ export async function install({ relay, relayGiven, version }) {
   }
   let now = null
   for (let i = 0; i < 60 && !now?.connected; i++) { await sleep(500); now = await ask("status") }
-  if (!now?.link || !now.connected) throw new Error(`installed, but it hasn't connected to ${relay} yet. It keeps trying. See ${LOG} and ${at("launchd.log")}`)
+  if (!now?.connected) throw new Error(`installed, but it hasn't connected to ${relay} yet. It keeps trying. See ${LOG} and ${at("launchd.log")}`)
   out(`agent-socket shell ${version} is on, and stays on: it starts when you log in, comes back after a crash, and updates itself.`)
   out(`\nLink:\n  ${now.link}\n\nPaste it into your agents' chats. Whoever has it can run any command on this Mac as ${os.userInfo().username}, without asking you.`)
   out(`Every command is in ${LOG}\n`)

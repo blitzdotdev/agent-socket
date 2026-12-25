@@ -52,6 +52,7 @@ function machine(relay, env) {
   m.read = (f) => { try { return JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")) } catch { return null } }
   m.log = () => { try { return fs.readFileSync(path.join(dir, "shell.log"), "utf8") } catch { return "" } }
   m.cli = (...args) => spawnSync(process.execPath, [path.join(PKG, "bin", "agent-socket-shell.mjs"), ...args], { env: m.env, encoding: "utf8", timeout: 10_000 })
+  m.status = () => new Promise((res) => { let t = ""; const c = net.connect(path.join(dir, "serve.sock"), () => c.write("status\n")); c.on("data", (d) => { t += d }); c.on("error", () => {}); c.on("close", () => { try { res(JSON.parse(t)) } catch { res(null) } }) })
   m.restart = () => new Promise((res, rej) => { const c = net.connect(path.join(dir, "serve.sock"), () => c.write("restart\n")); c.on("data", () => {}); c.on("close", res); c.on("error", rej) })
   return m
 }
@@ -119,6 +120,13 @@ export default async function () {
     a.ok(second.status === 1 && /Already running/.test(second.stderr), "a second one refuses to start", { out: second.stderr })
     a.ok(m.cli("status").stdout.includes(link), "status shows the link")
 
+    const pair = fs.mkdtempSync(path.join(m.home, "p-"))
+    const two = [1, 2].map(() => spawn(process.execPath, [path.join(PKG, "bin", "agent-socket-shell.mjs"), "serve", "--relay", RELAY_HTTP], { env: { ...m.env, HOME: pair }, stdio: "ignore" }))
+    await until("one of two to refuse", () => two.some((c) => c.exitCode !== null))
+    await sleep(500)
+    a.equal(two.map((c) => c.exitCode).sort(), [1, null], "two started together: one stays")
+    for (const c of two) c.kill("SIGKILL")
+
     // The same link after every way of stopping. The command that was running is lost, and its agent hears so.
     const r = await fetch(`${base}/run`, { method: "POST", body: "sleep 30" })
     const { taskId } = await r.json()
@@ -166,7 +174,7 @@ export default async function () {
     a.equal(output(await run(fresh.replace(/\/agents\.md$/, ""), "echo new")), "new", "the session ended → a new link, saved")
 
     // Installing the version that is still on trial, twice even, keeps the last good one to go back to.
-    const two = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    const switched = spawnSync(process.execPath, ["--input-type=module", "-e", `
       import fs from "node:fs"; import { at, readJson, writeJson } from "${PKG}/lib/files.mjs"; import { switchTo } from "${PKG}/lib/update.mjs"
       const place = (v) => fs.mkdirSync(at("versions", v), { recursive: true })
       place("1.0.0"); writeJson("state.json", { current: "1.0.0" })
@@ -174,7 +182,7 @@ export default async function () {
       const a = readJson("state.json"); place("3.0.0"); switchTo("3.0.0")
       console.log(JSON.stringify([a, readJson("state.json"), fs.readdirSync(at("versions")).sort()]))`], { env: { ...process.env, HOME: fs.mkdtempSync(path.join(m.home, "h-")) }, encoding: "utf8" })
     const trial = { previous: "1.0.0", trial: { starts: 0 } }
-    a.equal(JSON.parse(two.stdout || "null"), [{ current: "2.0.0", ...trial }, { current: "3.0.0", ...trial }, ["1.0.0", "3.0.0"]], "a switch during a trial goes back to the version that worked", { stderr: two.stderr })
+    a.equal(JSON.parse(switched.stdout || "null"), [{ current: "2.0.0", ...trial }, { current: "3.0.0", ...trial }, ["1.0.0", "3.0.0"]], "a switch during a trial goes back to the version that worked", { stderr: switched.stderr })
 
     // The network not up at login, a log that can't be written, and no readable state.json.
     const port = await new Promise((res) => { const x = net.createServer().listen(0, "127.0.0.1", () => { const p = x.address().port; x.close(() => res(p)) }) })
@@ -189,8 +197,10 @@ export default async function () {
     await until("an update without the relay", () => late.read("state.json")?.current === "99.0.4")
     a.pass("it finds an update though it can't connect")
     const target = new URL(RELAY_HTTP)
-    proxy = net.createServer((c) => { const u = net.connect(target.port, target.hostname); c.pipe(u).pipe(c); for (const x of [c, u]) x.on("error", () => { c.destroy(); u.destroy() }) }).listen(port, "127.0.0.1")
-    const l2 = await until("the late link", () => late.read("session.json")?.link)
+    proxy = net.createServer((c) => { const u = net.connect(target.port, target.hostname); u.pipe(c); c.on("data", (d) => setTimeout(() => u.write(d), 300)); for (const x of [c, u]) x.on("error", () => { c.destroy(); u.destroy() }) }).listen(port, "127.0.0.1")
+    const on = await until("the late one on", async () => { const s = await late.status(); return s?.connected && s }, 40_000)
+    a.ok(on.link && late.read("session.json")?.link === on.link, "it says connected only once it has its link, on a slow line too", on)
+    const l2 = on.link
     const b2 = `${RELAY_HTTP}/v1/t/${/\/v1\/t\/([^/]+)/.exec(l2)[1]}`
     a.equal(output(await run(b2, "echo late")), "late", "…and works once it is there, with a log it can't write")
   } catch (e) {
