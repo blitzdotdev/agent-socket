@@ -3,7 +3,7 @@
 // for the tab: a frame is usable only on a site the user allowed.
 
 export const FRAME_TOOLS = new Set(["/eval", "/page_info", "/dom_query", "/click", "/fill", "/wait_for", "/scroll", "/get_text", "/get_html"])
-const FRAME_SCHEMA = { type: "integer", description: "Act inside an embedded page: its `frame` from /page_info's `frames`." }
+const FRAME_SCHEMA = { type: "integer", description: "An embedded page, from /page_info." }
 const MIN_SIZE = 40, MAX_FRAMES = 20
 
 export const withFrame = (t) => (FRAME_TOOLS.has(t.path) ? { ...t, takesFrame: true, input_schema: { ...t.input_schema, properties: { ...t.input_schema?.properties, frame: FRAME_SCHEMA } } } : t)
