@@ -40,6 +40,15 @@
     button.allow { color: #16161a; background: #8c9cff; }
     .pill.asking { border-color: #8c9cff; }
     .pill.asking .dot { background: #8c9cff; }
+    /* One width whatever the text, so Stop stays where it is. */
+    .pill.touch { width: min(calc(100vw - 24px), 420px); box-sizing: border-box; font-size: 14px; padding: 6px 6px 6px 12px; bottom: calc(12px + env(safe-area-inset-bottom, 0px)); }
+    .pill.touch button { padding: 9px 14px; flex: none; max-width: 45vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .pill.touch .text { flex: 1; min-width: 0; }
+    .pill.touch .left { white-space: nowrap; }
+    /* Two or three buttons don't fit beside the text on a phone: give it a row. */
+    .pill.touch:is(.paused, .asking, .changed) { flex-wrap: wrap; border-radius: 20px; padding: 10px 12px; }
+    .pill.touch:is(.paused, .asking, .changed) .text { flex: 1 1 calc(100% - 24px); overflow-wrap: anywhere; }
+    .pill.touch :is(button.allow, button.copy) { flex: 1 1 auto; max-width: none; min-width: 0; }
     button.no { color: #f2f2f5; background: transparent; box-shadow: inset 0 0 0 1px #4a4a55; }
   </style><div class="pill" role="status"><span class="dot"></span><span class="text">AI has access to this tab</span><span class="left" hidden></span><button type="button" class="copy" data-action="copy" hidden>Copy link</button><button type="button" class="allow" data-action="allow" hidden>Allow</button><button type="button" class="no" data-action="no" hidden>No</button><button type="button" data-action="stop">Stop</button></div>`
   const pill = root.querySelector(".pill")
@@ -55,11 +64,29 @@
   function place(x, y) {
     const r = pill.getBoundingClientRect()
     x = Math.min(Math.max(0, x), innerWidth - r.width)
-    y = Math.min(Math.max(0, y), innerHeight - r.height)
+    y = Math.min(Math.max(0, y), innerHeight - covered() - r.height)
     Object.assign(pill.style, { left: `${x}px`, top: `${y}px`, bottom: "auto" })
     return { x, y }
   }
+  // iPhone: how much of the page's bottom the keyboard covers (the AI filling a
+  // field can open it). The bar, with Stop on it, stays above.
+  const vv = window.visualViewport
+  const covered = () => {
+    const h = ios && vv && vv.scale === 1 ? Math.round(innerHeight - vv.offsetTop - vv.height) : 0
+    return h > 80 ? h : 0
+  }
+  let lifted = 0
+  function lift() {
+    const h = covered()
+    if (drag || h === lifted) return
+    lifted = h
+    if (pill.style.top) return restore()  // the user placed it: back to that place, or as near as fits
+    pill.style.bottom = h ? `${h + 12}px` : ""
+  }
+  vv?.addEventListener("resize", lift)
+  vv?.addEventListener("scroll", lift)
   let drag = null
+  let safari = false, ios = false  // from the background
   pill.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 || e.target.tagName === "BUTTON") return
     const r = pill.getBoundingClientRect()
@@ -92,12 +119,54 @@
 
   const ago = (ms) => (ms < 60_000 ? `${Math.round(ms / 1000)}s` : ms < 3_600_000 ? `${Math.round(ms / 60_000)}m` : `${Math.round(ms / 3_600_000)}h`)
 
+  // ── back on the page (Safari suspends it when another app is in front) ──
+  let polled = Date.now()
+  const onShow = (e) => {
+    if (e && !e.isTrusted) return  // the page's own script can send these too
+    if (document.visibilityState !== "visible") return
+    chrome.runtime.sendMessage({ type: "page_visible" }).catch(() => {})
+    void keepAwake()
+  }
+  document.addEventListener("visibilitychange", onShow)
+  addEventListener("pageshow", onShow)
+
+  // ── screen on (iPhone, iPad) ──
+  // The phone locking would suspend the tab, so hold a wake lock while the AI is
+  // connected. Safari gives it only after a tap on the page: until then the text asks for one.
+  let awake = null, wantAwake = false, asking = false
+  async function keepAwake() {
+    if (!wantAwake || awake || asking || document.visibilityState !== "visible" || !navigator.wakeLock) return
+    asking = true
+    try {
+      const l = await navigator.wakeLock.request("screen")
+      l.addEventListener("release", () => { if (awake === l) awake = null })
+      if (wantAwake) awake = l
+      else void l.release().catch(() => {})
+    } catch {} finally { asking = false }
+  }
+  const onTap = (e) => { if (e.isTrusted) void keepAwake() }
+  addEventListener("click", onTap, true)
+  addEventListener("touchend", onTap, true)
+  function letSleep() {
+    wantAwake = false
+    void awake?.release().catch(() => {})
+    awake = null
+  }
+
   let note = null  // { text, until }: a short message after Copy, over the usual text
 
   async function refresh() {
     let s
     try { s = await chrome.runtime.sendMessage({ type: "pill_state" }) } catch { return remove() }  // extension gone
     if (!s?.bound) return remove()
+    // Polls stop with the page: a gap means it was suspended, with or without an event.
+    if (Date.now() - polled > 5000) onShow()
+    polled = Date.now()
+    safari = !!s.safari
+    ios = !!s.ios
+    pill.classList.toggle("touch", ios)
+    lift()
+    if (s.ios && !wantAwake) { wantAwake = true; void keepAwake() }
     const paused = !s.linkChanged && s.paused
     const ask = !s.linkChanged && !paused && s.navAsk
     pill.classList.toggle("changed", !!s.linkChanged)
@@ -116,6 +185,13 @@
     if (s.linkChanged) { text.textContent = "Link changed — paste the new link into your AI chat"; return }
     if (paused) { text.textContent = paused.from ? `AI paused: tab left ${paused.from}` : "AI paused: no site allowed"; return }
     if (ask) { text.textContent = `AI wants to open ${ask.host}`; return }
+    if (s.ios) {
+      const tool = s.lastTool ? (s.lastTool.length > 14 ? `${s.lastTool.slice(0, 13)}…` : s.lastTool) : "action"
+      text.textContent = s.status !== "connected" ? "AI: reconnecting…"
+        : navigator.wakeLock && !awake ? "AI connected · tap the page to keep the screen on"
+          : s.lastToolCallAt ? `AI: ${tool} ${ago(Date.now() - s.lastToolCallAt)} ago` : "AI connected · keep Safari open"
+      return
+    }
     const state = s.status === "connected" ? "AI has access to this tab"
       : s.status === "connecting" ? "AI access: connecting…" : "AI access: reconnecting…"
     const tool = s.lastTool ? (s.lastTool.length > 24 ? `${s.lastTool.slice(0, 23)}…` : s.lastTool) : "action"
@@ -130,7 +206,9 @@
   allow.addEventListener("click", async (e) => {
     if (!e.isTrusted) return
     if (!allowVisible) {
-      note = { text: "Allow it from the Agent Socket toolbar icon", until: Date.now() + 6000 }
+      // Safari has no visibility check, so there the popup asks.
+      const o = safari ? await chrome.runtime.sendMessage({ type: "open_popup" }).catch(() => null) : null
+      note = { text: o?.ok ? "Allow it in the Agent Socket popup" : ios ? "Allow it in Safari's page menu: Agent Socket" : "Allow it from the Agent Socket toolbar icon", until: Date.now() + 6000 }
       return void refresh()
     }
     allow.disabled = true
@@ -187,7 +265,7 @@
       } else {
         // No clipboard here: the popup has the link and its own Copy.
         const o = await chrome.runtime.sendMessage({ type: "open_popup" }).catch(() => null)
-        note = { text: o?.ok ? "Copy the new link in the Agent Socket popup" : "Click the Agent Socket toolbar icon to copy the new link", until: Date.now() + 6000 }
+        note = { text: o?.ok ? "Copy the new link in the Agent Socket popup" : ios ? "Copy the new link in Safari's page menu: Agent Socket" : "Click the Agent Socket toolbar icon to copy the new link", until: Date.now() + 6000 }
       }
     } finally {
       copy.disabled = false
@@ -197,9 +275,16 @@
 
   function remove() {
     clearInterval(timer)
+    letSleep()
+    document.removeEventListener("visibilitychange", onShow)
+    removeEventListener("pageshow", onShow)
+    removeEventListener("click", onTap, true)
+    removeEventListener("touchend", onTap, true)
     seen.disconnect()
     fit.disconnect()
     removeEventListener("resize", restore)
+    vv?.removeEventListener("resize", lift)
+    vv?.removeEventListener("scroll", lift)
     keep.disconnect()
     chrome.runtime.onMessage.removeListener(onMessage)
     host.remove()

@@ -1874,6 +1874,8 @@ async function main() {
       const yId = await tabIdOf(y)
       const ry = await sendToSW(popupPage, { type: "connect", tabId: yId })
       await testPage.bringToFront()
+      // The registry's late answer saves the record once more: only then can it be moved.
+      await waitFor(() => popupPage.evaluate(async (id) => (await chrome.storage.session.get(`as_session:${id}`))[`as_session:${id}`]?.registry?.status !== "loading", yId), 10000)
       // As if the record had been saved under a tab id that no longer exists.
       await popupPage.evaluate(async (id) => {
         const v = (await chrome.storage.session.get(`as_session:${id}`))[`as_session:${id}`]
@@ -1968,7 +1970,7 @@ async function main() {
       await d.goto(`chrome://extensions/?id=${extId}`)
       await sleep(1000)
       await d.evaluate(() => {
-        const find = (n) => n && (n.id === "hostAccess" ? n : [...(n.children ?? []), ...(n.shadowRoot ? [n.shadowRoot] : [])].map(find).find(Boolean))
+        const find = (n) => n && (n.id === "hostAccess" || n.id === "newHostAccess" ? n : [...(n.children ?? []), ...(n.shadowRoot ? [n.shadowRoot] : [])].map(find).find(Boolean))
         const sel = find(document.documentElement)
         sel.value = "ON_CLICK"
         sel.dispatchEvent(new Event("change", { bubbles: true }))

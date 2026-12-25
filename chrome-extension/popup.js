@@ -7,6 +7,8 @@ import { DEFAULT_SESSION_MINUTES, TIMER_CHOICES, clock, lengthLabel, originLabel
 import { COPY_PREFIX_MAX, DEFAULT_COPY_PREFIX, copyText, storedCopyPrefix } from "./lib/copy-text.js"
 import { LEVELS, createActivityStore, isEntryKey, levelOf } from "./lib/activity.js"
 import { SNAPSHOT_VERSION } from "./lib/messages.js"
+import { IOS, SAFARI, siteAccess } from "./lib/platform.js"
+import { STORE } from "./lib/target.js"
 
 const $ = (s) => document.querySelector(s)
 const statusDot = $("#status-dot")
@@ -23,6 +25,7 @@ const linkCard = $("#link-card")
 const linkInput = $("#link-input")
 const copyBtn = $("#copy-btn")
 const copyHint = $("#copy-hint")
+const shareBtn = $("#share-btn")
 const relayInput = $("#relay-input")
 const saveRelay = $("#save-relay")
 const profilesList = $("#profiles-list")
@@ -80,6 +83,12 @@ const pendingOtherList = $("#pending-other-list")
 const staleCard = $("#stale-card")
 const reloadExt = $("#reload-ext")
 const activity = createActivityStore(chrome.storage.local)
+
+document.documentElement.classList.toggle("ios", IOS)
+$("#version").textContent = `Version ${chrome.runtime.getManifest().version}`
+$("#registry-label").hidden = $("#registry-row").hidden = STORE
+// Safari on iPhone has no windows to focus.
+const focusWindow = async (id) => { await chrome.windows?.update?.(id, { focused: true })?.catch(() => {}) }
 
 let shownTab = null  // { id, windowId } of the tab the card shows
 let connectingHere = false  // this popup's Connect click is under way
@@ -258,7 +267,7 @@ function renderOthers(others, bound, cap) {
     const show = el("button", { class: "ghost small", "data-action": "show", text: "Show" })
     show.addEventListener("click", async () => {
       await chrome.tabs.update(o.id, { active: true }).catch(() => {})
-      await chrome.windows.update(o.windowId, { focused: true }).catch(() => {})
+      await focusWindow(o.windowId)
     })
     const stop = el("button", { class: "small", "data-action": "stop", text: "Stop" })
     stop.addEventListener("click", async () => {
@@ -535,8 +544,14 @@ resetCopyPrefixBtn.addEventListener("click", async () => {
 
 // Shown only for a connected tab whose page blocks /eval without user scripts.
 async function checkUserScripts(recheck = false) {
+  if (SAFARI) return  // there is nothing to turn on; agents.md tells the AI
   const us = await send({ type: "check_user_scripts", recheck })
   userScriptsWarn.hidden = !us?.ok || us.available || !us.blocked
+  if (STORE) {
+    $("#user-scripts-title").textContent = "The AI can't run its own code yet"
+    userScriptsHint.textContent = "Reading, clicking and typing work. To let it also run code in this tab, open the extension's details and turn on \"Allow User Scripts\"."
+    return
+  }
   const major = Number(navigator.userAgent.match(/Chrome\/(\d+)/)?.[1] ?? 0)
   userScriptsHint.textContent = major >= 138
     ? "The AI's /eval needs user scripts on sites like x.com, Google, GitHub. Open the extension's details page and turn on \"Allow User Scripts\"."
@@ -548,7 +563,7 @@ async function checkUserScripts(recheck = false) {
 tabRow.addEventListener("click", async () => {
   if (!shownTab) return
   await chrome.tabs.update(shownTab.id, { active: true }).catch(() => {})
-  await chrome.windows.update(shownTab.windowId, { focused: true }).catch(() => {})
+  await focusWindow(shownTab.windowId)
 })
 
 openExtDetailsBtn.addEventListener("click", async () => {
@@ -561,8 +576,15 @@ recheckUserScriptsBtn.addEventListener("click", async () => {
   try { await checkUserScripts(true) } finally { recheckUserScriptsBtn.disabled = false }
 })
 
+// Read ahead: Safari lets a tap write the clipboard or open the share sheet
+// only right away, not after waiting for storage.
+let copyPrefix
+const readCopyPrefix = async () => { copyPrefix = await storedCopyPrefix() }
+void readCopyPrefix()
+chrome.storage.onChanged.addListener((changes, area) => { if (area === "local" && "copy_prefix" in changes) void readCopyPrefix() })
+
 async function copyLinkToClipboard(input = linkInput) {
-  const text = copyText(input.value, await storedCopyPrefix())
+  const text = copyText(input.value, copyPrefix)
   try {
     await navigator.clipboard.writeText(text)
     return true
@@ -592,7 +614,10 @@ connectBtn.addEventListener("click", async () => {
   let outcome = ""
   try {
     // Site access is optional and asked for here, on the user's click.
-    if (!(await chrome.permissions.request({ origins: ["<all_urls>"] }))) {
+    // Safari's answer isn't the last word (the site may be allowed for this tab
+    // or day only): there Connect tries the page itself.
+    const granted = await chrome.permissions.request(siteAccess(tabUrl)).catch((e) => { if (SAFARI) return false; throw e })
+    if (!granted && !SAFARI) {
       setError(outcome = "Agent Socket needs site access to drive the tab.")
       return
     }
@@ -604,6 +629,7 @@ connectBtn.addEventListener("click", async () => {
     const copied = await copyLinkToClipboard()
     if (copied) flashCopied()
     copyHint.textContent = (copied ? "Link copied — paste it into your AI. " : "Paste this into your AI. ") +
+      (IOS ? "Then keep this tab open in Safari: the AI waits while you are in another app. " : "") +
       "Anyone with it can drive this tab until you stop."
     outcome = `Connected. ${copyHint.textContent}`
   } catch (e) {
@@ -623,8 +649,14 @@ disconnectBtn.addEventListener("click", async () => {
 })
 
 copyBtn.addEventListener("click", async () => {
-  await copyLinkToClipboard()
+  if (!(await copyLinkToClipboard())) return setError("Couldn't copy; select the link and copy it.")
   flashCopied()
+})
+
+// iPhone: straight to the Mac (AirDrop), a chat app or a message.
+shareBtn.hidden = !(IOS && navigator.share)
+shareBtn.addEventListener("click", () => {
+  navigator.share({ text: copyText(linkInput.value, copyPrefix) }).catch((e) => { if (e?.name !== "AbortError") setError("Couldn't open the share sheet; use Copy.") })
 })
 
 // Copying the new link acknowledges the change: banner, pill and badge go back to normal.
