@@ -14,8 +14,9 @@ export function noteShows(note, lastCallAt, now) {
   return (note.stays && !later) || now - Math.max(note.at, lastCallAt ?? 0) < NOTE_MS
 }
 
-export const NAME_SCHEMA = { type: "string", maxLength: NAME_MAX, description: "Your name (\"Claude\"), shown with this note. Send it with every note: other agents may be using the tab too." }
-const NOTE_SCHEMA = { type: "string", maxLength: NOTE_MAX, description: "What this step is for, in a short sentence for the person watching the page." }
+// Short: every tool carries both, and the agent reads them all. agents.md explains them.
+export const NAME_SCHEMA = { type: "string", description: "Your name, shown with it." }
+const NOTE_SCHEMA = { type: "string", description: "What this step is for, shown to the person." }
 
 /** One line of plain text at most `max` long, or null. */
 export function cleanNote(v, max = NOTE_MAX) {
