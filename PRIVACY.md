@@ -1,6 +1,6 @@
 # Privacy Policy — Agent Socket
 
-**Effective date: 2026-12-17**
+**Effective date: 2026-12-25**
 
 This privacy policy describes how the Agent Socket Chrome extension and its companion services, the relay (`agentsocket.dev`) and the tool registry (`registry.agentsocket.dev`), handle data.
 

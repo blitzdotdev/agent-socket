@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.7.0
+
+SDK `@agent-socket/sdk` 0.4.0, shell `@agent-socket/shell` 0.2.0, Chrome extension 0.9.0, Blender add-on 0.1.0 (unchanged).
 
 - **Extension, on updating**: as with 0.8.0, a tab connected before the update needs a new link: Chrome's update reloads the extension and its background worker, so the old link answers `503 app_offline`. Connect again and paste the new link.
 - **SDK** (0.4.0): an in-chat card's `pause()` can no longer run twice when a timer, the page becoming visible and a page tool call arrive together (the app's teardown ran twice).
