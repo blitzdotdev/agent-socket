@@ -20,7 +20,7 @@ import { DEFAULT_REGISTRY_BASE, buildRegistryTools, fetchSiteProfile } from "./l
 import { TIMER_CHOICES, deadlineFor, originAllowed, originLabel, originOf, sessionMinutes, shortLeft, timeLeft } from "./lib/limits.js"
 import { createActivityStore, describeCall, eventSummary, levelOf, parseArgs, replyOf } from "./lib/activity.js"
 import { MESSAGE_SENDERS, SNAPSHOT_VERSION, senderAllowed, senderKind } from "./lib/messages.js"
-import { frameList, takeFrame, withFrame } from "./lib/frames.js"
+import { closedFrames, frameList, takeFrame, withFrame } from "./lib/frames.js"
 import { noteShows, takeNote, withNote } from "./lib/notes.js"
 import { ANSWERS_KEPT, ASKS_MAX, answer, canCarry, newTalk, openTasks, personSays, riding, withMessages } from "./lib/talk.js"
 import { pageForbidsCode } from "./lib/page-code.js"
@@ -259,10 +259,15 @@ const pinFrame = (ts, frame) => async (tabId) => {
 async function framesOf(ts) {
   const all = chrome.scripting.executeScript({
     target: { tabId: ts.tabId, allFrames: true }, injectImmediately: true,
-    func: () => ({ url: location.href, origin: self.origin, title: document.title, w: innerWidth, h: innerHeight }),
+    func: (safari) => ({
+      url: location.href, origin: self.origin, title: document.title, w: innerWidth, h: innerHeight,
+      embeds: safari ? [...document.querySelectorAll("iframe[src]")].map((f) => ({ src: f.src, w: f.offsetWidth, h: f.offsetHeight })) : [],
+    }),
+    args: [SAFARI],
   }).catch(() => [])
   // A frame that never answers mustn't hold up /page_info.
-  return frameList(await Promise.race([all, new Promise((r) => setTimeout(() => r([]), 1500))]), usableFrame(ts))
+  const results = await Promise.race([all, new Promise((r) => setTimeout(() => r([]), 1500))])
+  return [...frameList(results, usableFrame(ts)), ...closedFrames(results)]
 }
 
 // ── session timer ──────────────────────────────────────────────────

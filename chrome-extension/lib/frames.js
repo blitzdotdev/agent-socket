@@ -29,3 +29,16 @@ export function frameList(results, usable) {
       ? { frame: frameId, url: String(url).slice(0, 300), title: String(title ?? "").slice(0, 100), w, h, usable: true }
       : { frame: frameId, url: origin, w, h, usable: false }))
 }
+
+/** Embedded pages Safari keeps the extension out of (it allows site by site), from what the pages around them say. No number: no tool can act there. */
+export function closedFrames(results) {
+  const reached = new Set(results.map((r) => r?.result?.origin))
+  const out = new Map()
+  for (const { src, w, h } of results.flatMap((r) => r?.result?.embeds ?? [])) {
+    let u
+    try { u = new URL(src) } catch { continue }
+    if (!/^https?:$/.test(u.protocol) || w < MIN_SIZE || h < MIN_SIZE || reached.has(u.origin) || out.has(u.origin)) continue
+    out.set(u.origin, { url: u.origin, w, h, usable: false, reason: `Safari hasn't let Agent Socket into ${u.host}. The user can open that site in Safari and allow Agent Socket there, then reload this page.` })
+  }
+  return [...out.values()].slice(0, MAX_FRAMES)
+}
