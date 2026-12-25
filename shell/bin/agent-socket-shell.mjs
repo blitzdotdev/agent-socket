@@ -61,7 +61,7 @@ if (["install", "status", "uninstall"].includes(args[0]) && process.getuid?.() =
   const user = opt("--user")
   if (!user || user.startsWith("-")) die(`with sudo, name the user it runs as: sudo npx @agent-socket/shell@latest ${args[0]} --user <name>`)
   const { asAdmin } = await import("../lib/admin.mjs")
-  try { await asAdmin(args[0], { user, relay: RELAY, relayArgs: opt("--relay") ? ["--relay", opt("--relay")] : [], pkg: PKG }) } catch (e) { die(e.message) }
+  try { await asAdmin(args[0], { user, relayArgs: opt("--relay") ? ["--relay", opt("--relay")] : [], pkg: PKG }) } catch (e) { die(e.message) }
   process.exit(process.exitCode ?? 0)
 }
 if (args.includes("--user")) die(`--user needs sudo: sudo npx @agent-socket/shell ${args[0] ?? "install"} --user ${opt("--user") ?? "<name>"}`)

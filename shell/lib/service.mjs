@@ -19,11 +19,8 @@ const DOMAIN = `gui/${process.getuid?.()}`
 const USER = os.userInfo().username
 const DAEMON_LABEL = `${LABEL}.${USER}`
 const DAEMON_PLIST = `/Library/LaunchDaemons/${DAEMON_LABEL}.plist`
-const DAEMON_FILE = at(`${DAEMON_LABEL}.plist`)   // the daemon's file, ready for an admin to put in place
-// The admin's command names a relay other than the default, so a private relay isn't lost on the way.
-// The admin pastes it into a shell, so anything beyond plain URL characters is single-quoted.
-const shellArg = (s) => /^[A-Za-z0-9._~:\/@%+=,-]+$/.test(s) ? s : `'${s.replace(/'/g, "'\\''")}'`
-const relayFlag = (relay) => relay && relay !== "https://agentsocket.dev" ? ` --relay ${shellArg(relay)}` : ""
+const readText = (name) => { try { return fs.readFileSync(at(name), "utf8").trim() || null } catch { return null } }
+const ADMIN_CMD = `sudo npx -y @agent-socket/shell@latest install --user ${USER}`
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const out = (s = "") => process.stdout.write(s + "\n")
 const cmd = (bin, ...args) => { const r = spawnSync(bin, args, { encoding: "utf8" }); return { ok: r.status === 0, text: `${r.stdout ?? ""}${r.stderr ?? ""}`.trim() } }
@@ -44,12 +41,12 @@ const cleanPath = () => [...new Set((process.env.PATH ?? "").split(":"))].filter
 const xml = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;")
 
 // daemon: a system daemon running as `user` (nobody logged in), with the home a login would give it. Root builds
-// the daemon's file with this itself (admin.mjs): it never copies one the user wrote. Its output goes to /dev/null:
-// launchd may open those files as root, and a path in the user's home could be a link to anywhere. The shell keeps
-// its own log (shell.log), written as the user.
+// the daemon's file with this itself (admin.mjs), from fixed values only: the relay isn't in it (launch.mjs reads the
+// user's `relay` file), so root reads nothing the user wrote. Its output goes to /dev/null: launchd may open those
+// files as root, and a path in the user's home could be a link to anywhere. The shell keeps its own log (shell.log).
 export function plist(relay, daemon = false, { user = USER, home = os.homedir() } = {}) {
   const dir = path.join(home, ".agent-socket", "shell")
-  const args = [stableNode(process.execPath), path.join(dir, "launch.mjs"), relay]
+  const args = [stableNode(process.execPath), path.join(dir, "launch.mjs"), ...(daemon ? [] : [relay])]
   const asUser = daemon ? `
   <key>UserName</key><string>${xml(user)}</string>
   <key>EnvironmentVariables</key><dict><key>HOME</key><string>${xml(home)}</string><key>USER</key><string>${xml(user)}</string></dict>` : ""
@@ -92,7 +89,9 @@ export async function install({ relay, relayGiven, version, forAdmin = false }) 
   macOnly()
   surviveClosedOutput()
   const saved = readJson("session.json"), up = await ask("status")
-  if (!relayGiven) relay = up?.relay ?? saved?.relay ?? relay
+  // The relay: the running one's, the saved session's, or the one an earlier install prepared (`relay`, which the
+  // system daemon reads).
+  if (!relayGiven) relay = up?.relay ?? saved?.relay ?? readText("relay") ?? relay
   if (up && up.relay !== relay) throw new Error(`it is installed with the relay ${up.relay}: run uninstall first, which ends its link.`)
 
   fs.mkdirSync(at("versions"), { recursive: true, mode: 0o700 })
@@ -102,17 +101,17 @@ export async function install({ relay, relayGiven, version, forAdmin = false }) 
   fs.copyFileSync(path.join(PKG, "lib", "launch.mjs"), at("launch.new"))
   fs.renameSync(at("launch.new"), at("launch.mjs"))
   switchTo(version, { path: cleanPath() })
+  fs.writeFileSync(at("relay.new"), relay + "\n")
+  fs.renameSync(at("relay.new"), at("relay"))
 
   // Nobody logged in to the desktop (or it was installed that way before): a system daemon, put in place by an admin.
   if (forAdmin || fs.existsSync(DAEMON_PLIST) || !launchctl("print", DOMAIN).ok) {
-    fs.writeFileSync(DAEMON_FILE, plist(relay, true))
     if (forAdmin) {
       // A desktop agent from an earlier plain install would start a second copy at each login.
       if (fs.existsSync(PLIST)) { fs.rmSync(PLIST, { force: true }); await stop() }
       return out(`Set up as ${USER} (version ${version}); starting it as a system daemon.`)
     }
-    const placed = fs.existsSync(DAEMON_PLIST) && fs.readFileSync(DAEMON_PLIST, "utf8")
-    if (up && placed === plist(relay, true)) {
+    if (up && fs.existsSync(DAEMON_PLIST)) {
       await ask("restart")
       out(`agent-socket shell ${version} is in place. The running one (${up.version}) switches to it when no command runs.`)
       out(`The link stays the same:\n  ${up.link ?? saved?.link}`)
@@ -120,7 +119,7 @@ export async function install({ relay, relayGiven, version, forAdmin = false }) 
     }
     out(`agent-socket shell ${version} is ready. Nobody is logged in to this Mac's desktop, so it runs as a system daemon`)
     out(`as ${USER}, from boot, with no login. That needs an admin once. Ask one to run:\n`)
-    out(`  sudo npx -y @agent-socket/shell@latest install --user ${USER}${relayFlag(relay)}\n`)
+    out(`  ${ADMIN_CMD}\n`)
     out("Then the link: npx @agent-socket/shell@latest status")
     out(`Whoever has the link can run any command on this Mac as ${USER}, without asking anyone. Updates need no admin.`)
     return
@@ -160,11 +159,9 @@ export async function status() {
   if (s) {
     out(`${s.connected ? "On" : "On, but not connected: it keeps trying"} · version ${s.version} · ${s.running} running${s.restarting ? " · restarts when they end" : ""}`)
     if (s.link) out(`Link: ${s.link}`)
-  } else if (fs.existsSync(DAEMON_FILE) && !fs.existsSync(DAEMON_PLIST)) {
+  } else if (fs.existsSync(at("relay")) && !fs.existsSync(PLIST) && !fs.existsSync(DAEMON_PLIST)) {
     out("Ready, but not running: an admin still has to start it (nobody logged in to this Mac's desktop). The command:")
-    // Read back from the plist: undo xml()'s escaping.
-    const prepared = /<string>(https?:\/\/[^<]+)<\/string><\/array>/.exec(fs.readFileSync(DAEMON_FILE, "utf8"))?.[1]?.replace(/&lt;/g, "<").replace(/&amp;/g, "&")
-    out(`  sudo npx -y @agent-socket/shell@latest install --user ${USER}${relayFlag(prepared)}`)
+    out(`  ${ADMIN_CMD}`)
   } else if (fs.existsSync(at("state.json"))) {
     out("Installed, but not running.")
     const node = /<array><string>([^<]*)/.exec(fs.existsSync(PLIST) ? fs.readFileSync(PLIST, "utf8") : "")?.[1]
