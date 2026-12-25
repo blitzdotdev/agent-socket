@@ -1,6 +1,6 @@
 {
   "name": "@agent-socket/shell",
-  "version": "0.1.3",
+  "version": "0.2.0",
   "type": "module",
   "license": "Apache-2.0",
   "description": "Let an AI agent anywhere run shell commands on your machine through an agent-socket link: in a terminal each one waits for you, or always on (install) for a machine given to agents.",
