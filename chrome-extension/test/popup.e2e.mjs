@@ -11,7 +11,7 @@
 //      connecting it gives it its own working link; each tab's popup shows
 //      its own link.
 //   4. Update from an older build with a live session (OLD_REF, default
-//      v0.5.0, which shipped extension 0.7.0: what users have). The files on
+//      v0.6.0, which shipped extension 0.8.0: the last release). The files on
 //      disk change but Chrome keeps running the old background worker until
 //      the extension is reloaded, while the popup always loads from disk. The
 //      popup must still show the link or say to reload, never a half-drawn
@@ -61,7 +61,7 @@ const REGISTRY_BASE = `http://127.0.0.1:${STATIC_PORT}/registry`
 const SLOW_HOST = "slow-site.test"
 const FAST_HOST = "fast-site.test"
 const REGISTRY_SLOW_MS = 2500
-const OLD_REF = process.env.OLD_REF ?? "v0.5.0"
+const OLD_REF = process.env.OLD_REF ?? "v0.6.0"   // the last release (extension 0.8.0)
 const SHOT_DIR = process.env.SHOT_DIR ?? ""
 const LINK_RE = /^http:\/\/127\.0\.0\.1:\d+\/v1\/t\/as_[0-9A-Za-z]{8}_[\w-]+\/agents\.md$/
 

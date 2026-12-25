@@ -8,7 +8,7 @@ Runs in browsers, Cloudflare Workers and Node 22+ on the built-in `WebSocket`. N
 npm i @agent-socket/sdk
 ```
 
-In a page without a bundler: `import { connect } from "https://esm.sh/@agent-socket/sdk@0.2"`.
+In a page without a bundler: `import { connect } from "https://esm.sh/@agent-socket/sdk@0.4"`.
 
 ## Example
 
@@ -48,6 +48,7 @@ Opens the WebSocket, registers, and resolves once the relay accepts. If this fir
 | `onReconnect` | `({ sessionId, resumed }) => void`. Called after every successful reconnect. |
 | `onSessionChanged` | `({ priorSessionId, sessionId, tokensRemapped, reason, closeCode?, offlineMs }) => void`. Called after a reconnect when links changed. `tokensRemapped` maps old URL to new URL; `reason` says why (see [Reconnects](#reconnects)). |
 | `resume` | `{ sessionId, secret, tasks? }` of an earlier session, to keep its links after a restart. See [Surviving a restart](#surviving-a-restart). |
+| `keep` | `true`: the relay holds the session until the app ends it (`close()`, `endSession()`), however long the app is away, so its links keep working. Without it a session the app left is held 24 h. A self-hosted relay older than release 0.7.0 ignores it and holds 24 h. |
 | `heartbeatIntervalMs` | Ping after this long without traffic. Default 25000. The ping is the fixed frame `{"type":"ping","id":"as_hb"}`, which the relay's runtime answers without waking the session. |
 | `heartbeatTimeoutMs` | Close and reconnect if no pong arrives within this. Default 50000. |
 
