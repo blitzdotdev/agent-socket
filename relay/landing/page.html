@@ -292,7 +292,7 @@ footer a:hover{color:var(--ink)}
     <p>For a Mac that belongs to your agents, like a Mac VM, install the shell once and keep the link:</p>
     <ol class="steps">
       <li><span>Run <span class="chip">npx @agent-socket/shell install</span> on that Mac. It prints the link.</span></li>
-      <li><span>It starts again when you log in, comes back after a crash, and updates itself.</span></li>
+      <li><span>It starts again when you log in, comes back after a crash, and updates itself. On a Mac nobody logs in to (a VM), an admin runs <span class="chip">sudo npx @agent-socket/shell install --user &lt;name&gt;</span> once instead: then it runs as that user from boot.</span></li>
       <li><span>The link stays the same until you uninstall it, however long the Mac is off.</span></li>
     </ol>
     <p>Here commands run as they arrive, and nobody is asked. Whoever has the link can do anything you can do on that Mac, so don't install it on your own computer. <span class="chip">status</span> shows the link and <span class="chip">uninstall</span> ends it. <a href="https://github.com/blitzdotdev/agent-socket/tree/master/shell#always-on-mac">More about always on</a>.</p>
