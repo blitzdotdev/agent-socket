@@ -20,6 +20,8 @@ const USER = os.userInfo().username
 const DAEMON_LABEL = `${LABEL}.${USER}`
 const DAEMON_PLIST = `/Library/LaunchDaemons/${DAEMON_LABEL}.plist`
 const DAEMON_FILE = at(`${DAEMON_LABEL}.plist`)   // the daemon's file, ready for an admin to put in place
+// The admin's command names a relay other than the default, so a private relay isn't lost on the way.
+const relayFlag = (relay) => relay && relay !== "https://agentsocket.dev" ? ` --relay ${relay}` : ""
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const out = (s = "") => process.stdout.write(s + "\n")
 const cmd = (bin, ...args) => { const r = spawnSync(bin, args, { encoding: "utf8" }); return { ok: r.status === 0, text: `${r.stdout ?? ""}${r.stderr ?? ""}`.trim() } }
@@ -116,7 +118,7 @@ export async function install({ relay, relayGiven, version, forAdmin = false }) 
     }
     out(`agent-socket shell ${version} is ready. Nobody is logged in to this Mac's desktop, so it runs as a system daemon`)
     out(`as ${USER}, from boot, with no login. That needs an admin once. Ask one to run:\n`)
-    out(`  sudo npx -y @agent-socket/shell@latest install --user ${USER}\n`)
+    out(`  sudo npx -y @agent-socket/shell@latest install --user ${USER}${relayFlag(relay)}\n`)
     out("Then the link: npx @agent-socket/shell@latest status")
     out(`Whoever has the link can run any command on this Mac as ${USER}, without asking anyone. Updates need no admin.`)
     return
@@ -158,7 +160,8 @@ export async function status() {
     if (s.link) out(`Link: ${s.link}`)
   } else if (fs.existsSync(DAEMON_FILE) && !fs.existsSync(DAEMON_PLIST)) {
     out("Ready, but not running: an admin still has to start it (nobody logged in to this Mac's desktop). The command:")
-    out(`  sudo npx -y @agent-socket/shell@latest install --user ${USER}`)
+    const prepared = /<string>(https?:\/\/[^<]+)<\/string><\/array>/.exec(fs.readFileSync(DAEMON_FILE, "utf8"))?.[1]
+    out(`  sudo npx -y @agent-socket/shell@latest install --user ${USER}${relayFlag(prepared)}`)
   } else if (fs.existsSync(at("state.json"))) {
     out("Installed, but not running.")
     const node = /<array><string>([^<]*)/.exec(fs.existsSync(PLIST) ? fs.readFileSync(PLIST, "utf8") : "")?.[1]
