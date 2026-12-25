@@ -4,7 +4,7 @@
 // Needs a short grace (run.mjs boots the relay with 3000); SKIPs otherwise.
 
 import { Assert } from "../lib/assert.mjs"
-import { openRawWs, httpGet, httpPost, killWs, resumeGraceMs, RELAY_HTTP, sdkHeartbeat, until } from "../lib/relay.mjs"
+import { openRawWs, debugState, httpGet, httpPost, killWs, resumeGraceMs, RELAY_HTTP, sdkHeartbeat, until } from "../lib/relay.mjs"
 import { connect, noBackoff } from "@agent-socket/sdk"
 
 export default async function () {
@@ -19,6 +19,14 @@ export default async function () {
   const { sessionId, resumeSecret } = await c.waitFor((m) => m.type === "register_reply" && m.ok)
   c.send({ type: "mint_agent_token", id: "m1", label: "x" })
   const { token } = await c.waitFor((m) => m.type === "mint_agent_token_reply" && m.id === "m1")
+  // One that asks to be held longer, and one that asks for more than the maximum.
+  const long = openRawWs()
+  await long.waitOpen()
+  long.send({ type: "register", ...reg, holdMs: 60_000 })
+  const kept = await long.waitFor((m) => m.type === "register_reply" && m.ok)
+  long.send({ type: "mint_agent_token", id: "m1", label: "x" })
+  const { token: keptToken } = await long.waitFor((m) => m.type === "mint_agent_token_reply" && m.id === "m1")
+  await killWs(kept.sessionId)
   await killWs(sessionId)
   await c.closed
   await new Promise((r) => setTimeout(r, grace + 1000))
@@ -32,6 +40,15 @@ export default async function () {
   const reply = await late.waitFor((m) => m.type === "register_reply")
   a.equal(reply.error?.code, "resume_failed", "late resume → resume_failed")
   a.equal((await late.closed).code, 4401, "late resume closed 4401")
+
+  a.equal((await httpGet(`/v1/t/${keptToken}/agents.md`)).status, 200, "holdMs: still there after the grace window")
+  const back = openRawWs({ resumeSession: kept.sessionId })
+  await back.waitOpen()
+  back.send({ type: "resume", sessionId: kept.sessionId, secret: kept.resumeSecret, ...reg, holdMs: 1e15 })
+  a.ok((await back.waitFor((m) => m.type === "register_reply")).resumed, "holdMs: resumed")
+  await killWs(kept.sessionId)
+  const { heldUntil } = await debugState(kept.sessionId)
+  a.ok(heldUntil > Date.now() + 29 * 86_400_000 && heldUntil < Date.now() + 31 * 86_400_000, "holdMs: 30 days at most", { heldUntil })
 
   // SDK: drop, wait out the grace with reconnects held back, then reconnect.
   let release

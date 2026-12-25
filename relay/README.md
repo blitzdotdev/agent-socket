@@ -47,7 +47,7 @@ The Cloudflare Worker and Durable Object behind agentsocket.dev. Apps hold a Web
 | `RESULT_KEEP_MS` | 86400000 | How long a stored result is kept at most (24 h); an hour after its first read if that's sooner. A task still waiting for its app this long ends with `504 tool_timeout`. |
 | `RESULT_BYTES_HELD` | 4294967296 | Stored results a session may hold at once (4 GiB, under Cloudflare's 10 GB per object); past it, `429 too_many_results`. |
 | `HEARTBEAT_TIMEOUT_MS` | 50000 | How long the app's socket may stay silent before the relay drops it and holds the session for resume. The SDK pings every 25 s. |
-| `RESUME_GRACE_MS` | 86400000 | How long a dropped app's session is held for resume (24 h), in Durable Object storage. `0` turns resume off. |
+| `RESUME_GRACE_MS` | 86400000 | How long a dropped app's session is held for resume (24 h), in Durable Object storage. An app can ask for longer with `holdMs`, up to 30 days. `0` turns resume off. |
 | `APP_MANIFEST_TTL_MS` | 3600000 | How long an app's manifest is cached (an hour); a manifest that failed to load is retried after a minute at most. |
 | `APP_SESSIONS_PER_ADDRESS_HOUR` | 60 | New app sessions per client address in an hour, counted at the page's first event (opens store nothing and aren't capped). `0`: no limit. |
 | `APP_EVENTS_PER_MIN` | 60 | Events a session's page may post in a minute. `0`: no limit. |

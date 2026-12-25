@@ -121,7 +121,7 @@ export async function status() {
     out("Installed, but not running.")
     const node = /<array><string>([^<]*)/.exec(fs.existsSync(PLIST) ? fs.readFileSync(PLIST, "utf8") : "")?.[1]
     if (node && !fs.existsSync(node)) out(`Its Node.js is gone (${node}): run install again.`)
-    else out(`See ${at("launchd.log")}, or run install again: the link stays the same if it was on in the last 24 hours.`)
+    else out(`See ${at("launchd.log")}, or run install again: the link stays the same if it was on in the last 30 days.`)
     if (kept?.link) out(`Its last link: ${kept.link}`)
   } else return out("Not installed: npx @agent-socket/shell install")
   out(`Log: ${LOG}`)
@@ -135,5 +135,5 @@ export async function uninstall() {
   await stop()
   const ended = saved?.secret ? await endSession({ baseUrl: saved.relay, sessionId: saved.sessionId, secret: saved.secret }) : true
   fs.rmSync(DIR, { recursive: true, force: true })
-  out(`Removed. ${ended ? "The link no longer works." : "The relay couldn't be told, so the link says \"offline\" for up to 24 hours and then ends."}`)
+  out(`Removed. ${ended ? "The link no longer works." : "The relay couldn't be told, so the link says \"offline\" for up to 30 days and then ends."}`)
 }

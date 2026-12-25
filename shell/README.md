@@ -40,7 +40,7 @@ npx @agent-socket/shell uninstall   # stops it and ends the link
 **Commands then run as they arrive, and nobody is asked.** Whoever has the link can do anything you can do on that Mac, for as long as it is installed. Don't install it on a computer with accounts or files the agents shouldn't reach.
 
 - It starts when you log in, comes back after a crash, and checks npm for a new version every hour. It switches when no command is running (after a day of waiting, anyway), and goes back to the version before if the new one doesn't connect.
-- The link stays the same through all of that. If the Mac is off or offline for more than 24 hours, the relay lets the session go and `status` shows a new link.
+- The link stays the same through all of that, and while the Mac is off or offline for up to 30 days. After that `status` shows a new link.
 - Several commands run at once, so agents can share the machine. They get no input: `sudo` can't ask for a password.
 - Every command is logged with its reason and how it ended, not its output, in `~/.agent-socket/shell/shell.log` (kept to about 20 MB).
 - What an agent leaves running (`npm run dev > log 2>&1 &`) keeps running when the shell restarts.
@@ -50,6 +50,16 @@ For a Mac nobody sits at:
 - Turn on automatic login (System Settings → Users & Groups), which needs FileVault off. It runs in your desktop session, where Xcode, the simulator and other apps work, so it needs you logged in.
 - Stop the Mac from sleeping (System Settings → Energy).
 - For screenshots, controlling apps or protected files, allow the `node` that `install` names under Privacy & Security. After a Homebrew upgrade of Node.js you may have to allow it again.
+
+### What you can set
+
+| | |
+|---|---|
+| `install`, `status`, `uninstall` | Everything above. `install` has no other options: the link, the restarts and the updates are always on. |
+| `--relay URL` | A self-hosted relay, for `install`, `serve` and the terminal mode. Also `AGENT_SOCKET_URL`. |
+| `--for 2h`, `--for none` | The terminal mode's timer. The always-on shell has none. |
+| `serve` | The same shell without launchd, for your own service manager. It doesn't update itself. |
+| `x-timeout`, `x-cwd` | Set by the agent for each command: its time limit in seconds (300 by default) and its folder. |
 
 `install` again to switch to the version you run it from, or to pick up a changed `PATH` or Node.js; the link stays the same.
 

@@ -123,6 +123,8 @@ export interface RegisterFrame {
   agentsMd: string
   appDescription?: string  // surfaced in tools.json's app.description
   tools: ToolDef[]
+  /** How long to hold the session while the app is away, when that is longer than the relay's own hold. 30 days at most. */
+  holdMs?: number
 }
 
 // Sent as the first frame on /v1/_ws?session=<sessionId> to reattach to a
@@ -136,6 +138,8 @@ export interface ResumeFrame {
   agentsMd: string
   appDescription?: string
   tools: ToolDef[]
+  /** As in `register`. */
+  holdMs?: number
   /** Tokens the app revoked while it was offline. */
   revokeTokens?: string[]
   /**

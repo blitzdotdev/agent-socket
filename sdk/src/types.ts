@@ -110,6 +110,11 @@ export interface ConnectOptions {
    */
   resume?: { sessionId: string; secret: string; tasks?: string[] }
   /**
+   * How long the relay keeps this session, and so its agent URLs, while the app is away (ms), when that is longer than
+   * the relay's own hold (24 h on agentsocket.dev). 30 days at most. For an app on a machine that may be off for days.
+   */
+  holdMs?: number
+  /**
    * Called when the WS drops, and again after each failed reconnect.
    * App decides when (or whether) to reconnect. Not called when the
    * initial connect() fails — that promise rejects instead.
