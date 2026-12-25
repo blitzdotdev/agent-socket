@@ -37,7 +37,14 @@ npx @agent-socket/shell@latest status      # link, version, log
 npx @agent-socket/shell@latest uninstall   # stops it and ends the link
 ```
 
-**A Mac with nobody logged in** (a Mac VM run for agents): `install` sees that there is no desktop session and gets it ready as a system daemon that runs as you, from boot, with no login. An admin runs the one `sudo` command it prints, once; updates and the link need nothing more. `uninstall` asks the admin to remove the daemon first, then ends the link.
+**A Mac nobody logs in to** (a Mac VM run for agents), as an admin, once:
+
+```bash
+sudo npx @agent-socket/shell@latest install --user <name>     # prints the link
+sudo npx @agent-socket/shell@latest uninstall --user <name>   # stops it and ends the link
+```
+
+It runs as `<name>` from boot, with no login, as a system daemon; root only puts that in place, and the files, updates and the link stay `<name>`'s. A plain `install` on such a Mac prepares it and prints this command for an admin.
 
 **Commands then run as they arrive, and nobody is asked.** Whoever has the link can do anything you can do on that Mac, for as long as it is installed. Don't install it on a computer with accounts or files the agents shouldn't reach.
 

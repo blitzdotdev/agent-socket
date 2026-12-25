@@ -38,6 +38,8 @@ if (args.includes("-h") || args.includes("--help") || args[0] === "help") {
   npx @agent-socket/shell status      its link, version and log
   npx @agent-socket/shell uninstall   stops it and ends its link
   npx @agent-socket/shell serve       the same without installing, for your own service manager
+  sudo npx @agent-socket/shell install --user <name>
+                                      always on, on a Mac nobody logs in to (a Mac VM): from boot, as <name>
 
 Without a command it prints a link to paste into the agent's chat. Each command the agent sends waits
 here: Enter runs it, n refuses it (with an optional note to the agent), e edits
@@ -52,10 +54,17 @@ if (typeof WebSocket !== "function") die(`needs Node.js 22 or newer (this is ${p
 
 // ── always on ──────────────────────────────────────────────────────────
 if (args[0] && !args[0].startsWith("-") && !["install", "status", "uninstall", "serve", "help"].includes(args[0])) die(`unknown command: ${args[0]} (see --help)`)
+if (["install", "status", "uninstall"].includes(args[0]) && process.getuid?.() === 0) {
+  // sudo: set it up for a user, as a system daemon (a Mac nobody logs in to), in one command.
+  const { asAdmin } = await import("../lib/admin.mjs")
+  try { await asAdmin(args[0], { user: opt("--user") || process.env.SUDO_USER, relayArgs: opt("--relay") ? ["--relay", opt("--relay")] : [], pkg: PKG }) } catch (e) { die(e.message) }
+  process.exit(process.exitCode ?? 0)
+}
+if (args.includes("--user")) die(`--user needs sudo: sudo npx @agent-socket/shell ${args[0] ?? "install"} --user ${opt("--user") ?? "<name>"}`)
 if (["install", "status", "uninstall"].includes(args[0])) {
   const service = await import("../lib/service.mjs")
-  try { await service[args[0]]({ relay: RELAY, relayGiven: !!(opt("--relay") || process.env.AGENT_SOCKET_URL), version: VERSION }) } catch (e) { die(e.message) }
-  process.exit(0)
+  try { await service[args[0]]({ relay: RELAY, relayGiven: !!(opt("--relay") || process.env.AGENT_SOCKET_URL), version: VERSION, forAdmin: args.includes("--for-admin") }) } catch (e) { die(e.message) }
+  process.exit(process.exitCode ?? 0)
 }
 if (args[0] === "serve") {
   // The same tools and helper; only who reads the commands differs.

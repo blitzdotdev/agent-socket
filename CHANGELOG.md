@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Shell** (0.2.1): always on, on a Mac with nobody logged in to the desktop (a Mac VM run for agents). `install` gets it ready as a system daemon that runs as the same user from boot, and prints the one `sudo` command an admin runs; until now it waited for a desktop login that never came. Updates and the link work as before. `status` says when the admin's step is missing; `uninstall` asks for the daemon to be removed first, then ends the link.
+- **Shell** (0.2.1): always on, on a Mac nobody logs in to (a Mac VM run for agents): `sudo npx @agent-socket/shell install --user <name>` sets it up in one command, as a system daemon that runs as `<name>` from boot. Root only puts the daemon in place; the files, updates and the link stay the user's. A plain `install` there prepares it and prints that command; until now it waited for a desktop login that never came. `uninstall --user` with sudo stops it and ends the link.
 
 ## 0.7.0
 

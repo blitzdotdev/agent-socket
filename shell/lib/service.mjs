@@ -20,7 +20,6 @@ const USER = os.userInfo().username
 const DAEMON_LABEL = `${LABEL}.${USER}`
 const DAEMON_PLIST = `/Library/LaunchDaemons/${DAEMON_LABEL}.plist`
 const DAEMON_FILE = at(`${DAEMON_LABEL}.plist`)   // the daemon's file, ready for an admin to put in place
-const shq = (s) => `'${s.replace(/'/g, `'\\''`)}'`
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const out = (s = "") => process.stdout.write(s + "\n")
 const cmd = (bin, ...args) => { const r = spawnSync(bin, args, { encoding: "utf8" }); return { ok: r.status === 0, text: `${r.stdout ?? ""}${r.stderr ?? ""}`.trim() } }
@@ -80,7 +79,8 @@ function notes() {
   return list
 }
 
-export async function install({ relay, relayGiven, version }) {
+// forAdmin: run by `sudo … install --user` (admin.mjs), which puts the daemon in place itself.
+export async function install({ relay, relayGiven, version, forAdmin = false }) {
   macOnly()
   surviveClosedOutput()
   const saved = readJson("session.json"), up = await ask("status")
@@ -96,8 +96,9 @@ export async function install({ relay, relayGiven, version }) {
   switchTo(version, { path: cleanPath() })
 
   // Nobody logged in to the desktop (or it was installed that way before): a system daemon, put in place by an admin.
-  if (fs.existsSync(DAEMON_PLIST) || !launchctl("print", DOMAIN).ok) {
+  if (forAdmin || fs.existsSync(DAEMON_PLIST) || !launchctl("print", DOMAIN).ok) {
     fs.writeFileSync(DAEMON_FILE, plist(relay, true))
+    if (forAdmin) return out(`Set up as ${USER} (version ${version}); starting it as a system daemon.`)
     const placed = fs.existsSync(DAEMON_PLIST) && fs.readFileSync(DAEMON_PLIST, "utf8")
     if (up && placed === plist(relay, true)) {
       await ask("restart")
@@ -107,7 +108,7 @@ export async function install({ relay, relayGiven, version }) {
     }
     out(`agent-socket shell ${version} is ready. Nobody is logged in to this Mac's desktop, so it runs as a system daemon`)
     out(`as ${USER}, from boot, with no login. That needs an admin once. Ask one to run:\n`)
-    out(`  sudo install -m 644 -o root -g wheel ${shq(DAEMON_FILE)} ${DAEMON_PLIST} && sudo launchctl bootout system/${DAEMON_LABEL} 2>/dev/null; sudo launchctl bootstrap system ${DAEMON_PLIST}\n`)
+    out(`  sudo npx -y @agent-socket/shell@latest install --user ${USER}\n`)
     out("Then the link: npx @agent-socket/shell@latest status")
     out(`Whoever has the link can run any command on this Mac as ${USER}, without asking anyone. Updates need no admin.`)
     return
@@ -149,7 +150,7 @@ export async function status() {
     if (s.link) out(`Link: ${s.link}`)
   } else if (fs.existsSync(DAEMON_FILE) && !fs.existsSync(DAEMON_PLIST)) {
     out("Ready, but not running: an admin still has to start it (nobody logged in to this Mac's desktop). The command:")
-    out(`  sudo install -m 644 -o root -g wheel ${shq(DAEMON_FILE)} ${DAEMON_PLIST} && sudo launchctl bootstrap system ${DAEMON_PLIST}`)
+    out(`  sudo npx -y @agent-socket/shell@latest install --user ${USER}`)
   } else if (fs.existsSync(at("state.json"))) {
     out("Installed, but not running.")
     const node = /<array><string>([^<]*)/.exec(fs.existsSync(PLIST) ? fs.readFileSync(PLIST, "utf8") : "")?.[1]
@@ -166,8 +167,8 @@ export async function uninstall() {
   const saved = readJson("session.json")
   // A system daemon would start it again at once: an admin removes it first, then this ends the link.
   if (mac && fs.existsSync(DAEMON_PLIST)) {
-    out(`A system daemon runs it, and only an admin can stop that. Ask one to run:\n\n  sudo launchctl bootout system/${DAEMON_LABEL}; sudo rm ${DAEMON_PLIST}\n`)
-    out("Then run uninstall again: that ends the link and removes the rest.")
+    out(`A system daemon runs it, and only an admin can stop that. Ask one to run:\n\n  sudo npx -y @agent-socket/shell@latest uninstall --user ${USER}\n`)
+    out("That stops it, ends the link and removes the rest.")
     process.exitCode = 1
     return
   }
