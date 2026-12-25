@@ -1,4 +1,5 @@
-// What launchd starts: `node launch.mjs <relay>`. It runs the current version's `serve`, and goes
+// What launchd starts: `node launch.mjs <relay>` (the desktop agent), or `node launch.mjs` with the relay in the
+// `relay` file next to it (the system daemon, whose file root writes: the relay stays in the user's files). It runs the current version's `serve`, and goes
 // back to the previous one when a new version doesn't connect. `install` copies it out of the
 // package and updates leave it alone, so a bad release can't break the way back. All it asks of
 // a version: `bin/agent-socket-shell.mjs serve --managed --relay URL`, which emits CONNECTED on
@@ -10,7 +11,8 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 
 const DIR = path.dirname(fileURLToPath(import.meta.url))
 const STATE = path.join(DIR, "state.json")
-const RELAY = process.argv[2]
+const RELAY = process.argv[2] || (() => { try { return fs.readFileSync(path.join(DIR, "relay"), "utf8").trim() } catch { return "" } })()
+if (!RELAY) { process.stderr.write(`no relay: run npx @agent-socket/shell install again\n`); process.exit(1) }
 const CONNECTED = "agent-socket-shell:connected"
 const TRIES = 3
 const TRIAL_MS = Number(process.env.AGENT_SOCKET_SHELL_TRIAL_MS) || 5 * 60_000

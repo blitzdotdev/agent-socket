@@ -39,12 +39,14 @@ function machine(relay, env) {
   fs.cpSync(PKG, path.join(dir, "versions", VERSION), { recursive: true })
   fs.copyFileSync(path.join(PKG, "lib", "launch.mjs"), path.join(dir, "launch.mjs"))
   fs.writeFileSync(path.join(dir, "state.json"), JSON.stringify({ current: VERSION, path: process.env.PATH }))
+  // As the system daemon starts it: the relay in the user's `relay` file, not in launchd's arguments.
+  fs.writeFileSync(path.join(dir, "relay"), relay + "\n")
   fs.writeFileSync(path.join(home, ".profile"), "export FROM_PROFILE=yes\n")
   const m = { home, dir, starts: 0, child: null, stopped: false, errors: "" }
   m.env = { ...process.env, HOME: home, SHELL: "/bin/sh", AGENT_SOCKET_SHELL_HOLD_MS: "1500", ...env }
   m.start = () => {
     m.starts++
-    m.child = spawn(process.execPath, [path.join(dir, "launch.mjs"), relay], { env: m.env, stdio: ["ignore", "ignore", "pipe"] })
+    m.child = spawn(process.execPath, [path.join(dir, "launch.mjs")], { env: m.env, stdio: ["ignore", "ignore", "pipe"] })
     m.child.stderr.on("data", (d) => { m.errors += d })
     m.child.on("exit", () => { if (!m.stopped) setTimeout(m.start, 200) })
   }
@@ -218,6 +220,21 @@ export default async function () {
     const l2 = on.link
     const b2 = `${RELAY_HTTP}/v1/t/${/\/v1\/t\/([^/]+)/.exec(l2)[1]}`
     a.equal(output(await run(b2, "echo late")), "late", "…and works once it is there, with a log it can't write")
+
+    // No relay anywhere (a folder an install didn't finish): it says so and stops, not a session on some default.
+    const bare = fs.mkdtempSync(path.join(m.home, "bare-"))
+    fs.copyFileSync(path.join(PKG, "lib", "launch.mjs"), path.join(bare, "launch.mjs"))
+    const norelay = spawnSync(process.execPath, [path.join(bare, "launch.mjs")], { encoding: "utf8", timeout: 10_000 })
+    a.ok(norelay.status === 1 && /no relay/.test(norelay.stderr), "launch.mjs with no relay stops and says so", { norelay: norelay.stderr })
+
+    // A Mac with nobody logged in: the system daemon's file (launchd itself needs a Mac and an admin).
+    const { plist } = await import(path.join(PKG, "lib", "service.mjs"))
+    const daemon = plist(RELAY_HTTP, true), agent = plist(RELAY_HTTP, false), me = os.userInfo().username
+    a.ok(daemon.includes(`<key>UserName</key><string>${me}</string>`) && daemon.includes(`<key>HOME</key><string>${os.homedir()}</string>`)
+      && daemon.includes(`<string>dev.agentsocket.shell.${me}</string>`) && /<key>RunAtLoad<\/key><true\/>/.test(daemon) && /<key>KeepAlive<\/key><true\/>/.test(daemon)
+      && !daemon.includes(RELAY_HTTP) && daemon.includes("<string>/dev/null</string>"),
+      "the no-login daemon runs as this user, with its home, from boot; no relay in it, no output files", { daemon })
+    a.ok(!agent.includes("UserName") && agent.includes("<string>dev.agentsocket.shell</string>"), "the desktop agent's file is as before")
 
     // uninstall off a Mac (no launchd: the service is the person's own). Kept sessions never expire, so an uninstall
     // that can't reach the relay keeps what ends the link, and a later one ends it.
