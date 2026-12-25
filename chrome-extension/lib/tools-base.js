@@ -9,6 +9,8 @@ import { normalizeLocalHost, validateProfile } from "./profiles.js"
 import { SEAL_HEADER, SealError, checkSealKey } from "./sdk/index.js"
 import { SAFARI } from "./platform.js"
 import { STORE } from "./target.js"
+import { OPTIONS_MAX, OPTION_MAX, cleanOptions } from "./talk.js"
+import { NAME_SCHEMA, NOTE_MAX, cleanName, cleanNote } from "./notes.js"
 import { runWithoutUserScripts } from "./page-code.js"
 
 // ── helpers ─────────────────────────────────────────────────────────
@@ -207,6 +209,7 @@ async function execInPage(getTarget, fn, args) {
 // profiles can't reuse these; registry/src/rules.ts BASE_TOOL_PATHS mirrors
 // this list (test/profiles.unit.mjs checks both).
 export const BASE_TOOL_PATHS = new Set([
+  "/say",
   "/eval", "/page_info", "/dom_query", "/click", "/fill", "/wait_for", "/navigate", "/scroll",
   "/get_text", "/get_html", "/screenshot", "/save_site_profile",
   "/registry_search", "/registry_get", "/registry_submit",
@@ -218,8 +221,8 @@ export const BASE_TOOL_PATHS = new Set([
 // pinTab(tabId) → injection target for the tab's current document, or throws
 // an error with the 403 `response`; navRefusal(url) → that response for a
 // /navigate target outside the allowed sites, or null. sessionInfo() → extra
-// /page_info fields.
-export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusal, sessionInfo }) {
+// /page_info fields. say(text, name | null, { options } | null) shows a message or question in the bar → the reply.
+export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusal, sessionInfo, say }) {
   const target = pageTarget(getTabId, pinTab)
   return [
     // ── 1. The escape hatch: raw eval ────────────────────────────────
@@ -267,7 +270,7 @@ export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusa
     // ── 2. Page info ─────────────────────────────────────────────────
     {
       path: "/page_info",
-      description: "Return basic info about the connected tab: url, title, host, viewport, scroll position, document size, doc readyState, and a short text excerpt. Cheap; safe to call first. Also `session_ends_at` (ISO time the user's timer ends this session, or null) and `allowed_origins` (the sites you may act on in this tab, or \"any\").",
+      description: "Return basic info about the connected tab: url, title, host, viewport, scroll position, document size, doc readyState, and a short text excerpt. Cheap; safe to call first. `on_screen`: whether the person can see the page now. Also `session_ends_at` (ISO time the user's timer ends this session, or null) and `allowed_origins` (the sites you may act on in this tab, or \"any\").",
       input_schema: { type: "object", properties: {} },
       handler: async () => {
         try {
@@ -276,6 +279,7 @@ export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusa
             host: location.host,
             title: document.title,
             readyState: document.readyState,
+            on_screen: document.visibilityState === "visible",
             viewport: { w: innerWidth, h: innerHeight },
             scroll: { x: scrollX, y: scrollY },
             doc: { w: document.documentElement.scrollWidth, h: document.documentElement.scrollHeight },
@@ -729,6 +733,29 @@ export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusa
           if (pinTab) await pinTab(tabId)  // still on an allowed site
           return await encodeShot(captured, args)
         } catch (e) { return runtimeError(e) }
+      },
+    },
+
+    // ── Say or ask the person at the page ───────────────────────────
+    {
+      path: "/say",
+      description: `Say something to the person at the page, in the Agent Socket bar: that you're done, stuck, or what you need. With \`options\` they answer with one tap; with \`wait: true\` they type. The answer is this call's result: { answer } (or { answer: null, skipped: true }), after a 202 while they think. To explain a step, put \`note\` on its call instead. At most ${NOTE_MAX} characters, no secrets.`,
+      input_schema: {
+        type: "object", required: ["text"],
+        properties: {
+          text: { type: "string", maxLength: NOTE_MAX },
+          options: { type: "array", minItems: 2, maxItems: OPTIONS_MAX, items: { type: "string", maxLength: OPTION_MAX }, description: "Makes it a question with these buttons. They can still type something else." },
+          wait: { type: "boolean", default: false, description: "Wait for a typed answer (options wait by themselves)." },
+          by: NAME_SCHEMA,
+        },
+      },
+      handler: async ({ body }) => {
+        const args = parseBody(body)
+        const text = cleanNote(args?.text)
+        if (!text) return bad("expected { text: string }")
+        const { options, error } = cleanOptions(args.options)
+        if (error) return bad(error)
+        return say(text, cleanName(args.by), options.length || args.wait === true ? { options } : null)
       },
     },
 

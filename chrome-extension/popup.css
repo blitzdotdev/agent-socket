@@ -184,7 +184,7 @@ html.ios body { width: auto; font-size: 16px; padding: 16px 16px calc(16px + env
 /* The link is what the user came for: right under the tab. */
 html.ios body { display: flex; flex-direction: column; }
 html.ios body > * { order: 2; }
-html.ios :is(header, #stale-card, #changed-card, #tab-card, #paused-card, #nav-card) { order: 0; }
+html.ios :is(header, #stale-card, #changed-card, #tab-card, #talk-card, #paused-card, #nav-card) { order: 0; }
 html.ios #link-card { order: 1; }
 html.ios .actions { flex: none; }
 /* Safari puts the name above the popup itself, in the phone's light or dark
@@ -215,3 +215,10 @@ html.ios label.check { min-height: 40px; }
 html.ios label.check input { width: 20px; height: 20px; }
 html.ios .ellipsis, html.ios .tab-text .ellipsis { max-width: 100%; }
 html.ios a.link-danger { padding: 8px 0 8px 12px; }
+
+#talk-said { margin-bottom: 8px; font-size: 1.05em; overflow-wrap: anywhere; }
+#talk-by { color: var(--accent); }
+#talk-options { flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+#talk-options button { flex: 1 1 auto; overflow-wrap: anywhere; }
+#talk-state { margin-top: 6px; }
+#talk-options .skip { flex: 0 0 auto; }

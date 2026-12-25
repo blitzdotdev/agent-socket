@@ -122,6 +122,7 @@ function summaryText(path, args, reply, level, password, hide) {
     case "/fill":
       return [`fill ${sel}`, typeof args.value === "string" ? typed(args.value) : "", args.submit ? "and submit" : ""].filter(Boolean).join(" ")
     case "/navigate": return `navigate ${typeof args.url === "string" ? trunc(args.url, 100) : ""}`.trim()
+    case "/say": return `${args.options || args.wait ? "asked" : "said"}: ${typeof args.text === "string" ? trunc(oneLine(args.text), 160) : ""}`
     case "/eval": return `eval: ${typeof args.code === "string" ? trunc(oneLine(args.code), 80) : ""}`
     case "/wait_for": return `wait_for ${sel}${args.absent ? " (gone)" : ""}`
     case "/save_site_profile":
@@ -210,6 +211,7 @@ export const SESSION_EVENTS = {
   origin_allowed: (e) => `Allowed ${e.site} for this session`,
   origin_removed: (e) => `Removed ${e.site} from the allowed sites`,
   nav_allowed: (e) => `Allowed ${e.site} and opened the page the AI asked for`,
+  person_said: (e) => (e.hidden ? "You wrote to the AI" : e.text ? `You: ${trunc(oneLine(e.text), 200)}` : "You skipped a question"),
   nav_dismissed: (e) => `Didn't allow ${e.site}`,
   any_origin: (e) => (e.on ? "Allowed other sites in this tab" : "Locked to the allowed sites"),
   timer_set: (e) => (e.minutes ? `Timer set: stops ${e.minutes} min from then` : "Timer removed"),
@@ -251,7 +253,7 @@ export const sessionEntryIds = (entries, session) => entries.filter((e) => (e.se
 export function matchesFilter(e, q) {
   q = q.trim().toLowerCase()
   if (!q) return true
-  return [e.host, e.tool, e.summary, e.error, e.session].some((v) => typeof v === "string" && v.toLowerCase().includes(q))
+  return [e.host, e.tool, e.summary, e.note, e.error, e.session].some((v) => typeof v === "string" && v.toLowerCase().includes(q))
 }
 
 // ── storage ──────────────────────────────────────────────────────────
