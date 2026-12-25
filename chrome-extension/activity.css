@@ -86,3 +86,4 @@ pre.detail {
   font-family: inherit; font-size: 11.5px; font-variant-numeric: tabular-nums; white-space: pre-wrap; word-break: break-word;
 }
 .empty { padding: 30px 0; text-align: center; }
+.summary .note { white-space: normal; }

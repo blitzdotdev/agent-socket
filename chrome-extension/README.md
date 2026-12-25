@@ -126,7 +126,8 @@ connection events (drops, close codes, resumes), kept in memory only.
 | Path | What it does |
 | --- | --- |
 | `POST /eval` | Run arbitrary JS in the page's main world. The escape hatch — use this first on unfamiliar sites to find selectors. With `seal: true`, the returned string comes back sealed (below). |
-| `POST /page_info` | URL, title, host, viewport, scroll position, short text excerpt; `session_ends_at` and `allowed_origins`. |
+| `POST /page_info` | URL, title, host, viewport, scroll position, short text excerpt; `on_screen` (whether the person can see the page now), `session_ends_at` and `allowed_origins`. |
+| `POST /say` | Say something to the person at the page, in the bar. With `options` it is a question they answer with one tap, with `wait: true` a typed one; the answer is the call's result (`{ answer }`, after a 202). |
 | `POST /dom_query` | `querySelectorAll`, returns tag/id/classes/text/attrs of matches. |
 | `POST /click` | Click first element matching a selector. |
 | `POST /fill` | Fill an `<input>` / `<textarea>` / `contenteditable`. Dispatches input+change so React/Vue notice. Takes `sealed` instead of `value` for a secret (below). |
@@ -140,6 +141,10 @@ connection events (drops, close codes, resumes), kept in memory only.
 | `POST /registry_search` | Search the shared registry (hosts, notes, tool names/descriptions); compact hits. |
 | `POST /registry_get` | A site's approved registry profile: notes + tool list (code only with `include_code: true`). Defaults to the tab's host. |
 | `POST /registry_submit` | Send `{ host, notes, tools }` to the registry as a submission (validated locally first); pending maintainer review. |
+
+**Talking in the tab.** Every tool also takes `note`, a short sentence on what the step is for, and `by`, the agent's name: the bar shows them ("Claude: Filling in the address"), also beside an Allow request, and the activity log keeps them. They are always shown as the AI's words, as plain text, and the tool itself never gets them (a site tool with its own `note` or `by` keeps it). A name belongs to its one note, since several agents can share a link. A `/say` stays in the bar until the AI's next call; other notes go 30 s after the last one.
+
+The person can answer in the bar (options) or type in the popup (**Reply** opens it: a page can listen to its own keyboard). A question is a task of the session, so it stays open while the connection is down and when the worker restarts. What they write without being asked comes with the replies to the next calls as `person_says`, for a minute, so that every agent on the link sees it. The code is `lib/notes.js` and `lib/talk.js`.
 
 **Sealed secrets.** A secret on the page (a token, an API key) or one the AI types (a password) can cross between the tab and the AI's machine without entering the AI's context or passing the relay in plaintext ([protocol.md, Sealed secrets](../docs/protocol.md#sealed-secrets); the agents.md preamble gives the openssl commands).
 

@@ -53,6 +53,16 @@
     <div id="tools-source" class="muted small" hidden></div>
   </section>
 
+  <section id="talk-card" hidden>
+    <div id="talk-said" hidden><b id="talk-by"></b> <span id="talk-text"></span></div>
+    <div id="talk-options" class="row" hidden></div>
+    <form id="talk-form" class="url-row">
+      <input id="talk-input" maxlength="2000" autocomplete="off" enterkeyhint="send" />
+      <button id="talk-send">Send</button>
+    </form>
+    <div class="muted small" id="talk-state" hidden></div>
+  </section>
+
   <section id="paused-card" class="paused-banner" role="alert" hidden>
     <div class="warn-title" id="paused-title"></div>
     <div class="warn-body" id="paused-body"></div>

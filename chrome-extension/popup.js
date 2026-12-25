@@ -243,6 +243,7 @@ async function render() {
   toolsSource.style.color = snap.source?.registry?.status === "unreachable" ? "var(--warn)" : ""
   toolsSource.title = snap.source?.registry?.error ? `Registry: ${snap.source.registry.error}` : ""
   renderLimits(bound ? snap : null)
+  renderTalk(bound && !connecting ? snap.talk : null)
   await renderProfiles()
   await renderActivity(bound, snap.sessionIds)
   await checkUserScripts()
@@ -325,6 +326,43 @@ async function renderActivity(bound, sessionIds) {
 }
 
 openActivity.addEventListener("click", () => chrome.tabs.create({ url: chrome.runtime.getURL("activity.html") }))
+
+// ── talking with the AI: its question or last message, and a reply ───
+
+const talkCard = $("#talk-card"), talkOptions = $("#talk-options"), talkInput = $("#talk-input"), talkState = $("#talk-state")
+let askShown = null  // the open question's id
+function renderTalk(talk) {
+  talkCard.hidden = !talk  // (null too from a worker older than this popup)
+  if (!talk) { askShown = null; return }
+  const q = talk.ask, said = q ?? talk.note
+  $("#talk-said").hidden = !said
+  $("#talk-by").textContent = `${said?.by || "AI"}:`
+  $("#talk-text").textContent = said?.text ?? ""
+  talkInput.placeholder = !q ? "Write to the AI" : q.options.length ? "Or type an answer" : "Type an answer"
+  const last = talk.last
+  talkState.hidden = !last || !!q
+  if (last) talkState.textContent = `You: ${last.text.slice(0, 80)}${last.text.length > 80 ? "…" : ""} · ${last.sent ? "the AI has it" : "the AI gets it with its next action; if it has stopped, write in your chat"}`
+  if ((q?.id ?? null) === askShown) return
+  askShown = q?.id ?? null
+  talkOptions.hidden = !q
+  talkOptions.replaceChildren(...(q ? [
+    ...q.options.map((label, index) => el("button", { type: "button", text: label, onclick: () => reply({ index }) })),
+    el("button", { type: "button", class: "ghost small skip", text: "Skip", onclick: () => reply({}) }),
+  ] : []))
+}
+
+async function reply(what) {
+  setError("")
+  const res = await send(askShown ? { type: "answer", id: askShown, ...what } : { type: "person_say", ...what })
+  if (!res?.ok) setError(res?.error ?? "could not send it")
+  else if (what.text) talkInput.value = ""
+  await render()
+}
+$("#talk-form").addEventListener("submit", (e) => {
+  e.preventDefault()
+  const text = talkInput.value.trim()
+  if (text) void reply({ text })
+})
 
 // ── timer + site lock ───────────────────────────────────────────────
 

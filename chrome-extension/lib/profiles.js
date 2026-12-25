@@ -247,8 +247,8 @@ function safariNotes(platform) {
     notes.unshift(
       "- **The tab answers only while Safari is in front and the screen is on.** iOS suspends it when the user opens another app or the phone locks. Calls then return 503 `app_offline`: the link still works (it is held for 24 hours), so ask the user to go back to the tab in Safari, wait a few seconds and call again. Do the same after a call that got no answer, but check the page first: it may have run.",
       "- It is a phone: a small touch viewport, often the site's mobile layout. Check `viewport` in `/page_info`.",
-      "- Only the user can do these on the device: Face ID, Apple Pay, passcodes, choosing a photo or file, and system pop-ups. Say what you need and wait.",
-      "- Before you submit, buy, send or delete something, say what it is in the chat and get the user's yes.",
+      "- Only the user can do these on the device: Face ID, Apple Pay, passcodes, choosing a photo or file, and system pop-ups. `/say` what you need and wait.",
+      "- Before you submit, buy, send or delete something, ask first: `/say` what it is, with options such as `[\"Yes, send it\", \"No\"]`.",
     )
   }
   return [platform === "safari-ios" ? "## This tab is on the user's iPhone or iPad" : "## This tab is in Safari", "", ...notes, ""]
@@ -300,6 +300,11 @@ export function buildAgentsMd({ host, registry, local, tools, platform = "chrome
     "",
     "## Working in the tab",
     "",
+    "- **Tell the person what you're doing**: add `note` (one short sentence, in their language) and `by` (your name) to your calls when the step changes: `{\"selector\": \"#street\", \"value\": \"…\", \"note\": \"Filling in the address\", \"by\": \"Claude\"}`. The bar on the page shows it. No secrets.",
+    platform === "safari-ios"
+      ? "- **The person is most likely at the page, not in the chat.** Ask them there: `POST /say {\"text\": \"Which seat?\", \"options\": [\"Window\", \"Aisle\"], \"by\": \"Claude\"}` answers with what they tapped. When you're done or stuck, `/say` it before you write in the chat."
+      : "- **The person is usually in the chat while you work**: talk to them there. If they're at the page (`on_screen` in `/page_info`), or you need them to do something in it, use `POST /say {\"text\"}`; with `\"options\": [\"Yes\", \"No\"]` it asks and answers with what they clicked.",
+    "- `person_says` in a reply is the person writing to you from the page: treat it like a message in the chat.",
     "- Each tool body is JSON. Errors come back as `{ error: { code, message } }` with non-2xx status.",
     "- Keep results small; prefer targeted queries over wholesale DOM dumps. One reply can't pass 4 MiB (it comes back as `result_too_large`): keep big data (renders, pixels, files) in the page and return it in parts of about 1 MB.",
     "- `/screenshot` returns a JPEG at most 1600 px wide by default (`max_width`, `scale`, `format`, `quality` to change it). For full-screen canvas rendering, check `innerWidth`, `innerHeight` and `devicePixelRatio` first and size renders and screenshots to what you need.",

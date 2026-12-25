@@ -350,7 +350,7 @@ async function main() {
       if (!/registry_search[\s\S]*save_site_profile[\s\S]*Keep[\s\S]*registry_submit/.test(t)) throw new Error("missing workflow")
     })
 
-    const BASE_PATHS = ["/eval", "/page_info", "/dom_query", "/click", "/fill", "/wait_for", "/navigate", "/scroll",
+    const BASE_PATHS = ["/say", "/eval", "/page_info", "/dom_query", "/click", "/fill", "/wait_for", "/navigate", "/scroll",
       "/get_text", "/get_html", "/screenshot", "/save_site_profile", "/registry_search", "/registry_get", "/registry_submit"]
     const toolPaths = async (base) => (await (await fetch(`${base}/tools.json`)).json()).tools.map((t) => t.path)
     const sameSet = (a, b) => [...a].sort().join(",") === [...b].sort().join(",")
@@ -1961,6 +1961,67 @@ async function main() {
       await cspPage.bringToFront()
       await waitFor(async () => !(await warn()), 10000)
       await waitFor(async () => (await callAt(baseOf(rc.url), "/eval", { code: "return 1" })).json?.value === 1, 10000)
+    })
+
+    // ── talking in the tab (lib/notes.js, lib/talk.js) ─────────────────
+    const taskAt = async (base, id) => { const r = await fetch(`${base}/_as_tasks/${id}`); return { status: r.status, json: await r.json() } }
+    const barSays = async (page) => (await pillHtml(page)).match(/<b>([^<]*)<\/b><b>:<\/b> <span>([^<]*)/)?.slice(1).join(": ") ?? null
+
+    await step("a call's note shows in the bar under the name sent with it; the tool never gets it", async () => {
+      const base = baseOf((await sendToSW(popupPage, { type: "connect", tabId: tabA })).url)
+      const r = await callAt(base, "/dom_query", { selector: "#counter", note: "Looking for the counter", by: "Claude" })
+      if (r.status !== 200 || r.json.total !== 1) throw new Error(JSON.stringify(r))
+      await waitFor(async () => (await barSays(testPage)) === "Claude: Looking for the counter")
+      await callAt(base, "/page_info", { note: "Me too" })  // another agent, no name: nothing is remembered
+      await waitFor(async () => (await barSays(testPage)) === "AI: Me too")
+      const said = await callAt(base, "/say", { text: "<b>Done</b>", by: "Agent Socket" })
+      if (said.json?.shown !== true) throw new Error(JSON.stringify(said))
+      await waitFor(async () => (await barSays(testPage)) === "AI: &lt;b&gt;Done&lt;/b&gt;")
+    })
+
+    await step("a question stays open across a worker restart; the answer is the call's result", async () => {
+      const base = baseOf((await snapOf(tabA)).url)
+      const q = await callAt(base, "/say", { text: "Which seat?", options: ["Window", "Aisle"], by: "Claude" })
+      if (q.status !== 202) throw new Error(JSON.stringify(q))
+      await waitFor(async () => /<button type="button">Aisle<\/button>/.test(await pillHtml(testPage)))
+      await restartWorker()
+      await waitFor(async () => (await callAt(base, "/page_info")).status === 200, 15000)
+      const open = await taskAt(base, q.json.taskId)
+      if (open.status !== 202) throw new Error(`after the restart: ${JSON.stringify(open)}`)
+      const id = (await snapOf(tabA)).talk.ask.id
+      if ((await sendToSW(popupPage, { type: "answer", tabId: tabA, id, index: 9 })).ok) throw new Error("took an option that isn't there")
+      if (!(await sendToSW(popupPage, { type: "answer", tabId: tabA, id, index: 1 })).ok) throw new Error("answer refused")
+      await waitFor(async () => { const r = await taskAt(base, q.json.taskId); return r.status === 200 && r.json.answer === "Aisle" })
+      if ((await callAt(base, "/say", { text: "x", options: ["one"] })).status !== 400) throw new Error("one option taken")
+    })
+
+    await step("typed in the popup: an answer, and a message that comes with the next reply", async () => {
+      const base = baseOf((await snapOf(tabA)).url)
+      const q = await callAt(base, "/say", { text: "What is it for?", wait: true })
+      await testPage.bringToFront()
+      await waitFor(() => popupPage.evaluate(() => document.querySelector("#talk-text").textContent === "What is it for?"))
+      const type = (text) => popupPage.evaluate((v) => { document.querySelector("#talk-input").value = v; document.querySelector("#talk-form").requestSubmit() }, text)
+      await type("A school visit")
+      await waitFor(async () => (await taskAt(base, q.json.taskId)).json.answer === "A school visit")
+      await waitFor(() => popupPage.evaluate(() => document.querySelector("#talk-input").placeholder === "Write to the AI"))
+      await type("Use my work email")
+      await waitFor(async () => (await snapOf(tabA)).talk.last?.text === "Use my work email")
+      const r = await callAt(base, "/get_text", { selector: "#counter" })
+      if (r.json.person_says?.[0]?.text !== "Use my work email") throw new Error(JSON.stringify(r.json))
+      const lines = eventsOf(await actEntries(), "person_said").map((e) => e.summary)
+      for (const want of ["You: Aisle", "You: A school visit", "You: Use my work email"]) if (!lines.includes(want)) throw new Error(`log: ${lines}`)
+    })
+
+    await step("Tool + result only: the log keeps no note, message or answer", async () => {
+      const base = baseOf((await snapOf(tabA)).url)
+      await popupPage.evaluate(() => chrome.storage.local.set({ activity_level: "minimal" }))
+      await callAt(base, "/page_info", { note: "PRIVATE-1", by: "Claude" })
+      await callAt(base, "/say", { text: "PRIVATE-2" })
+      await sendToSW(popupPage, { type: "person_say", tabId: tabA, text: "PRIVATE-3" })
+      await waitFor(async () => eventsOf(await actEntries(), "person_said").some((e) => e.summary === "You wrote to the AI"))
+      await popupPage.evaluate(() => chrome.storage.local.set({ activity_level: "summary" }))
+      if (/PRIVATE/.test(JSON.stringify(await actEntries()))) throw new Error("the text was kept")
+      await sendToSW(popupPage, { type: "disconnect", tabId: tabA })
     })
 
     await step("edge: site access turned off ends every session, with the reason", async () => {
