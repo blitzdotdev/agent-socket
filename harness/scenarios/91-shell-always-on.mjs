@@ -236,6 +236,35 @@ export default async function () {
       "the no-login daemon runs as this user, with its home, from boot; no relay in it, no output files", { daemon })
     a.ok(!agent.includes("UserName") && agent.includes("<string>dev.agentsocket.shell</string>"), "the desktop agent's file is as before")
 
+    // What root does with what the user controls (admin.mjs; launchd and sudo themselves need a Mac).
+    const { clean, changeableBy } = await import(path.join(PKG, "lib", "admin.mjs"))
+    a.equal(clean("\x1b[2J\x1b]0;title\x07On \u00b7 ok\r\nLink: x\n"), "[2J]0;titleOn \u00b7 ok\nLink: x\n", "the user's output reaches the admin's terminal without control characters")
+    // Every path that could redirect Node.js: through a chain of links, each folder on the way; the system (as the
+    // user) says which they can write, here a stand-in, since everything this harness makes is its own.
+    const { pathsOf } = await import(path.join(PKG, "lib", "admin.mjs"))
+    const tree = fs.mkdtempSync(path.join(os.tmpdir(), "as-tree-"))
+    for (const d of ["real", "mid", "top"]) fs.mkdirSync(path.join(tree, d))
+    fs.writeFileSync(path.join(tree, "real", "node"), "")
+    fs.symlinkSync("../real/node", path.join(tree, "mid", "node"))
+    fs.symlinkSync(path.join(tree, "mid", "node"), path.join(tree, "top", "node"))
+    const top = path.join(tree, "top", "node"), seen = pathsOf(top)
+    a.ok(["top", "top/node", "mid", "mid/node", "real", "real/node"].every((p) => seen.includes(path.join(tree, p))) && seen.includes("/"),
+      "the paths that could redirect a Node.js reached through two links: every hop, every folder", { seen })
+    const owned = changeableBy(top, process.getuid(), () => new Set())
+    a.ok(owned && fs.lstatSync(owned).uid === process.getuid(), "one the user owns is changeable", { owned })
+    a.equal(changeableBy(top, 99999, () => new Set([path.join(tree, "mid")])), path.join(tree, "mid"), "…as is a link's folder in the middle they can write (a group's, say)")
+    a.equal(changeableBy(top, 99999, () => new Set([path.join(tree, "real", "node")])), path.join(tree, "real", "node"), "…or the file itself (sticky bit or not)")
+    // A link before `..`: the system follows it first (entry → safe/bridge/.. is controlled/, not safe/).
+    for (const d of ["safe", "controlled", "controlled/sub", "entry"]) fs.mkdirSync(path.join(tree, d))
+    fs.writeFileSync(path.join(tree, "controlled", "node"), ""); fs.writeFileSync(path.join(tree, "safe", "node"), "")
+    fs.symlinkSync("../controlled/sub", path.join(tree, "safe", "bridge"))
+    fs.symlinkSync("../safe/bridge/../node", path.join(tree, "entry", "node"))
+    const entry = path.join(tree, "entry", "node")
+    a.ok(fs.realpathSync.native(entry) === fs.realpathSync.native(path.join(tree, "controlled", "node")) && pathsOf(entry).includes(path.join(tree, "controlled", "node")) && !pathsOf(entry).includes(path.join(tree, "safe", "node")),
+      "a `..` after a link applies where the link leads, as the system opens it", { paths: pathsOf(entry) })
+    a.equal(changeableBy(entry, 99999, () => new Set([path.join(tree, "controlled")])), path.join(tree, "controlled"), "…so a folder the user can write there counts")
+    a.equal(changeableBy(top, 99999, (ps) => new Set(ps.filter((p) => fs.lstatSync(p).isSymbolicLink()))), null, "…but not a link they can only 'write' through (its mode means nothing), nor anything they can't")
+
     // uninstall off a Mac (no launchd: the service is the person's own). Kept sessions never expire, so an uninstall
     // that can't reach the relay keeps what ends the link, and a later one ends it.
     if (process.platform !== "darwin") {

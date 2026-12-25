@@ -40,11 +40,16 @@ npx @agent-socket/shell@latest uninstall   # stops it and ends the link
 **A Mac nobody logs in to** (a Mac VM run for agents), as an admin, once:
 
 ```bash
-sudo npx @agent-socket/shell@latest install --user <name>     # prints the link
-sudo npx @agent-socket/shell@latest uninstall --user <name>   # stops it and ends the link
+cd ~ && sudo npx -y @agent-socket/shell@latest install --user <name>     # prints the link
+cd ~ && sudo npx -y @agent-socket/shell@latest uninstall --user <name>   # stops it and ends the link
 ```
 
 It runs as `<name>` from boot, with no login, as a system daemon; root only puts that in place, and the files, updates and the link stay `<name>`'s. A plain `install` on such a Mac prepares it and prints this command for an admin.
+
+- Run it from your own folder (`cd ~`): `npx` as root uses packages and settings it finds in the folder it runs in, and `<name>` may be able to write the one you are in.
+- Use a Node.js that `<name>` can't change, such as the one nodejs.org's installer puts in `/usr/local`. Root runs it, so a Homebrew that `<name>` owns would let the agents change what runs as root; it stops if so.
+- Make `<name>` a standard account. If it is an admin, whoever has the link can likely do what an admin can; it says so.
+- The daemon has no desktop session: screenshots, controlling apps and the Xcode simulator don't work there. For those, use automatic login and a plain `install` (below).
 
 **Commands then run as they arrive, and nobody is asked.** Whoever has the link can do anything you can do on that Mac, for as long as it is installed. Don't install it on a computer with accounts or files the agents shouldn't reach.
 
@@ -54,9 +59,9 @@ It runs as `<name>` from boot, with no login, as a system daemon; root only puts
 - Every command is logged with its reason and how it ended, not its output, in `~/.agent-socket/shell/shell.log` (kept to about 20 MB).
 - What an agent leaves running (`npm run dev > log 2>&1 &`) keeps running when the shell restarts.
 
-For a Mac nobody sits at:
+For a Mac nobody sits at, with apps on its screen (with no screen work, the sudo setup above is simpler):
 
-- Turn on automatic login (System Settings → Users & Groups), which needs FileVault off. It runs in your desktop session, where Xcode, the simulator and other apps work, so it needs you logged in.
+- Turn on automatic login (System Settings → Users & Groups), which needs FileVault off. A plain `install` then runs in the desktop session, where Xcode, the simulator and other apps work. Run it from that session, not over SSH while nobody is logged in (then it asks for an admin, as above).
 - Stop the Mac from sleeping (System Settings → Energy).
 - For screenshots, controlling apps or protected files, allow the `node` that `install` names under Privacy & Security. After a Homebrew upgrade of Node.js you may have to allow it again.
 

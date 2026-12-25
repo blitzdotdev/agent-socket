@@ -38,7 +38,7 @@ if (args.includes("-h") || args.includes("--help") || args[0] === "help") {
   npx @agent-socket/shell status      its link, version and log
   npx @agent-socket/shell uninstall   stops it and ends its link
   npx @agent-socket/shell serve       the same without installing, for your own service manager
-  sudo npx @agent-socket/shell install --user <name>
+  cd ~ && sudo npx -y @agent-socket/shell@latest install --user <name>
                                       always on, on a Mac nobody logs in to (a Mac VM): from boot, as <name>
 
 Without a command it prints a link to paste into the agent's chat. Each command the agent sends waits
@@ -59,12 +59,17 @@ if (["install", "status", "uninstall"].includes(args[0]) && process.getuid?.() =
   // keeps the plain paths (a root-run `serve` on Linux still has status and uninstall). The user is always named:
   // falling back to the admin's own account would put commands-without-asking on the admin's computer.
   const user = opt("--user")
-  if (!user || user.startsWith("-")) die(`with sudo, name the user it runs as: sudo npx @agent-socket/shell@latest ${args[0]} --user <name>`)
+  const { adminCommand } = await import("../lib/service.mjs")
+  if (!user || user.startsWith("-")) die(`with sudo, name the user it runs as: ${adminCommand(args[0], "<name>")}`)
   const { asAdmin } = await import("../lib/admin.mjs")
-  try { await asAdmin(args[0], { user, relayArgs: opt("--relay") ? ["--relay", opt("--relay")] : [], pkg: PKG }) } catch (e) { die(e.message) }
+  // A relay named here (--relay, or AGENT_SOCKET_URL kept by sudo -E) goes to the user's step as an argument.
+  const relayArgs = opt("--relay") || process.env.AGENT_SOCKET_URL ? ["--relay", RELAY] : []
+  try { await asAdmin(args[0], { user, relayArgs, pkg: PKG }) } catch (e) { die(e.message) }
   process.exit(process.exitCode ?? 0)
 }
-if (args.includes("--user")) die(`--user needs sudo: sudo npx @agent-socket/shell ${args[0] ?? "install"} --user ${opt("--user") ?? "<name>"}`)
+if (args.includes("--user")) die(process.platform !== "darwin"
+  ? "--user sets up macOS's launchd. On Linux, run `npx -y @agent-socket/shell@latest serve` as that user under your own service manager."
+  : `--user needs sudo: cd ~ && sudo npx -y @agent-socket/shell@latest ${args[0] ?? "install"} --user ${opt("--user") ?? "<name>"}`)
 if (["install", "status", "uninstall"].includes(args[0])) {
   const service = await import("../lib/service.mjs")
   try { await service[args[0]]({ relay: RELAY, relayGiven: !!(opt("--relay") || process.env.AGENT_SOCKET_URL), version: VERSION, forAdmin: args.includes("--for-admin") }) } catch (e) { die(e.message) }
