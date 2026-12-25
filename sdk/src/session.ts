@@ -137,7 +137,7 @@ class SessionImpl implements Session {
   appId: string
   agentsMd: string
   appDescription: string
-  holdMs?: number
+  keep?: boolean
   // Tools by `${METHOD} ${path}` for fast dispatch
   toolsByRoute: Map<string, ToolHandler> = new Map()
   toolDefs: Tool[]
@@ -210,7 +210,7 @@ class SessionImpl implements Session {
     this.appId = opts.appId
     this.agentsMd = opts.agentsMd
     this.appDescription = opts.appDescription ?? ""
-    this.holdMs = opts.holdMs
+    this.keep = opts.keep
     this.toolDefs = opts.tools.map((t) => ({
       ...t,
       method: (t.method ?? "POST").toUpperCase(),
@@ -273,7 +273,7 @@ class SessionImpl implements Session {
         agentsMd: this.agentsMd,
         appDescription: this.appDescription,
         tools: wireTools(this.toolDefs),
-        ...(this.holdMs ? { holdMs: this.holdMs } : {}),
+        ...(this.keep ? { keep: true } : {}),
       }
       // The secret goes in the first frame, not the URL, so it stays out of logs.
       this._sendFrame(resume

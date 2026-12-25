@@ -40,7 +40,7 @@ npx @agent-socket/shell uninstall   # stops it and ends the link
 **Commands then run as they arrive, and nobody is asked.** Whoever has the link can do anything you can do on that Mac, for as long as it is installed. Don't install it on a computer with accounts or files the agents shouldn't reach.
 
 - It starts when you log in, comes back after a crash, and checks npm for a new version every hour. It switches when no command is running (after a day of waiting, anyway), and goes back to the version before if the new one doesn't connect.
-- The link stays the same through all of that, and while the Mac is off or offline for up to 30 days. After that `status` shows a new link.
+- The link stays the same until you run `uninstall`, however long the Mac is off.
 - Several commands run at once, so agents can share the machine. They get no input: `sudo` can't ask for a password.
 - Every command is logged with its reason and how it ended, not its output, in `~/.agent-socket/shell/shell.log` (kept to about 20 MB).
 - What an agent leaves running (`npm run dev > log 2>&1 &`) keeps running when the shell restarts.

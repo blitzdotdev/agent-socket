@@ -15,7 +15,6 @@ import { fetchUpdate } from "./update.mjs"
 const MAX_RUNNING = 90
 const LOG_MAX = 10 * 1024 * 1024
 const HOUR = 60 * 60_000
-const KEEP_LINK_MS = 30 * 24 * HOUR   // how long the relay keeps the link while this machine is off (its maximum)
 const UPDATE_FIRST_MS = Number(process.env.AGENT_SOCKET_SHELL_UPDATE_MS) || 5_000
 
 export async function serve({ relay, version, agentsMd, managed }) {
@@ -129,7 +128,7 @@ export async function serve({ relay, version, agentsMd, managed }) {
     try {
       session = await connect({
         baseUrl: relay, appId: "agent-socket-shell", appDescription: "Shell commands on the user's machine, run as they arrive.",
-        agentsMd, tools, resume, holdMs: KEEP_LINK_MS, onReconnect: save,
+        agentsMd, tools, resume, keep: true, onReconnect: save,
       })
     } catch (e) {
       log(`no connection to ${relay}, trying again: ${e.message}`)

@@ -110,10 +110,11 @@ export interface ConnectOptions {
    */
   resume?: { sessionId: string; secret: string; tasks?: string[] }
   /**
-   * How long the relay keeps this session, and so its agent URLs, while the app is away (ms), when that is longer than
-   * the relay's own hold (24 h on agentsocket.dev). 30 days at most. For an app on a machine that may be off for days.
+   * Keep this session, and so its agent URLs, for as long as the app is away, until close() or endSession(). Without it
+   * the relay ends the session when the app has been away for 24 h (agentsocket.dev). For an app that is installed on a
+   * machine and saves its `resumeSecret`; without the secret nobody can end the session any more.
    */
-  holdMs?: number
+  keep?: boolean
   /**
    * Called when the WS drops, and again after each failed reconnect.
    * App decides when (or whether) to reconnect. Not called when the
