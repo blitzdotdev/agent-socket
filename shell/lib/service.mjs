@@ -162,7 +162,8 @@ export async function status() {
     if (s.link) out(`Link: ${s.link}`)
   } else if (fs.existsSync(DAEMON_FILE) && !fs.existsSync(DAEMON_PLIST)) {
     out("Ready, but not running: an admin still has to start it (nobody logged in to this Mac's desktop). The command:")
-    const prepared = /<string>(https?:\/\/[^<]+)<\/string><\/array>/.exec(fs.readFileSync(DAEMON_FILE, "utf8"))?.[1]
+    // Read back from the plist: undo xml()'s escaping.
+    const prepared = /<string>(https?:\/\/[^<]+)<\/string><\/array>/.exec(fs.readFileSync(DAEMON_FILE, "utf8"))?.[1]?.replace(/&lt;/g, "<").replace(/&amp;/g, "&")
     out(`  sudo npx -y @agent-socket/shell@latest install --user ${USER}${relayFlag(prepared)}`)
   } else if (fs.existsSync(at("state.json"))) {
     out("Installed, but not running.")
