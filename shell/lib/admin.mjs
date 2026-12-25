@@ -29,18 +29,22 @@ function homeOf(user) {
 }
 
 // Every path whose change would change what `file` runs: each folder from /, each link on the way and every hop it
-// points to (relative or not, chains too), then the file it ends at.
+// points to (relative or not, chains too), then the file it ends at. Walked one name at a time as the system does: a
+// link is followed before a `..` after it applies, so nothing is collapsed in advance.
 export function pathsOf(file) {
-  const seen = new Set(), todo = [path.resolve(file)]
-  for (let n = 0; todo.length && n < 40; n++) {
-    let cur = "/"
-    seen.add(cur)
-    const parts = todo.pop().split("/").filter(Boolean)
-    for (let i = 0; i < parts.length; i++) {
-      cur = path.join(cur, parts[i])
-      seen.add(cur)
-      if (fs.lstatSync(cur).isSymbolicLink()) { todo.push(path.join(path.resolve(path.dirname(cur), fs.readlinkSync(cur)), ...parts.slice(i + 1))); break }
-    }
+  const seen = new Set(["/"])
+  let cur = "/", parts = path.resolve(file).split("/").filter(Boolean), hops = 0
+  while (parts.length) {
+    const part = parts.shift()
+    if (part === ".") continue
+    if (part === "..") { cur = path.dirname(cur); continue }
+    const next = cur === "/" ? `/${part}` : `${cur}/${part}`
+    seen.add(next)
+    if (!fs.lstatSync(next).isSymbolicLink()) { cur = next; continue }
+    if (++hops > 40) throw new Error(`too many links on the way to ${file}`)
+    const target = fs.readlinkSync(next)
+    parts = [...target.split("/").filter(Boolean), ...parts]
+    if (target.startsWith("/")) cur = "/"
   }
   return [...seen]
 }
