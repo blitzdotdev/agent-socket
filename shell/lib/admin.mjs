@@ -32,7 +32,11 @@ function keptRelay(home) {
     const st = fs.fstatSync(fd)
     if (!st.isFile() || st.size > 65536) return null
     const relay = JSON.parse(fs.readFileSync(fd, "utf8")).relay
-    return typeof relay === "string" && /^https?:\/\/[A-Za-z0-9.:-]+(\/[A-Za-z0-9._~\/-]*)?$/.test(relay) ? relay.replace(/\/+$/, "") : null
+    if (typeof relay !== "string") return null
+    // A URL and nothing more: http(s), no credentials, query or fragment (IPv6 hosts like http://[::1]:8787 too).
+    const u = new URL(relay)
+    if (!/^https?:$/.test(u.protocol) || u.username || u.password || u.search || u.hash) return null
+    return `${u.origin}${u.pathname.replace(/\/+$/, "")}`
   } catch { return null } finally { if (fd !== undefined) fs.closeSync(fd) }
 }
 
