@@ -270,7 +270,7 @@ export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusa
     // ── 2. Page info ─────────────────────────────────────────────────
     {
       path: "/page_info",
-      description: "Return basic info about the connected tab: url, title, host, viewport, scroll position, document size, doc readyState, and a short text excerpt. Cheap; safe to call first. `on_screen`: whether the person can see the page now. Also `session_ends_at` (ISO time the user's timer ends this session, or null) and `allowed_origins` (the sites you may act on in this tab, or \"any\").",
+      description: "Return basic info about the connected tab: url, title, host, viewport, scroll position, document size, doc readyState, and a short text excerpt. Cheap; safe to call first. `on_screen`: whether the person can see the page now. `frames`: pages embedded in it (a game, a payment form); call the page tools with `frame` to act inside one. Also `session_ends_at` (ISO time the user's timer ends this session, or null) and `allowed_origins` (the sites you may act on in this tab, or \"any\").",
       input_schema: { type: "object", properties: {} },
       handler: async () => {
         try {
@@ -285,7 +285,7 @@ export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusa
             doc: { w: document.documentElement.scrollWidth, h: document.documentElement.scrollHeight },
             text_excerpt: (document.body?.innerText || "").slice(0, 400),
           }))
-          return { ...info, ...sessionInfo?.() }
+          return { ...info, ...await sessionInfo?.() }
         } catch (e) { return runtimeError(e) }
       },
     },

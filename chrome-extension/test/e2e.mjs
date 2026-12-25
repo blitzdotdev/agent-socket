@@ -179,6 +179,11 @@ function startStatic() {
     const ct = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json" }[ext] ?? "application/octet-stream"
     // ?csp: a page whose CSP forbids eval (new Function), like x.com or GitHub.
     const csp = url.searchParams.has("csp") ? { "content-security-policy": "script-src 'self' 'unsafe-inline'" } : {}
+    // ?frames: two pages inside the page, one of the same site's subdomain, and one too small to matter.
+    if (url.searchParams.has("frames")) {
+      body = `<!doctype html><title>Framed</title><h1>Outside</h1><iframe src="http://${SITE_HOST}:${STATIC_PORT}/test-page.html?inner" width=400 height=300></iframe>
+        <iframe src="http://sub.${SITE_HOST}:${STATIC_PORT}/test-page.html?inner" width=400 height=300></iframe><iframe src="http://${OTHER_HOST}:${STATIC_PORT}/test-page.html" width=1 height=1></iframe>`
+    }
     // ?spin=<ms>: the page's main thread is busy for that long right after load.
     const spin = parseInt(url.searchParams.get("spin") ?? "", 10)
     if (spin > 0 && ext === ".html") {
@@ -209,7 +214,7 @@ async function launchChrome(extDir) {
       `--load-extension=${extDir}`,
       `--user-data-dir=${userDataDir}`,
       "--window-size=1280,900",
-      `--host-resolver-rules=MAP ${SITE_HOST} 127.0.0.1, MAP ${GENERIC_SITE_HOST} 127.0.0.1, MAP ${OTHER_HOST} 127.0.0.1`,
+      `--host-resolver-rules=MAP ${SITE_HOST} 127.0.0.1, MAP *.${SITE_HOST} 127.0.0.1, MAP ${GENERIC_SITE_HOST} 127.0.0.1, MAP ${OTHER_HOST} 127.0.0.1`,
     ],
     defaultViewport: null,
   })
@@ -2076,6 +2081,31 @@ async function main() {
       await waitFor(async () => (await buttons()) === 3)
       await sendToSW(popupPage, { type: "disconnect", tabId: tabA })
       await waitFor(async () => (await buttons()) === 0)
+    })
+
+    await step("frames: a page inside the page is used by its number, and only on an allowed site", async () => {
+      const f = await browser.newPage()
+      await f.goto(`${testUrl}?frames`, { waitUntil: "load" })
+      const fId = await tabIdOf(f)
+      const base = baseOf((await sendToSW(popupPage, { type: "connect", tabId: fId })).url)
+      let info
+      await waitFor(async () => (info = (await callAt(base, "/page_info")).json).frames?.length === 2)
+      const own = info.frames.find((x) => x.usable), sub = info.frames.find((x) => !x.usable)
+      // A subdomain is another site to the lock, as for the tab; only its origin is told.
+      if (!own?.url.endsWith("?inner") || sub?.url !== `http://sub.${SITE_HOST}:${STATIC_PORT}` || "title" in sub) throw new Error(JSON.stringify(info.frames))
+      if ((await callAt(base, "/dom_query", { selector: "#counter" })).json.total !== 0) throw new Error("the page itself has no counter")
+      const inOwn = await callAt(base, "/eval", { frame: own.frame, code: "return location.search + document.querySelectorAll('#counter').length" })
+      if (inOwn.json?.value !== "?inner1") throw new Error(JSON.stringify(inOwn))
+      const before = f.url()
+      const no = await callAt(base, "/dom_query", { selector: "#counter", frame: sub.frame })
+      if (no.status !== 403 || no.json.error.code !== "origin_not_allowed") throw new Error(JSON.stringify(no))
+      await waitFor(async () => (await pillHtml(f)).includes(`AI wants to use sub.${SITE_HOST}:${STATIC_PORT} in this page`))
+      await sendToSW(popupPage, { type: "allow_nav", tabId: fId, origin: sub.url })
+      const yes = await callAt(base, "/dom_query", { selector: "#counter", frame: sub.frame })
+      if (yes.json?.total !== 1 || f.url() !== before) throw new Error(`${JSON.stringify(yes)} ${f.url()}`)
+      if ((await callAt(base, "/click", { selector: "a", frame: 999999 })).json.error.code !== "frame_not_found") throw new Error("a frame that isn't there")
+      if ((await callAt(base, "/click", { selector: "a", frame: "x" })).status !== 400) throw new Error("not a number")
+      await f.close()
     })
 
     await step("edge: site access turned off ends every session, with the reason", async () => {
