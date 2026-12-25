@@ -4,7 +4,8 @@
 
 Shell `@agent-socket/shell` 0.2.1 (SDK 0.4.0, extension 0.9.0 unchanged).
 
-- **Shell** (0.2.1): always on, on a Mac nobody logs in to (a Mac VM run for agents): `sudo npx @agent-socket/shell install --user <name>` sets it up in one command, as a system daemon that runs as `<name>` from boot. Root only puts the daemon in place; the files, updates and the link stay the user's. A plain `install` there prepares it and prints that command; until now it waited for a desktop login that never came. `uninstall --user` with sudo stops it and ends the link.
+- **Shell** (0.2.1): always on, on a Mac nobody logs in to (a Mac VM run for agents): `cd ~ && sudo npx -y @agent-socket/shell@latest install --user <name>` sets it up in one command, as a system daemon that runs as `<name>` from boot. Root only puts the daemon in place; the files, updates and the link stay the user's. It stops if `<name>` could change the Node.js it runs (a Homebrew they own), refuses root, and says so when `<name>` is an admin. The daemon has no desktop session (no screenshots or GUI apps). `uninstall --user` with sudo stops it and ends the link.
+- **Shell**: a plain `install` with nobody logged in to the desktop (over SSH, say) prepares the daemon and prints the admin's command, where it used to set up a login agent and wait for a login; that includes a Mac with automatic login reached over SSH before anyone logged in. A plain `uninstall` with that daemon in place refuses (exit 1) and prints the admin's command.
 
 ## 0.7.0
 

@@ -20,7 +20,10 @@ const USER = os.userInfo().username
 const DAEMON_LABEL = `${LABEL}.${USER}`
 const DAEMON_PLIST = `/Library/LaunchDaemons/${DAEMON_LABEL}.plist`
 const readText = (name) => { try { return fs.readFileSync(at(name), "utf8").trim() || null } catch { return null } }
-const ADMIN_CMD = `sudo npx -y @agent-socket/shell@latest install --user ${USER}`
+// The admin's command, from their own folder: npx as root picks up packages and settings (node_modules, .npmrc) in the
+// folder it runs in, and the user may be able to write that one.
+export const adminCommand = (cmd, user) => `cd ~ && sudo npx -y @agent-socket/shell@latest ${cmd} --user ${user}`
+const ADMIN_CMD = adminCommand("install", USER)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const out = (s = "") => process.stdout.write(s + "\n")
 const cmd = (bin, ...args) => { const r = spawnSync(bin, args, { encoding: "utf8" }); return { ok: r.status === 0, text: `${r.stdout ?? ""}${r.stderr ?? ""}`.trim() } }
@@ -178,7 +181,7 @@ export async function uninstall() {
   const saved = readJson("session.json")
   // A system daemon would start it again at once: an admin removes it first, then this ends the link.
   if (mac && fs.existsSync(DAEMON_PLIST)) {
-    out(`A system daemon runs it, and only an admin can stop that. Ask one to run:\n\n  sudo npx -y @agent-socket/shell@latest uninstall --user ${USER}\n`)
+    out(`A system daemon runs it, and only an admin can stop that. Ask one to run:\n\n  ${adminCommand("uninstall", USER)}\n`)
     out("That stops it, ends the link and removes the rest.")
     process.exitCode = 1
     return

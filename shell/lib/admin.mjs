@@ -3,34 +3,78 @@
 // user, so the files, updates and the link stay theirs, as with a plain `install`. Also `status` and `uninstall`.
 //
 // Running as root, this reads nothing the user wrote and trusts nothing they control: programs by absolute path (not
-// the admin's PATH, where the user may own Homebrew), and the daemon's file built here from fixed values (the relay is
-// in the user's own files, which only their process reads).
+// the admin's PATH, where the user may own Homebrew), the daemon's file built here from fixed values (the relay is in
+// the user's own files, which only their process reads), what the user's side prints cleaned of control characters
+// before it reaches the admin's terminal, and no Node.js the user could change.
 
 import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
-import { plist, stableNode } from "./service.mjs"
+import { adminCommand, plist, stableNode } from "./service.mjs"
 
 const out = (s = "") => process.stdout.write(s + "\n")
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const run = (bin, args, opts = {}) => spawnSync(bin, args, { encoding: "utf8", ...opts })
 const launchctl = (...a) => run("/bin/launchctl", a)
+// The user's side prints it: no escape sequences (or any other control character) reach the admin's terminal.
+export const clean = (s) => String(s ?? "").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "")
 
 function homeOf(user) {
   const r = run("/usr/bin/dscl", [".", "-read", `/Users/${user}`, "NFSHomeDirectory"])
   // dscl puts a value with spaces on the next line.
   const home = /NFSHomeDirectory:\s*\n?\s*(\/.*?)\s*$/m.exec(r.stdout ?? "")?.[1]
   if (r.status !== 0 || !home) throw new Error(`no user ${user} on this Mac`)
+  if (!fs.existsSync(home)) throw new Error(`${user} has no home folder yet (${home}): log in as ${user} once, or run sudo createhomedir -c -u ${user}`)
   return home
+}
+
+// A path the user could change: theirs, or anyone's to write (without the sticky bit), at the path or any folder
+// above it, for the link and what it points to.
+export function changeableBy(file, uid) {
+  for (let p of new Set([file, fs.realpathSync(file)])) {
+    for (;;) {
+      const st = fs.lstatSync(p)
+      if (st.uid === uid || ((st.mode & 0o002) && !(st.mode & 0o1000))) return p
+      if (p === "/") break
+      p = path.dirname(p)
+    }
+  }
+  return null
 }
 
 export async function asAdmin(cmd, { user, relayArgs, pkg }) {
   if (process.platform !== "darwin") throw new Error("sudo and --user set up macOS's launchd. On Linux, run `npx -y @agent-socket/shell@latest serve` as that user under your own service manager.")
-  if (!user || user === "root") throw new Error("name the user it runs as: sudo npx @agent-socket/shell install --user <name> (not root)")
+  if (!user || user === "root") throw new Error(`name the user it runs as (not root): ${adminCommand("install", "<name>")}`)
   if (!/^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/.test(user)) throw new Error(`not a user name: ${user}`)
   const home = homeOf(user)
+  const uid = Number(run("/usr/bin/id", ["-u", user]).stdout.trim())
+  if (!Number.isInteger(uid)) throw new Error(`no user ${user} on this Mac`)
+  if (uid === 0) throw new Error(`${user} is root: name a user that isn't`)
   const label = `dev.agentsocket.shell.${user}`, daemon = `/Library/LaunchDaemons/${label}.plist`
   const shellLog = path.join(home, ".agent-socket", "shell", "shell.log")
+  const stopDaemon = async () => {
+    launchctl("bootout", `system/${label}`)
+    for (let i = 0; i < 40 && launchctl("print", `system/${label}`).status === 0; i++) await sleep(250)
+  }
+
+  if (cmd === "status" && !fs.existsSync(daemon)) {
+    out(`Not set up for ${user}: ${adminCommand("install", user)}`)
+    process.exitCode = 1
+    return
+  }
+  // Stopping needs nothing of the user's: it happens even when the steps below can't run.
+  if (cmd === "uninstall") {
+    await stopDaemon()
+    fs.rmSync(daemon, { force: true })
+  }
+
+  // The user runs this same Node, now and from boot (the daemon's file names it): one they can run, and can't change
+  // (root runs it too, the next time an admin runs this).
+  const node = stableNode(process.execPath)
+  const theirs = changeableBy(node, uid)
+  if (theirs) throw new Error(`${user} can change ${theirs}, so anything running as ${user} could change the Node.js that runs here as root. Run this with a Node.js only an admin can change (nodejs.org's installer puts one in /usr/local).${cmd === "uninstall" ? ` The daemon is stopped; to end the link, run as ${user}: npx @agent-socket/shell@latest uninstall` : ""}`)
+  if (run("/usr/bin/sudo", ["-u", user, "-H", node, "-e", ""], { cwd: home }).status !== 0)
+    throw new Error(`${user} can't run ${node} (it's in a folder only you can open). Install Node.js where every user can run it (nodejs.org's installer), then run this again with that npx.`)
 
   // npx put this package in root's cache, which the user can't read: they run a copy they can. In /private/tmp, not
   // os.tmpdir() (under `sudo -E` that is the admin's own folder, which the user can't enter).
@@ -39,36 +83,23 @@ export async function asAdmin(cmd, { user, relayArgs, pkg }) {
     fs.cpSync(pkg, copy, { recursive: true })
     run("/bin/chmod", ["-R", "a+rX", copy])
     // sudo may reset PATH; the shell keeps the one it's installed with for the agents' commands.
-    // The user runs this same Node, now and from boot (the daemon's file names it): it has to be one they can run
-    // (not in the admin's private home, as nvm puts it).
-    const node = stableNode(process.execPath)
     const PATH = [...new Set([path.dirname(node), ...(process.env.PATH ?? "").split(":")])].filter(Boolean).join(":")
-    if (run("/usr/bin/sudo", ["-u", user, "-H", node, "-e", ""], { cwd: home }).status !== 0)
-      throw new Error(`${user} can't run ${node} (it's in a folder only you can open). Install Node where every user can run it (nodejs.org's installer or Homebrew), then run this again with that npx.`)
-    const asUser = (args, capture = false) => run("/usr/bin/sudo", ["-u", user, "-H", "/usr/bin/env", `PATH=${PATH}`, node, path.join(copy, "bin", "agent-socket-shell.mjs"), ...args],
-      { cwd: home, stdio: capture ? ["ignore", "pipe", "pipe"] : "inherit" })
-    const stopDaemon = async () => {
-      launchctl("bootout", `system/${label}`)
-      for (let i = 0; i < 40 && launchctl("print", `system/${label}`).status === 0; i++) await sleep(250)
+    const asUser = (args) => run("/usr/bin/sudo", ["-u", user, "-H", "/usr/bin/env", `PATH=${PATH}`, node, path.join(copy, "bin", "agent-socket-shell.mjs"), ...args],
+      { cwd: home, stdio: ["ignore", "pipe", "pipe"] })
+    const show = (r) => {
+      if (r.stdout) process.stdout.write(clean(r.stdout).replace(/\n?$/, "\n"))
+      if (r.stderr) process.stderr.write(clean(r.stderr).replace(/\n?$/, "\n"))
+      return r.status ?? 1
     }
 
-    if (cmd === "status") {
-      if (!fs.existsSync(daemon)) { out(`Not set up for ${user}: sudo npx @agent-socket/shell@latest install --user ${user}`); process.exitCode = 1; return }
-      process.exitCode = asUser(["status"]).status ?? 1
-      return
-    }
-
-    if (cmd === "uninstall") {
-      await stopDaemon()
-      fs.rmSync(daemon, { force: true })
-      process.exitCode = asUser(["uninstall"]).status ?? 1
-      return
-    }
+    if (cmd === "status") { process.exitCode = show(asUser(["status"])); return }
+    if (cmd === "uninstall") { process.exitCode = show(asUser(["uninstall"])); return }
 
     // install: the user's part (files, version; it also removes a desktop agent from an earlier plain install),
     // then root's (the daemon's file, written here, and starting it).
-    const r = asUser(["install", "--for-admin", ...relayArgs])
-    if (r.status !== 0) throw new Error(`setting it up as ${user} didn't finish (see above)`)
+    if (/is a member/.test(run("/usr/bin/dsmemberutil", ["checkmembership", "-U", user, "-G", "admin"]).stdout ?? ""))
+      out(`Note: ${user} is an admin of this Mac, so whoever has the link can likely do what an admin can. For agents, a standard account is safer.\n`)
+    if (show(asUser(["install", "--for-admin", ...relayArgs])) !== 0) throw new Error(`setting it up as ${user} didn't finish (see above)`)
     // Root writes the daemon's file itself: one the user wrote could leave out UserName and run as root.
     const tmp = `${daemon}.new-${process.pid}`
     try {
@@ -77,8 +108,7 @@ export async function asAdmin(cmd, { user, relayArgs, pkg }) {
     } finally { fs.rmSync(tmp, { force: true }) }
     // A desktop agent from an earlier plain install, still loaded in the user's login session, would hold the shell's
     // socket: the daemon would refuse to start and this would read the old one's status. Root can stop it there.
-    const uid = run("/usr/bin/id", ["-u", user]).stdout.trim()
-    if (/^\d+$/.test(uid)) launchctl("bootout", `gui/${uid}/dev.agentsocket.shell`)
+    launchctl("bootout", `gui/${uid}/dev.agentsocket.shell`)
     await stopDaemon()
     let started = { status: 1 }
     for (let i = 0; i < 5 && started.status !== 0; i++) { if (i) await sleep(1000); started = launchctl("bootstrap", "system", daemon) }
@@ -87,15 +117,14 @@ export async function asAdmin(cmd, { user, relayArgs, pkg }) {
     for (let i = 0; i < 40 && !link; i++) {
       await sleep(i ? 1000 : 2000)
       // Connected, not just running: a reinstall's status shows the saved link before it reconnects.
-      const st = asUser(["status"], true).stdout ?? ""
+      const st = asUser(["status"]).stdout ?? ""
       const found = /^On · /m.test(st) ? /^Link: (\S+)/m.exec(st)?.[1] : undefined
-      // The user's process printed it: keep it to a plain URL, nothing that could move the admin's terminal.
       if (found && /^https?:\/\/[\x21-\x7e]+$/.test(found)) link = found
     }
     if (!link) throw new Error(`it runs, but hasn't connected yet. It keeps trying. See ${shellLog}`)
     out(`agent-socket shell is on for ${user}: it starts at boot with nobody logged in, comes back after a crash, and updates itself.`)
     out(`\nLink:\n  ${link}\n\nPaste it into your agents' chats. Whoever has it can run any command on this Mac as ${user}, without asking anyone.`)
-    out(`Every command is in ${shellLog}. To stop it and end the link: sudo npx @agent-socket/shell uninstall --user ${user}`)
+    out(`Every command is in ${shellLog}. To stop it and end the link: ${adminCommand("uninstall", user)}`)
   } finally {
     fs.rmSync(copy, { recursive: true, force: true })
   }

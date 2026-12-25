@@ -236,6 +236,18 @@ export default async function () {
       "the no-login daemon runs as this user, with its home, from boot; no relay in it, no output files", { daemon })
     a.ok(!agent.includes("UserName") && agent.includes("<string>dev.agentsocket.shell</string>"), "the desktop agent's file is as before")
 
+    // What root does with what the user controls (admin.mjs; launchd and sudo themselves need a Mac).
+    const { clean, changeableBy } = await import(path.join(PKG, "lib", "admin.mjs"))
+    a.equal(clean("\x1b[2J\x1b]0;title\x07On \u00b7 ok\r\nLink: x\n"), "[2J]0;titleOn \u00b7 ok\nLink: x\n", "the user's output reaches the admin's terminal without control characters")
+    const mine = fs.mkdtempSync(path.join(m.home, "node-")), bin = path.join(mine, "node")
+    fs.writeFileSync(bin, "")
+    a.equal(changeableBy(bin, process.getuid()), bin, "a Node.js the user owns is one they could change")
+    const shared = fs.mkdtempSync(path.join(os.tmpdir(), "as-shared-")), inShared = path.join(shared, "node")
+    fs.writeFileSync(inShared, ""); fs.chmodSync(inShared, 0o755); fs.chmodSync(shared, 0o777)
+    a.equal(changeableBy(inShared, 99999), shared, "…as is one in a folder anyone can write")
+    fs.chmodSync(shared, 0o1777)
+    a.equal(changeableBy(inShared, 99999), null, "…but not under a sticky folder like /tmp, nor someone else's")
+
     // uninstall off a Mac (no launchd: the service is the person's own). Kept sessions never expire, so an uninstall
     // that can't reach the relay keeps what ends the link, and a later one ends it.
     if (process.platform !== "darwin") {
