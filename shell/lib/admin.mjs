@@ -9,7 +9,7 @@
 import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
-import { plist } from "./service.mjs"
+import { plist, stableNode } from "./service.mjs"
 
 const out = (s = "") => process.stdout.write(s + "\n")
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -57,6 +57,11 @@ export async function asAdmin(cmd, { user, relay, relayArgs, pkg }) {
     run("/bin/chmod", ["-R", "a+rX", copy])
     // sudo may reset PATH; the shell keeps the one it's installed with for the agents' commands.
     const PATH = [...new Set([path.dirname(process.execPath), ...(process.env.PATH ?? "").split(":")])].filter(Boolean).join(":")
+    // The user runs this same Node, now and from boot: it has to be one they can run (not in the admin's private
+    // home, as nvm puts it).
+    const node = stableNode(process.execPath)
+    if (run("/usr/bin/sudo", ["-u", user, "-H", node, "-e", ""]).status !== 0)
+      throw new Error(`${user} can't run ${node} (it's in a folder only you can open). Install Node where every user can run it (nodejs.org's installer or Homebrew), then run this again with that npx.`)
     const asUser = (args, capture = false) => run("/usr/bin/sudo", ["-u", user, "-H", "/usr/bin/env", `PATH=${PATH}`, process.execPath, path.join(copy, "bin", "agent-socket-shell.mjs"), ...args],
       { cwd: home, stdio: capture ? ["ignore", "pipe", "pipe"] : "inherit" })
     const stopDaemon = async () => {
