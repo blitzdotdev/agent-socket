@@ -373,9 +373,10 @@ function renderLimits(snap) {
   const ask = !snap?.paused && snap?.navAsk
   navCard.hidden = !ask
   if (ask) {
-    navTitle.textContent = `The AI wants to open ${ask.host}`
-    navUrl.textContent = ask.url
-    navBody.textContent = `Allow adds ${ask.host} to this session's sites and opens this page in the tab.`
+    navTitle.textContent = ask.frame ? `The AI wants to use ${ask.host}, which is part of this page` : `The AI wants to open ${ask.host}`
+    navUrl.textContent = ask.frame ? "" : ask.url
+    navAllow.dataset.frame = ask.frame ? ask.url : ""
+    navBody.textContent = ask.frame ? `Allow adds ${ask.host} to this session's sites. The page stays as it is.` : `Allow adds ${ask.host} to this session's sites and opens this page in the tab.`
     navAllow.textContent = `Allow ${ask.host}`
     navAllow.dataset.origin = ask.origin
   }
@@ -447,6 +448,8 @@ allowBtn.addEventListener("click", async (e) => {
 navAllow.addEventListener("click", async (e) => {
   if (!e.isTrusted) return
   setError("")
+  // Safari has its own say about the embedded page's site.
+  if (SAFARI && navAllow.dataset.frame) await chrome.permissions.request(siteAccess(navAllow.dataset.frame)).catch(() => {})
   const res = await send({ type: "allow_nav", origin: navAllow.dataset.origin })
   if (!res?.ok) setError(res?.error ?? "could not allow the site")
   await render()

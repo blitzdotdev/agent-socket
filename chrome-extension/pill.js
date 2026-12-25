@@ -203,7 +203,7 @@
     const want = paused?.origin ? { ...paused, kind: "origin" } : ask ? { ...ask, kind: "nav" } : null
     allow.hidden = !want
     no.hidden = !ask
-    if (want) { allow.textContent = `Allow ${want.host}`; allow.dataset.origin = want.origin; allow.dataset.kind = want.kind; }
+    if (want) { allow.textContent = `Allow ${want.host}`; allow.dataset.origin = want.origin; allow.dataset.kind = want.kind; allow.dataset.frame = want.frame ? "1" : "" }
     left.hidden = !s.left || !!s.linkChanged || !!paused || !!ask
     left.textContent = s.left ? `· ${s.left}` : ""
     left.classList.toggle("soon", !!s.soon)
@@ -211,7 +211,7 @@
     note = null
     if (s.linkChanged) { text.textContent = "Link changed — paste the new link into your AI chat"; return }
     if (paused) { text.textContent = paused.from ? `AI paused: tab left ${paused.from}` : "AI paused: no site allowed"; return }
-    if (ask) { text.textContent = `AI wants to open ${ask.host}`; return }
+    if (ask) { text.textContent = ask.frame ? `AI wants to use ${ask.host} in this page` : `AI wants to open ${ask.host}`; return }
     if (s.ios) {
       const tool = s.lastTool ? (s.lastTool.length > 14 ? `${s.lastTool.slice(0, 13)}…` : s.lastTool) : "action"
       text.textContent = s.status !== "connected" ? "AI: reconnecting…"
@@ -242,7 +242,7 @@
     const nav = allow.dataset.kind === "nav"
     try {
       const r = await chrome.runtime.sendMessage({ type: nav ? "allow_nav" : "allow_origin", origin: allow.dataset.origin }).catch(() => null)
-      if (r?.ok) note = { text: nav ? "Allowed: opening it" : "Allowed for this session", until: Date.now() + 3000 }
+      if (r?.ok) note = { text: nav && !allow.dataset.frame ? "Allowed: opening it" : "Allowed for this session", until: Date.now() + 3000 }
     } finally {
       allow.disabled = false
       void refresh()
