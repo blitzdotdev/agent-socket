@@ -28,19 +28,29 @@ function homeOf(user) {
   return home
 }
 
-// A path the user could change: theirs, or anyone's to write (without the sticky bit), at the path or any folder
-// above it, for the link and what it points to. A link's own mode bits mean nothing (often 0777): only who owns it,
-// its folder and its target count.
-export function changeableBy(file, uid) {
-  for (let p of new Set([file, fs.realpathSync(file)])) {
-    for (;;) {
-      const st = fs.lstatSync(p)
-      if (st.uid === uid || (!st.isSymbolicLink() && (st.mode & 0o002) && !(st.mode & 0o1000))) return p
-      if (p === "/") break
-      p = path.dirname(p)
+// Every path whose change would change what `file` runs: each folder from /, each link on the way and every hop it
+// points to (relative or not, chains too), then the file it ends at.
+export function pathsOf(file) {
+  const seen = new Set(), todo = [path.resolve(file)]
+  for (let n = 0; todo.length && n < 40; n++) {
+    let cur = "/"
+    seen.add(cur)
+    const parts = todo.pop().split("/").filter(Boolean)
+    for (let i = 0; i < parts.length; i++) {
+      cur = path.join(cur, parts[i])
+      seen.add(cur)
+      if (fs.lstatSync(cur).isSymbolicLink()) { todo.push(path.join(path.resolve(path.dirname(cur), fs.readlinkSync(cur)), ...parts.slice(i + 1))); break }
     }
   }
-  return null
+  return [...seen]
+}
+
+// The first of those the user could change: one they own, or one they can write. The system answers the second, as
+// them (`writable(paths)`, run as the user: groups, ACLs and the rest are its rules, not ours). A link's own mode
+// means nothing; its owner, its folder and its target count.
+export function changeableBy(file, uid, writable) {
+  const paths = pathsOf(file), canWrite = writable(paths)
+  return paths.find((p) => fs.lstatSync(p).uid === uid || (!fs.lstatSync(p).isSymbolicLink() && canWrite.has(p))) ?? null
 }
 
 export async function asAdmin(cmd, { user, relayArgs, pkg }) {
@@ -74,10 +84,12 @@ export async function asAdmin(cmd, { user, relayArgs, pkg }) {
   // The user runs this same Node, now and from boot (the daemon's file names it): one they can run, and can't change
   // (root runs it too, the next time an admin runs this).
   const node = stableNode(process.execPath)
-  const theirs = changeableBy(node, uid)
+  // As the user: which of these can they write? (It also tells whether they can run this Node at all.)
+  const asked = run("/usr/bin/sudo", ["-u", user, "-H", node, "-e", "const fs = require('fs'); for (const p of process.argv.slice(1)) { try { fs.accessSync(p, fs.constants.W_OK); console.log(p) } catch {} }", ...pathsOf(node)], { cwd: home })
+  if (asked.status !== 0)
+    throw new Error(`${user} can't run ${node} (it's in a folder only you can open). Install Node.js where every user can run it (nodejs.org's installer), then run this again with that npx.${cmd === "uninstall" ? ` The daemon is stopped; to end the link, run as ${user}: npx @agent-socket/shell@latest uninstall` : ""}`)
+  const theirs = changeableBy(node, uid, () => new Set(asked.stdout.split("\n").filter(Boolean)))
   if (theirs) throw new Error(`${user} can change ${theirs}, so anything running as ${user} could change the Node.js that runs here as root. Run this with a Node.js only an admin can change (nodejs.org's installer puts one in /usr/local).${cmd === "uninstall" ? ` The daemon is stopped; to end the link, run as ${user}: npx @agent-socket/shell@latest uninstall` : ""}`)
-  if (run("/usr/bin/sudo", ["-u", user, "-H", node, "-e", ""], { cwd: home }).status !== 0)
-    throw new Error(`${user} can't run ${node} (it's in a folder only you can open). Install Node.js where every user can run it (nodejs.org's installer), then run this again with that npx.`)
 
   // npx put this package in root's cache, which the user can't read: they run a copy they can. In /private/tmp, not
   // os.tmpdir() (under `sudo -E` that is the admin's own folder, which the user can't enter).

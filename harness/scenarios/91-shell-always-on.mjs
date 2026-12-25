@@ -239,17 +239,22 @@ export default async function () {
     // What root does with what the user controls (admin.mjs; launchd and sudo themselves need a Mac).
     const { clean, changeableBy } = await import(path.join(PKG, "lib", "admin.mjs"))
     a.equal(clean("\x1b[2J\x1b]0;title\x07On \u00b7 ok\r\nLink: x\n"), "[2J]0;titleOn \u00b7 ok\nLink: x\n", "the user's output reaches the admin's terminal without control characters")
-    const mine = fs.mkdtempSync(path.join(m.home, "node-")), bin = path.join(mine, "node")
-    fs.writeFileSync(bin, "")
-    a.equal(changeableBy(bin, process.getuid()), bin, "a Node.js the user owns is one they could change")
-    const shared = fs.mkdtempSync(path.join(os.tmpdir(), "as-shared-")), inShared = path.join(shared, "node")
-    fs.writeFileSync(inShared, ""); fs.chmodSync(inShared, 0o755); fs.chmodSync(shared, 0o777)
-    a.equal(changeableBy(inShared, 99999), shared, "…as is one in a folder anyone can write")
-    fs.chmodSync(shared, 0o1777)
-    a.equal(changeableBy(inShared, 99999), null, "…but not under a sticky folder like /tmp, nor someone else's")
-    const linked = fs.mkdtempSync(path.join(os.tmpdir(), "as-link-")), viaLink = path.join(linked, "node")
-    fs.chmodSync(linked, 0o755); fs.symlinkSync(inShared, viaLink)
-    a.equal(changeableBy(viaLink, 99999), null, "…nor through a link (its own mode bits, 0777 here, mean nothing)")
+    // Every path that could redirect Node.js: through a chain of links, each folder on the way; the system (as the
+    // user) says which they can write, here a stand-in, since everything this harness makes is its own.
+    const { pathsOf } = await import(path.join(PKG, "lib", "admin.mjs"))
+    const tree = fs.mkdtempSync(path.join(os.tmpdir(), "as-tree-"))
+    for (const d of ["real", "mid", "top"]) fs.mkdirSync(path.join(tree, d))
+    fs.writeFileSync(path.join(tree, "real", "node"), "")
+    fs.symlinkSync("../real/node", path.join(tree, "mid", "node"))
+    fs.symlinkSync(path.join(tree, "mid", "node"), path.join(tree, "top", "node"))
+    const top = path.join(tree, "top", "node"), seen = pathsOf(top)
+    a.ok(["top", "top/node", "mid", "mid/node", "real", "real/node"].every((p) => seen.includes(path.join(tree, p))) && seen.includes("/"),
+      "the paths that could redirect a Node.js reached through two links: every hop, every folder", { seen })
+    const owned = changeableBy(top, process.getuid(), () => new Set())
+    a.ok(owned && fs.lstatSync(owned).uid === process.getuid(), "one the user owns is changeable", { owned })
+    a.equal(changeableBy(top, 99999, () => new Set([path.join(tree, "mid")])), path.join(tree, "mid"), "…as is a link's folder in the middle they can write (a group's, say)")
+    a.equal(changeableBy(top, 99999, () => new Set([path.join(tree, "real", "node")])), path.join(tree, "real", "node"), "…or the file itself (sticky bit or not)")
+    a.equal(changeableBy(top, 99999, (ps) => new Set(ps.filter((p) => fs.lstatSync(p).isSymbolicLink()))), null, "…but not a link they can only 'write' through (its mode means nothing), nor anything they can't")
 
     // uninstall off a Mac (no launchd: the service is the person's own). Kept sessions never expire, so an uninstall
     // that can't reach the relay keeps what ends the link, and a later one ends it.
