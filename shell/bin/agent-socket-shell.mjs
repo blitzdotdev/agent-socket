@@ -3,29 +3,24 @@
 // machine through an agent-socket link, one at a time, each shown here first.
 //
 //   npx @agent-socket/shell [--for 60m|2h|none] [--relay URL]
+//   npx @agent-socket/shell install | status | uninstall | serve   (always on: lib/service.mjs, lib/serve.mjs)
 //
-// Nothing runs until you press Enter on it (or switch to auto with `a`).
+// Without a command, nothing runs until you press Enter on it (or switch to auto with `a`).
 // The agent's side of the contract is ../agents.md.
 
-import { spawn, spawnSync } from "node:child_process"
+import { spawnSync } from "node:child_process"
 import crypto from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import readline from "node:readline"
 import { fileURLToPath } from "node:url"
+import { HOLD_MS, SHELL, exec, killTree, parseRun, resultText } from "../lib/command.mjs"
 
 const PKG = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const VERSION = JSON.parse(fs.readFileSync(path.join(PKG, "package.json"), "utf8")).version
 const AGENTS_MD = fs.readFileSync(path.join(PKG, "agents.md"), "utf8")
-const SHELL = process.env.SHELL || "/bin/sh"
 const START_DIR = process.cwd()
-// How long /run holds the agent's call before answering 202 with a task: under
-// the relay's 30 s sync limit. Tests set it lower to match their relay.
-const HOLD_MS = Number(process.env.AGENT_SOCKET_SHELL_HOLD_MS) || 25_000
-// The result goes back as one async task result, which the relay caps at
-// 64 KiB of JSON; keep the output's head and tail inside that.
-const HEAD = 24 * 1024, TAIL = 24 * 1024, MAX_JSON = 60 * 1024
 
 const c = (code) => (s) => (process.stdout.isTTY ? `\x1b[${code}m${s}\x1b[0m` : s)
 const dim = c(2), bold = c(1), green = c(32), yellow = c(33), red = c(31), cyan = c(36)
@@ -39,8 +34,12 @@ if (args.includes("-h") || args.includes("--help") || args[0] === "help") {
   out(`agent-socket shell ${VERSION}: let an agent run commands on this machine, each one shown here first.
 
   npx @agent-socket/shell [--for 60m|2h|none] [--relay URL]
+  npx @agent-socket/shell install     always on, on a Mac: commands run without asking you
+  npx @agent-socket/shell status      its link, version and log
+  npx @agent-socket/shell uninstall   stops it and ends its link
+  npx @agent-socket/shell serve       the same without installing, for your own service manager
 
-Prints a link to paste into the agent's chat. Each command the agent sends waits
+Without a command it prints a link to paste into the agent's chat. Each command the agent sends waits
 here: Enter runs it, n refuses it (with an optional note to the agent), e edits
 it, a switches to auto (commands run as they arrive), s back to step, + adds
 30 minutes to the session. Ctrl-C stops a running command; Ctrl-C or q at the
@@ -49,6 +48,22 @@ prompt ends the session.`)
 }
 if (args.includes("-v") || args.includes("--version")) { out(VERSION); process.exit(0) }
 const RELAY = (opt("--relay") || process.env.AGENT_SOCKET_URL || "https://agentsocket.dev").replace(/\/+$/, "")
+if (typeof WebSocket !== "function") die(`needs Node.js 22 or newer (this is ${process.version}).`)
+
+// ── always on ──────────────────────────────────────────────────────────
+if (["install", "status", "uninstall"].includes(args[0])) {
+  const service = await import("../lib/service.mjs")
+  try { await service[args[0]]({ relay: RELAY, relayGiven: !!(opt("--relay") || process.env.AGENT_SOCKET_URL), version: VERSION }) } catch (e) { die(e.message) }
+  process.exit(0)
+}
+if (args[0] === "serve") {
+  // The same tools and helper; only who reads the commands differs.
+  const intro = fs.readFileSync(path.join(PKG, "agents-always-on.md"), "utf8")
+  const { serve } = await import("../lib/serve.mjs")
+  await serve({ relay: RELAY, version: VERSION, agentsMd: intro + AGENTS_MD.slice(AGENTS_MD.indexOf("## Tools")), managed: args.includes("--managed") })
+  await new Promise(() => {})
+}
+
 const FOR = opt("--for") ?? "60m"
 const forMs = (() => {
   if (FOR === "none") return null
@@ -57,8 +72,7 @@ const forMs = (() => {
   return +m[1] * (m[2] === "h" ? 3_600_000 : 60_000)
 })()
 
-if (!process.stdin.isTTY || !process.stdout.isTTY) die("run this in a terminal window on this machine (Terminal, iTerm, a Linux terminal): every command waits there for you to approve it, so it can't start from a script or an agent's shell.")
-if (typeof WebSocket !== "function") die(`needs Node.js 22 or newer (this is ${process.version}).`)
+if (!process.stdin.isTTY || !process.stdout.isTTY) die("run this in a terminal window on this machine (Terminal, iTerm, a Linux terminal): every command waits there for you to approve it, so it can't start from a script or an agent's shell. For a machine nobody watches: npx @agent-socket/shell install")
 
 // The SDK is vendored next to this file (scripts/vendor-sdk.sh).
 const { connect, exponentialBackoff } = await import(new URL("../lib/sdk/index.js", import.meta.url))
@@ -71,63 +85,6 @@ const HIDDEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u20
 const hasHidden = (s) => new RegExp(HIDDEN.source).test(s)
 const escapeHidden = (s) => s.replace(HIDDEN, (ch) => red(`\\u{${ch.codePointAt(0).toString(16)}}`))
 const showCmd = (cmd) => escapeHidden(cmd).split("\n").map((l, i) => (i ? "  " : bold("$ ")) + l).join("\n")
-// Output going back to the agent: no terminal escapes or control characters.
-const ANSI = /\x1b(\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|[@-Z\\-_])/g
-const plain = (s) => s.replace(ANSI, "").replace(/\r\n/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "")
-
-// Header values reach us as the bytes the agent sent, one char per byte;
-// turn UTF-8 back into text when it is UTF-8.
-function headerText(v) {
-  if (typeof v !== "string" || !/[\u0080-ÿ]/.test(v) || /[^\u0000-ÿ]/.test(v)) return v
-  const s = Buffer.from(v, "latin1").toString("utf8")
-  return s.includes("�") ? v : s
-}
-
-// ── the agent's calls ─────────────────────────────────────────────────
-function parseRun(body, headers) {
-  let req
-  if (/^application\/json/i.test(headers["content-type"] || "")) {
-    try { req = JSON.parse(body || "{}") } catch { return { error: "the body is not valid JSON" } }
-    if (!req || typeof req !== "object") return { error: "the JSON body must be an object" }
-  } else {
-    req = { cmd: body, why: headerText(headers["x-why"]), cwd: headerText(headers["x-cwd"]), timeout_s: headers["x-timeout"] }
-  }
-  const cmd = typeof req.cmd === "string" ? req.cmd.replace(/\s+$/, "") : ""
-  if (!cmd.trim()) return { error: "no command: send it as the body (or {\"cmd\": \"...\"})" }
-  if (cmd.length > 100_000) return { error: "the command is over 100,000 characters" }
-  const timeout = req.timeout_s === undefined || req.timeout_s === "" ? 300 : Number(req.timeout_s)
-  if (!Number.isFinite(timeout) || timeout < 1) return { error: "timeout must be a number of seconds, at least 1" }
-  let cwd = START_DIR
-  if (typeof req.cwd === "string" && req.cwd.length > 4096) return { error: "cwd is over 4,096 characters" }
-  if (typeof req.cwd === "string" && req.cwd) {
-    cwd = req.cwd === "~" ? os.homedir() : req.cwd.startsWith("~/") ? path.join(os.homedir(), req.cwd.slice(2)) : path.resolve(START_DIR, req.cwd)
-  }
-  return { cmd, why: typeof req.why === "string" ? req.why.trim().slice(0, 500) : "", cwd, timeout: Math.min(timeout, 86_400) }
-}
-
-const clip = (s, n) => (s.length > n ? `${s.slice(0, n)}[… ${s.length - n} more characters]` : s)
-
-function resultText(r) {
-  const lines = [`status: ${r.status}`]
-  if (r.exit !== undefined) lines.push(`exit: ${r.exit}`)
-  if (r.seconds !== undefined) lines.push(`seconds: ${r.seconds}`)
-  if (r.ran) lines.push(`ran: ${clip(r.ran, 8000).replace(/\n/g, "\n     ")}`)
-  if (r.note) lines.push(`note: ${clip(r.note, 2000)}`)
-  if (r.error) lines.push(`error: ${clip(r.error, 2000)}`)
-  let output = r.output ?? ""
-  let truncated = r.truncated
-  const build = () => [...lines, ...(truncated ? [`truncated: ${truncated}`] : []), "---", output].join("\n")
-  // Cut the middle further until the whole result fits the relay's cap.
-  let text = build()
-  while (Buffer.byteLength(JSON.stringify(text)) > MAX_JSON && output.length > 200) {
-    const keep = Math.floor(output.length * 0.8 / 2)
-    const cut = output.length - 2 * keep
-    output = output.slice(0, keep) + `\n[… ${cut} more characters cut …]\n` + output.slice(-keep)
-    truncated = truncated || "output cut in the middle to fit"
-    text = build()
-  }
-  return text
-}
 
 // ── state ─────────────────────────────────────────────────────────────
 let session = null
@@ -161,7 +118,7 @@ const tools = [
     }) },
   { path: "/run", description: "Run one shell command on the user's machine after the user approves it. Body: the command as plain text, with the reason in an `x-why` header (optional `x-cwd`, `x-timeout` in seconds, default 300); or JSON {cmd, why, cwd, timeout_s}. Answers within ~25 s, or 202 with a taskId to poll at /_as_tasks/<taskId>. The result is plain text: status/exit/seconds/ran/note lines, `---`, then the output.",
     handler: async ({ body, headers }) => {
-      const req = parseRun(body, headers)
+      const req = parseRun(body, headers, START_DIR)
       if (req.error) return { status: 400, body: { error: { code: "bad_request", message: req.error } } }
       if (ending) return { status: 503, body: { error: { code: "ending", message: "The user is ending this session." } } }
       const call = { n: ++count, id: "run_" + crypto.randomBytes(9).toString("base64url"), ...req, async: false, started: false }
@@ -286,7 +243,14 @@ async function handle(call) {
   }
   if (ending) return { status: "refused", note: "The user ended the session." }
   call.running = true
-  const r = await exec(cmd, call.cwd, call.timeout)
+  keyboard(false)
+  const r = await exec(cmd, call.cwd, call.timeout, {
+    onStart: (run) => { running = run },
+    onOut: echoer(process.stdout), onErr: echoer(process.stderr),
+    onTimeout: () => out(yellow(`\n(timed out after ${call.timeout} s; stopping it)`)),
+  })
+  running = null
+  keyboard(true)
   if (edited) r.ran = cmd
   if (call.dropped) out(yellow("  (the relay link dropped while this ran: the agent didn't get this result and may send the command again)"))
   if (r.status === "done") out((r.exit === 0 ? green("✓") : yellow("!")) + dim(` exit ${r.exit} · ${r.seconds} s · sent`))
@@ -302,24 +266,6 @@ function dropped() {
 }
 
 // ── running a command ─────────────────────────────────────────────────
-// Every process started by `pid`, found through `ps` (macOS and Linux).
-function processTree(pid) {
-  const r = spawnSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8" })
-  const kids = new Map()
-  for (const line of (r.stdout || "").split("\n")) {
-    const [p, pp] = line.trim().split(/\s+/).map(Number)
-    if (p && pp) kids.set(pp, [...(kids.get(pp) || []), p])
-  }
-  const all = [pid]
-  for (let i = 0; i < all.length; i++) all.push(...(kids.get(all[i]) || []))
-  return all
-}
-function killTree(pid) {
-  const pids = processTree(pid)
-  for (const p of pids) { try { process.kill(p, "SIGTERM") } catch {} }
-  setTimeout(() => { for (const p of pids) { try { process.kill(p, "SIGKILL") } catch {} } }, 2000).unref()
-}
-
 // While a command runs it owns the terminal: stdin is yours to type into
 // (sudo's password, a y/n), and Ctrl-C reaches it the way it does in any
 // shell, because it stays in the terminal's foreground process group. This
@@ -360,53 +306,6 @@ function echoer(stream) {
       start = i + 1
     }
   }
-}
-
-function exec(cmd, cwd, timeoutS) {
-  return new Promise((resolve) => {
-    try { if (!fs.statSync(cwd).isDirectory()) throw 0 } catch { return resolve({ status: "error", error: `no such folder: ${cwd}` }) }
-    const t0 = Date.now()
-    const head = [], tail = []
-    let headBytes = 0, tailBytes = 0, total = 0
-    const keep = (buf) => {
-      total += buf.length
-      if (headBytes < HEAD) { const part = buf.subarray(0, HEAD - headBytes); head.push(part); headBytes += part.length; buf = buf.subarray(part.length) }
-      if (!buf.length) return
-      tail.push(buf); tailBytes += buf.length
-      while (tailBytes - tail[0].length >= TAIL) tailBytes -= tail.shift().length
-    }
-    keyboard(false)
-    let child
-    try { child = spawn(SHELL, ["-c", cmd], { cwd, stdio: ["inherit", "pipe", "pipe"] }) }
-    catch (e) { keyboard(true); return resolve({ status: "error", error: e.message }) }
-    running = { child, interrupts: 0, timedOut: false }
-    const timer = setTimeout(() => { running.timedOut = true; out(yellow(`\n(timed out after ${timeoutS} s; stopping it)`)); killTree(child.pid) }, timeoutS * 1000)
-    const echoOut = echoer(process.stdout), echoErr = echoer(process.stderr)
-    child.stdout.on("data", (d) => { echoOut(d); keep(d) })
-    child.stderr.on("data", (d) => { echoErr(d); keep(d) })
-    child.on("error", (e) => { running.error = e.message })
-    // A background job (`server &`) keeps the output pipes open after the
-    // command itself has exited; give it a moment, then stop reading.
-    child.on("exit", () => setTimeout(() => { child.stdout.destroy(); child.stderr.destroy() }, 1000).unref())
-    child.on("close", (code, signal) => {
-      clearTimeout(timer)
-      const { timedOut, interrupts, error } = running
-      running = null
-      keyboard(true)
-      let output = plain(Buffer.concat(head).toString("utf8"))
-      let truncated
-      if (total > headBytes) {
-        const tailBuf = Buffer.concat(tail)
-        const tailStart = Math.max(0, tailBuf.length - (total - headBytes))
-        const dropped = total - headBytes - (tailBuf.length - tailStart)
-        if (dropped > 0) { output += `\n[… ${dropped} bytes cut …]\n`; truncated = `kept the first ${headBytes} and last ${tailBuf.length - tailStart} of ${total} bytes` }
-        output += plain(tailBuf.subarray(tailStart).toString("utf8"))
-      }
-      const seconds = Math.round((Date.now() - t0) / 100) / 10
-      const status = error ? "error" : timedOut ? "timed_out" : interrupts || signal ? "killed" : "done"
-      resolve({ status, exit: code ?? (signal ? `signal ${signal}` : undefined), seconds, output, truncated, error })
-    })
-  })
 }
 
 // ── session ───────────────────────────────────────────────────────────

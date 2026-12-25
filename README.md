@@ -22,6 +22,8 @@ npx @agent-socket/shell
 
 Paste the link it prints into the agent's chat. Every command the agent sends shows up in your terminal and runs only when you press Enter; you can refuse it with a note to the agent, edit it, or switch to auto and watch. `q` ends the session and the link. More in [shell/README.md](shell/README.md).
 
+For a Mac you give to your agents, `npx @agent-socket/shell install` keeps it on: same link after restarts and updates, and commands run without asking you. See [shell/README.md](shell/README.md#always-on-mac).
+
 ## Let an agent work in your Blender
 
 Install `agent-socket-blender.zip` in Blender 4.2+ (Preferences → Get Extensions → Install from Disk), click **Connect** next to **Agent Socket** in Blender's top bar, and paste the copied link into the agent's chat. The agent can read the scene, take screenshots and render; every Python script it sends waits in Blender until you **Run** it (or refuse it with a note, or allow scripts for the session), and each script is one undo step. **Stop** in the top bar ends the link. More in [blender/README.md](blender/README.md).

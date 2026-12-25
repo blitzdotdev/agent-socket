@@ -18,6 +18,7 @@
     "README.md",
     "LICENSE",
     "agents.md",
+    "agents-always-on.md",
     "bin/agent-socket-shell.mjs",
     "lib/"
   ],

@@ -1,0 +1,139 @@
+// `install`, `status` and `uninstall`: the always-on shell as a launchd agent on a Mac.
+
+import { spawnSync } from "node:child_process"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
+import { DIR, LOG, ask, at, readJson } from "./files.mjs"
+import { endSession } from "./sdk/index.js"
+import { placeVersion, switchTo } from "./update.mjs"
+
+const PKG = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
+const LABEL = "dev.agentsocket.shell"
+const PLIST = path.join(os.homedir(), "Library", "LaunchAgents", `${LABEL}.plist`)
+const DOMAIN = `gui/${process.getuid?.()}`
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+const out = (s = "") => process.stdout.write(s + "\n")
+const cmd = (bin, ...args) => { const r = spawnSync(bin, args, { encoding: "utf8" }); return { ok: r.status === 0, text: `${r.stdout ?? ""}${r.stderr ?? ""}`.trim() } }
+const launchctl = (...args) => cmd("launchctl", ...args)
+// An agent may run these through the very link they restart, which closes their output.
+const surviveClosedOutput = () => { for (const s of [process.stdout, process.stderr]) s.on("error", () => {}) }
+const macOnly = () => {
+  if (process.platform !== "darwin") throw new Error("this sets up macOS's launchd. On Linux, run `npx -y @agent-socket/shell@latest serve` under your own service manager (a systemd user service, for example).")
+}
+
+// Homebrew's node lives in a folder named after its version, which an upgrade deletes; `opt` follows it.
+export function stableNode(execPath) {
+  const m = /^(.*)\/Cellar\/([^/]+)\/[^/]+\/bin\/node$/.exec(execPath)
+  return m && fs.existsSync(`${m[1]}/opt/${m[2]}/bin/node`) ? `${m[1]}/opt/${m[2]}/bin/node` : execPath
+}
+// PATH as it is now, without what npx and npm add for their own run.
+const cleanPath = () => [...new Set((process.env.PATH ?? "").split(":"))].filter((p) => p && !/\/node_modules\/\.bin$|\/node-gyp-bin$/.test(p)).join(":")
+const xml = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;")
+
+function plist(relay) {
+  const args = [stableNode(process.execPath), at("launch.mjs"), relay]
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>${LABEL}</string>
+  <key>ProgramArguments</key><array>${args.map((a) => `<string>${xml(a)}</string>`).join("")}</array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <!-- What an agent left running (a dev server) outlives a restart of the shell. -->
+  <key>AbandonProcessGroup</key><true/>
+  <!-- Without it launchd slows down everything the agents run. -->
+  <key>ProcessType</key><string>Interactive</string>
+  <key>StandardOutPath</key><string>${xml(at("launchd.log"))}</string>
+  <key>StandardErrorPath</key><string>${xml(at("launchd.log"))}</string>
+</dict></plist>
+`
+}
+
+async function stop() {
+  launchctl("bootout", `${DOMAIN}/${LABEL}`)
+  for (let i = 0; i < 40 && launchctl("print", `${DOMAIN}/${LABEL}`).ok; i++) await sleep(250)
+}
+
+// What would keep an unattended Mac offline after a restart.
+function notes() {
+  const list = []
+  if (cmd("defaults", "read", "/Library/Preferences/com.apple.loginwindow", "autoLoginUser").text !== os.userInfo().username) {
+    list.push(`After a restart it starts once ${os.userInfo().username} logs in. If nobody will be there, turn on automatic login: System Settings → Users & Groups.`
+      + (/is On/.test(cmd("fdesetup", "status").text) ? " FileVault is on, and automatic login needs it off." : ""))
+  }
+  if (/^\s*sleep\s+[1-9]/m.test(cmd("pmset", "-g").text)) list.push("This Mac goes to sleep when idle, and the link doesn't answer while it sleeps: System Settings → Energy.")
+  list.push(`For screenshots, controlling apps, or files macOS protects, allow this program under Privacy & Security: ${stableNode(process.execPath)}`)
+  return list
+}
+
+export async function install({ relay, relayGiven, version }) {
+  macOnly()
+  surviveClosedOutput()
+  const saved = readJson("session.json"), up = await ask("status")
+  if (!relayGiven) relay = up?.relay ?? saved?.relay ?? relay
+  if (up && up.relay !== relay) throw new Error(`it is installed with the relay ${up.relay}: run uninstall first, which ends its link.`)
+
+  fs.mkdirSync(at("versions"), { recursive: true, mode: 0o700 })
+  const tmp = at("versions", `.new-${process.pid}`)
+  fs.cpSync(PKG, tmp, { recursive: true })
+  placeVersion(tmp, version)
+  fs.copyFileSync(path.join(PKG, "lib", "launch.mjs"), at("launch.new"))
+  fs.renameSync(at("launch.new"), at("launch.mjs"))
+  switchTo(version, { path: cleanPath() })
+  const before = fs.existsSync(PLIST) && fs.readFileSync(PLIST, "utf8")
+  fs.mkdirSync(path.dirname(PLIST), { recursive: true })
+  fs.writeFileSync(PLIST, plist(relay))
+
+  // launchd reads a changed file (another Node.js) only when the job is loaded again. Otherwise the job isn't
+  // stopped here: this may be running through its own link, next to other agents' commands.
+  if (up && before === plist(relay)) {
+    await ask("restart")
+    out(`agent-socket shell ${version} is in place. The running one (${up.version}) switches to it when no command runs.`)
+    out(`The link stays the same:\n  ${up.link ?? saved?.link}`)
+    return
+  }
+  await stop()
+  launchctl("enable", `${DOMAIN}/${LABEL}`)
+  let started = { ok: false }
+  for (let i = 0; i < 5 && !started.ok; i++) { if (i) await sleep(1000); started = launchctl("bootstrap", DOMAIN, PLIST) }
+  if (!started.ok) {
+    out(`Installed, and it starts the next time ${os.userInfo().username} logs in to this Mac's desktop. macOS wouldn't start it now (nobody logged in there?): ${started.text}`)
+    out("Then see the link with: npx @agent-socket/shell status")
+    return
+  }
+  let now = null
+  for (let i = 0; i < 60 && !now?.connected; i++) { await sleep(500); now = await ask("status") }
+  if (!now?.connected) throw new Error(`installed, but it hasn't connected to ${relay} yet. It keeps trying. See ${LOG} and ${at("launchd.log")}`)
+  out(`agent-socket shell ${version} is on, and stays on: it starts when you log in, comes back after a crash, and updates itself.`)
+  out(`\nLink:\n  ${now.link}\n\nPaste it into your agents' chats. Whoever has it can run any command on this Mac as ${os.userInfo().username}, without asking you.`)
+  out(`Every command is in ${LOG}\n`)
+  for (const n of notes()) out(`· ${n}`)
+}
+
+export async function status() {
+  const s = await ask("status"), kept = readJson("session.json")
+  if (s) {
+    out(`${s.connected ? "On" : "On, but not connected: it keeps trying"} · version ${s.version} · ${s.running} running${s.restarting ? " · restarts when they end" : ""}`)
+    if (s.link) out(`Link: ${s.link}`)
+  } else if (fs.existsSync(at("state.json"))) {
+    out("Installed, but not running.")
+    const node = /<array><string>([^<]*)/.exec(fs.existsSync(PLIST) ? fs.readFileSync(PLIST, "utf8") : "")?.[1]
+    if (node && !fs.existsSync(node)) out(`Its Node.js is gone (${node}): run install again.`)
+    else out(`See ${at("launchd.log")}, or run install again: the link stays the same if it was on in the last 24 hours.`)
+    if (kept?.link) out(`Its last link: ${kept.link}`)
+  } else return out("Not installed: npx @agent-socket/shell install")
+  out(`Log: ${LOG}`)
+}
+
+export async function uninstall() {
+  macOnly()
+  surviveClosedOutput()
+  const saved = readJson("session.json")
+  fs.rmSync(PLIST, { force: true })
+  await stop()
+  const ended = saved?.secret ? await endSession({ baseUrl: saved.relay, sessionId: saved.sessionId, secret: saved.secret }) : true
+  fs.rmSync(DIR, { recursive: true, force: true })
+  out(`Removed. ${ended ? "The link no longer works." : "The relay couldn't be told, so the link says \"offline\" for up to 24 hours and then ends."}`)
+}
