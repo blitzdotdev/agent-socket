@@ -54,8 +54,9 @@ if (typeof WebSocket !== "function") die(`needs Node.js 22 or newer (this is ${p
 
 // ── always on ──────────────────────────────────────────────────────────
 if (args[0] && !args[0].startsWith("-") && !["install", "status", "uninstall", "serve", "help"].includes(args[0])) die(`unknown command: ${args[0]} (see --help)`)
-if (["install", "status", "uninstall"].includes(args[0]) && process.getuid?.() === 0) {
-  // sudo: set it up for a user, as a system daemon (a Mac nobody logs in to), in one command.
+if (["install", "status", "uninstall"].includes(args[0]) && process.getuid?.() === 0 && process.platform === "darwin") {
+  // sudo on a Mac: set it up for a user, as a system daemon (a Mac nobody logs in to), in one command. Elsewhere root
+  // keeps the plain paths (a root-run `serve` on Linux still has status and uninstall).
   const { asAdmin } = await import("../lib/admin.mjs")
   try { await asAdmin(args[0], { user: opt("--user") || process.env.SUDO_USER, relay: RELAY, relayArgs: opt("--relay") ? ["--relay", opt("--relay")] : [], pkg: PKG }) } catch (e) { die(e.message) }
   process.exit(process.exitCode ?? 0)

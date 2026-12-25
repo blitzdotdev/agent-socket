@@ -79,6 +79,10 @@ export async function asAdmin(cmd, { user, relay, relayArgs, pkg }) {
       fs.writeFileSync(tmp, plist(relay, true, { user, home }), { mode: 0o644, flag: "wx" })
       fs.renameSync(tmp, daemon)
     } finally { fs.rmSync(tmp, { force: true }) }
+    // A desktop agent from an earlier plain install, still loaded in the user's login session, would hold the shell's
+    // socket: the daemon would refuse to start and this would read the old one's status. Root can stop it there.
+    const uid = run("/usr/bin/id", ["-u", user]).stdout.trim()
+    if (/^\d+$/.test(uid)) launchctl("bootout", `gui/${uid}/dev.agentsocket.shell`)
     await stopDaemon()
     let started = { status: 1 }
     for (let i = 0; i < 5 && started.status !== 0; i++) { if (i) await sleep(1000); started = launchctl("bootstrap", "system", daemon) }
