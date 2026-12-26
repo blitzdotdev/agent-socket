@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Privacy policy, landing page**: the Chrome Web Store's Limited Use statement, and corrections found by checking the policy against the code: which results the relay keeps (slow, large or linked ones, an hour after they're read and 24 hours at most), the count of sessions per hashed address that stays for about a day, the events of apps inside an AI chat, and what the AI learns about a site the user hasn't allowed. No behavior changes.
+
 ## 0.7.1
 
 Shell `@agent-socket/shell` 0.2.1 (SDK 0.4.0, extension 0.9.0 unchanged).
