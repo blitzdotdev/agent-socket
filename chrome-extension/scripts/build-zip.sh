@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Build the Chrome Web Store / GitHub release zip at
+# Build the GitHub release zip (not for the Chrome Web Store, whose version
+# replaces some files: see lib/target.js) at
 # chrome-extension/dist/agent-socket-extension.zip (fixed name: release
 # "latest/download" links depend on it). Rebuilds and re-vendors the SDK
 # first, then zips only what the extension loads at runtime.

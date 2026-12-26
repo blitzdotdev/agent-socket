@@ -3,6 +3,8 @@
 ## Unreleased
 
 - **Relay**: production's old session class, `RelayServer` (key-value-backed, unused for new sessions since `v4` on 2026-12-12), is deleted (migration `v6`), with `RELAY_OLD` and the worker's fallback to it: 22,541 of its objects still held data, against the privacy policy's 24 hours. An app still on it gets `resume_failed` and opens a new session. The class is `SessionServer` everywhere; at the top level of `wrangler.jsonc`, `v6` renames `RelayServer` to it, so a self-hosted relay keeps its sessions.
+- **Relay, SDK**: an agent asks the user before sending feedback, and leaves out their data and the page's content: agents.md's feedback line (SDK, and its copies in the extension, the shell and the relay's `/sdk/`) and the MCP `feedback` tools' descriptions say so. People read feedback, and the Chrome Web Store's Limited Use rules let them read user data only with the user's agreement.
+- **Privacy policy, landing page**: the Chrome Web Store's Limited Use statement, and corrections found by checking the policy against the code: which results the relay keeps (slow, large or linked ones, an hour after they're read and 24 hours at most), the count of sessions per hashed address that stays for about a day, the events of apps inside an AI chat, and what the AI learns about a site the user hasn't allowed. No behavior changes.
 
 ## 0.7.1
 

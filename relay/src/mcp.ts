@@ -61,7 +61,7 @@ const SEAL_KEY_PATH = "/_as_seal_key"
 const CONNECTOR_FEEDBACK = {
   name: "feedback",
   title: "Send feedback about this app",
-  description: "Tell the people who build this app what went wrong, what was missing or what was confusing (a tool that failed, a step that didn't work). Text, at most 1 MB. It's kept for them to read; don't include secrets or personal data the user didn't ask you to send.",
+  description: "Tell the people who build this app what went wrong, what was missing or what was confusing (a tool that failed, a step that didn't work). Text, at most 1 MB. It's kept for people to read: ask the user before you send it, and leave out their data and the page's content.",
   inputSchema: { type: "object", properties: { text: { type: "string", description: "The feedback." } }, required: ["text"], additionalProperties: false },
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   _meta: { ui: { visibility: ["model"] } },
@@ -114,7 +114,7 @@ const TOOLS = [
   {
     name: "feedback",
     title: "Send feedback about an app or Agent Socket",
-    description: "Tell the people who build the app behind a link, or Agent Socket itself, what went wrong, what was missing or what was confusing. With a link it's about that link's app; without, about Agent Socket. Text, at most 1 MB. It's kept for them to read; don't include secrets or personal data the user didn't ask you to send.",
+    description: "Tell the people who build the app behind a link, or Agent Socket itself, what went wrong, what was missing or what was confusing. With a link it's about that link's app; without, about Agent Socket. Text, at most 1 MB. It's kept for people to read: ask the user before you send it, and leave out their data and the page's content.",
     inputSchema: {
       type: "object",
       properties: {
@@ -167,12 +167,12 @@ export async function handleMcp(req: Request, forward: Forward, env: Env, connec
   // page may call a link tool (the host refuses a view's call to a tool not visible to "app").
   const tools = connector ? [CONNECTOR_FEEDBACK] : !linkDoor ? [] : apps ? TOOLS.map((t) => ({ ...t, _meta: { ui: { visibility: ["model"] } } })) : TOOLS
   const tabs = !!apps?.tabs
-  const feedbackLine = " If something doesn't work, the feedback tool tells the people who build these apps."
+  const feedbackLine = " If something doesn't work, ask the user whether to tell the people who build these apps with the feedback tool."
   const extensions: { [k: string]: Json } = key ? { [TASKS_EXT]: {} } : {}
   const server: McpServer = {
     // A connector domain is its owner's server: its own name, which a chat shows for the connector.
     serverInfo: connector ? { name: connector.hostname, title: connector.title, version: SERVER_INFO.version } : SERVER_INFO,
-    instructions: linkDoor ? INSTRUCTIONS : tabs ? TAB_INSTRUCTIONS + feedbackLine : connector ? `${NO_APPS_HERE} If that's a problem, the feedback tool tells the people who build these apps.` : NO_APPS_HERE,
+    instructions: linkDoor ? INSTRUCTIONS : tabs ? TAB_INSTRUCTIONS + feedbackLine : connector ? `${NO_APPS_HERE} If that's a problem, ask the user whether to tell the people who build these apps with the feedback tool.` : NO_APPS_HERE,
     capabilities: { tools: {}, ...(key ? { extensions } : {}) },
     // The apps, their cards and the UI extension only for clients that show MCP Apps.
     ...(apps ? {
