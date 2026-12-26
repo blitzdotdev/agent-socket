@@ -1,0 +1,6 @@
+# agentsocket.dev: every crawler is welcome, for every use.
+User-agent: *
+Content-Signal: search=yes, ai-input=yes, ai-train=yes
+Allow: /
+
+Sitemap: https://agentsocket.dev/sitemap.xml
