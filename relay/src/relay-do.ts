@@ -1,6 +1,6 @@
-// RelayServer — one Durable Object instance per session. SessionServer (end of
-// file) is the same code under a new class name: production's RelayServer is
-// key-value-backed, and a class can't change its storage backend.
+// SessionServer — one Durable Object instance per session (SQLite-backed). It
+// was RelayServer; production's RelayServer was key-value-backed, so its
+// sessions moved to this class (v4) and the old class was deleted (v6).
 //
 // Holds:
 //   - the app's WebSocket connection
@@ -108,7 +108,7 @@ const MAX_TASK_BODY_BYTES = 64 * 1024
 const MAX_TASK_CONTENT_TYPE_CHARS = 256
 const REGISTER_TIMEOUT_MS = 10_000
 const MAX_FRAME_BYTES = 4 * 1024 * 1024
-// Key-value-backed objects only (production's old class while it drains): how
+// Key-value-backed objects only (a relay self-hosted before 2026-10-05): how
 // long a tool call waits for the app before 504 tool_timeout (MAX_SYNC_TOOL_MS).
 const DEFAULT_SYNC_TOOL_MS = 30_000
 // Stored results, on SQLite-backed objects. A call the app hasn't answered
@@ -162,7 +162,7 @@ const TASK_LOST_MESSAGE = "The app restarted and no longer has this task, so it 
 const CALL_LOST_MESSAGE = "The app's connection dropped while this call was running, and the app came back without it, so its result won't come. Check whether it already took effect (it may have changed something), then call the tool again if needed."
 // A resume's `tasks` and `calls`: the relay holds at most this many of either.
 const MAX_REPORTED = 100
-/** Session object → worker: this object holds no session, so the worker may try the old class (worker.ts). */
+/** Session object → worker: this object holds no session (worker.ts strips it, so every such answer is the same). */
 export const NO_SESSION_HEADER = "x-as-no-session"
 
 const TOOL_PATH_RE = /^\/[a-zA-Z0-9_\-/.]+$/
@@ -275,7 +275,7 @@ function stateOf(c: Connection): SocketState | null {
   try { return (c.state as SocketState | null) ?? null } catch { return null }
 }
 
-export class RelayServer extends Server<Env> {
+export class SessionServer extends Server<Env> {
   static options = { hibernate: true }
 
   // ── Session state: mirrored in storage, reloaded by onStart ─────────
@@ -303,8 +303,8 @@ export class RelayServer extends Server<Env> {
   linkBuckets: Map<string, { tokens: number; at: number }> = new Map()
   // This object's share of the relay-wide count (GLOBAL_CALLS_PER_MIN).
   readonly calls: CallCounter
-  // Null on a key-value-backed object (production's old class while it
-  // drains), which keeps the path from before stored results: MAX_SYNC_TOOL_MS
+  // Null on a key-value-backed object (none in our configs since migration v6
+  // deleted production's old class; kept for one set up that way), which keeps the path from before stored results: MAX_SYNC_TOOL_MS
   // and 504, task results in key-value storage up to 64 KiB, no links.
   readonly db: SqlStorage | null
   // The results table exists (results()); false again once storage is wiped.
@@ -409,7 +409,7 @@ export class RelayServer extends Server<Env> {
   //
   // An agent request to an object without a session is answered here too:
   // partyserver's setup stores the object's name, and this way such a request
-  // (a stale link, or the worker looking for a session on the wrong class)
+  // (a stale link)
   // writes nothing.
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url)
@@ -428,7 +428,7 @@ export class RelayServer extends Server<Env> {
     return super.fetch(request)
   }
 
-  /** Also an RPC from the worker before a resume. Reads one key, without loading the object. */
+  /** Reads one key, without loading the object. */
   async hasSession(): Promise<boolean> {
     return (await this.ctx.storage.get("m")) !== undefined
   }
@@ -1801,11 +1801,6 @@ export class RelayServer extends Server<Env> {
     return this.appWs ? sendTo(this.appWs, frame) : false
   }
 }
-
-// Production's session class since migration v4: SQLite-backed. RelayServer
-// there is the old, key-value-backed class, kept only for the sessions it
-// still holds (relay/README.md, "Session classes").
-export class SessionServer extends RelayServer {}
 
 // Close a socket from onConnect (only reached when two upgrades race past
 // fetch()'s check). Closed a tick later so the 101 response goes out first.

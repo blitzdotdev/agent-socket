@@ -16,7 +16,7 @@
   "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": true },
   "durable_objects": {
     "bindings": [
-      { "name": "RELAY", "class_name": "RelayServer" },
+      { "name": "RELAY", "class_name": "SessionServer" },
       // App mode (src/apps.ts): one AppSession per session of an app inside
       // an AI chat (SQLite: its event stream), one AppHost per app host (memory
       // only: the cached manifest). New app sessions per address are counted
@@ -51,7 +51,10 @@
     { "tag": "v2", "new_sqlite_classes": ["LimitsServer"] },
     { "tag": "v3", "new_sqlite_classes": ["AppSession", "AppHost"] },
     // v4 is production's SessionServer (below); EventStreams is v5 in both, so a tag means one thing.
-    { "tag": "v5", "new_sqlite_classes": ["EventStreams"] }
+    { "tag": "v5", "new_sqlite_classes": ["EventStreams"] },
+    // The session class's name is SessionServer everywhere now (production deleted its old RelayServer in v6):
+    // here it is renamed, so a relay set up from this config keeps its sessions.
+    { "tag": "v6", "renamed_classes": [{ "from": "RelayServer", "to": "SessionServer" }] }
   ],
 
   // Agent feedback (src/feedback.ts). No database_id: `wrangler dev` keeps it
@@ -85,15 +88,16 @@
       "name": "agent-socket-relay",
       // The hosted relay's RelayServer was created key-value backed, and a
       // class can't change its storage backend. v4 adds SessionServer (the
-      // same code, SQLite-backed) for new sessions; RelayServer stays bound
-      // as RELAY_OLD while the sessions it holds drain. A later v6 deletes it
-      // (relay/README.md, "Session classes"). v5 adds EventStreams.
+      // same code, SQLite-backed) for new sessions, and v6 deleted RelayServer
+      // with what it still held (2026-12-26: 22,541 objects with data, against
+      // the privacy policy's 24 hours). v5 adds EventStreams.
       "migrations": [
         { "tag": "v1", "new_classes": ["RelayServer"] },
         { "tag": "v2", "new_sqlite_classes": ["LimitsServer"] },
         { "tag": "v3", "new_sqlite_classes": ["AppSession", "AppHost"] },
         { "tag": "v4", "new_sqlite_classes": ["SessionServer"] },
-        { "tag": "v5", "new_sqlite_classes": ["EventStreams"] }
+        { "tag": "v5", "new_sqlite_classes": ["EventStreams"] },
+        { "tag": "v6", "deleted_classes": ["RelayServer"] }
       ],
       // agentsocket.dev is canonical; aisocket.dev is an alias on the same Worker.
       // Connector domains (src/connectors.ts) come in through Cloudflare for SaaS
@@ -116,7 +120,6 @@
       "durable_objects": {
         "bindings": [
           { "name": "RELAY", "class_name": "SessionServer" },
-          { "name": "RELAY_OLD", "class_name": "RelayServer" },
           { "name": "APP_SESSION", "class_name": "AppSession" },
           { "name": "APP_HOST", "class_name": "AppHost" },
           { "name": "LIMITS", "class_name": "LimitsServer" },
