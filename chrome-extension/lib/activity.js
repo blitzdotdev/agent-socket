@@ -173,9 +173,18 @@ function filledType(body) {
 // `hide`: what /fill typed stays hidden even at the full level: a password,
 // or a field the reply doesn't name.
 export function describeCall({ method = "POST", path, args = {}, result, status, error, level = DEFAULT_LEVEL }) {
-  // Files sent with /set_files: only their names, types and sizes are kept, at every level.
-  if (path === "/set_files" && args && Array.isArray(args.files)) {
-    args = { ...args, files: args.files.map((f) => ({ name: String(f?.name ?? ""), type: f?.type, size: b64Bytes(f?.data) })) }
+  // /set_files: the entry is rebuilt from scratch whatever shape the call had (a refused call is logged too): only
+  // the selector, the flags and each file's name, type and size; anything else (a flat { name, data }, a body that
+  // isn't JSON) is left out. Never a file's contents, at any level.
+  if (path === "/set_files") {
+    const a = args && typeof args === "object" ? args : {}
+    const fs = Array.isArray(a.files) ? a.files : a.files && typeof a.files === "object" ? [a.files] : []
+    args = {
+      ...(typeof a.selector === "string" ? { selector: a.selector } : {}),
+      ...(a.append === true ? { append: true } : {}),
+      ...(a.drop === true ? { drop: true } : {}),
+      files: fs.slice(0, 20).map((f) => ({ name: String(f?.name ?? "").slice(0, 255), type: typeof f?.type === "string" ? f.type.slice(0, 100) : undefined, size: b64Bytes(f?.data) })),
+    }
   }
   level = levelOf(level)
   const reply = error !== undefined

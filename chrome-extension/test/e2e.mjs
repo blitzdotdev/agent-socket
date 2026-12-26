@@ -455,6 +455,12 @@ async function main() {
       await new Promise((r) => setTimeout(r, 100))
       const clearedGot = await testPage.evaluate(() => window.__files.cleared)
       if (cleared?.files?.[0]?.name !== "c.png" || clearedGot?.[0]?.text !== "kept") throw new Error(`a page that empties the input: reply ${JSON.stringify(cleared)}, page ${JSON.stringify(clearedGot)}`)
+      const cut = await callTool("/set_files", { selector: "#file-one", files: [{ name: "z", data: "QUJDR" }] })
+      if (cut.status !== 400 || !/base64/.test(cut.text)) throw new Error(`base64 cut short: ${cut.status} ${cut.text}`)
+      const urlsafe = (await callTool("/set_files", { selector: "#file-one", files: [{ name: "u.bin", data: Buffer.from([0xfb, 0xff]).toString("base64url") }] })).json
+      if (urlsafe?.files?.[0]?.size !== 2) throw new Error(`URL-safe base64: ${JSON.stringify(urlsafe)}`)
+      const badSel = await callTool("/set_files", { selector: "##", files: [{ name: "z", data: b64("z") }] })
+      if (badSel.status === 200 || !/selector|valid/i.test(badSel.text)) throw new Error(`a bad selector must be an error, got ${badSel.status} ${badSel.text}`)
       const badData = await callTool("/set_files", { selector: "#file-one", files: [{ name: "z", data: "not base64!" }] })
       if (!/base64/.test(badData.text)) throw new Error(`bad base64: ${badData.status} ${badData.text}`)
     })

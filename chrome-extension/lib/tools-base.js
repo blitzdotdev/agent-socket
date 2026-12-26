@@ -474,7 +474,7 @@ export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusa
     // The files come with the call; the extension fetches nothing.
     {
       path: "/set_files",
-      description: "Put files into a file input (<input type=file>) or drop them on a drop zone, as if the user picked or dragged them: `files: [{ name, type, data }]`, `data` the file's bytes as base64. The page gets input+change (or dragenter, dragover and drop). A styled upload button usually hides an <input type=file>: find it with /dom_query. One call takes at most 1 MiB in all (about 750 KB of files); for more, send them in several calls with `append: true`, which keeps the files already in the input. Write the JSON body to a file and send it with `curl -d @body.json` (or client.sh's @file): base64 is too long for a command-line argument.",
+      description: "Put files into a file input (<input type=file>) or drop them on a drop zone, as if the user picked or dragged them: `files: [{ name, type, data }]`, `data` the file's bytes as base64. The page gets input+change (or dragenter, dragover and drop). A styled upload button usually hides an <input type=file>: find it with /dom_query. One call takes at most 1 MiB in all (about 750 KB of files); for more, send them in several calls with `append: true`, which keeps the files already in the input. Write the JSON body to a file and send it with `curl -d @body.json` (or client.sh's @file): base64 is too long for a command-line argument. The input's `accept` isn't enforced. Inputs inside a shadow root aren't reached. A drop reply's `taken: false` means the page ignored the drop. On a page that uploads as soon as files are picked, `append` uploads the earlier files again.",
       input_schema: {
         type: "object",
         required: ["selector", "files"],
@@ -501,10 +501,21 @@ export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusa
         const ok = typeof args.selector === "string" && Array.isArray(files) && files.length >= 1 && files.length <= 20
           && files.every((f) => f && typeof f.name === "string" && f.name.length > 0 && f.name.length <= 255 && typeof f.data === "string" && (f.type === undefined || typeof f.type === "string"))
         if (!ok) return bad("expected { selector: string, files: [{ name: string, type?: string, data: base64 string }] } (1 to 20 files)")
-        const bad64 = files.find((f) => !/^[A-Za-z0-9+/\s]*={0,2}\s*$/.test(f.data))
+        // Base64, checked here (linear: whitespace dropped, URL-safe -_ accepted, padding optional) so the page only
+        // ever gets data it can decode.
+        const norm = (d) => {
+          const s = d.replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/").replace(/=+$/, "")
+          if (!/^[A-Za-z0-9+/]*$/.test(s) || s.length % 4 === 1) return null
+          const padded = s + "=".repeat((4 - (s.length % 4)) % 4)
+          try { atob(padded) } catch { return null }
+          return padded
+        }
+        const data = files.map((f) => norm(f.data))
+        const bad64 = files.find((f, i) => data[i] === null)
         if (bad64) return bad(`not base64: the data of ${bad64.name}`)
         try {
           return await execInPage(target, (selector, files, append, drop) => {
+           try {
             const el = document.querySelector(selector)
             if (!el) return { set: false, reason: "no match" }
             const dt = new DataTransfer()
@@ -535,7 +546,8 @@ export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusa
             el.dispatchEvent(dropped)
             // A page that takes the drop calls preventDefault on it.
             return { dropped: true, tag: el.tagName.toLowerCase(), taken: dropped.defaultPrevented, files: list(dt.files) }
-          }, [args.selector, files.map((f) => ({ name: f.name, type: f.type, data: f.data })), !!args.append, !!args.drop])
+           } catch (e) { return { __err: (e && e.message) ? e.message : String(e), __stack: e && e.stack } }
+          }, [args.selector, files.map((f, i) => ({ name: f.name, type: f.type, data: data[i] })), !!args.append, !!args.drop])
         } catch (e) { return runtimeError(e) }
       },
     },

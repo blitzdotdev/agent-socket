@@ -11,7 +11,7 @@
 //      error-model markers and ends with a horizontal rule before the app text
 
 import { Assert } from "../lib/assert.mjs"
-import { openRawWs, httpGet } from "../lib/relay.mjs"
+import { openRawWs, httpGet, withoutRelayNote } from "../lib/relay.mjs"
 
 // Open a fresh WS, register with the given agentsMd, return a token.
 async function freshSessionToken(agentsMd) {
@@ -34,7 +34,7 @@ export default async function () {
   const rA = await httpGet(`/v1/t/${sA.token}/agents.md`)
   a.equal(rA.status, 200, "minimal: status 200")
   a.equal(rA.headers.get("content-type"), "text/markdown; charset=utf-8", "minimal: markdown content-type")
-  a.ok(rA.body.endsWith(appMdMinimal), "minimal: app md preserved at end of served body")
+  a.ok(withoutRelayNote(rA.body).endsWith(appMdMinimal.trimEnd()), "minimal: app md preserved at end of served body")
   a.ok(rA.body.length > appMdMinimal.length, "minimal: served body longer than app md (preamble present)")
   a.ok(rA.body.includes("tools.json"), "minimal: preamble references tools.json")
   a.ok(/do\s*NOT\s*recite/i.test(rA.body), "minimal: preamble warns against reciting")
@@ -44,7 +44,7 @@ export default async function () {
   // (Just checking endsWith(md) + length>md.length isn't enough — that passes
   // even if the seam newline is corrupted; the seam matters for downstream
   // markdown parsers.)
-  a.ok(rA.body.endsWith("\n\n---\n\n" + appMdMinimal), "minimal: separator + app md present at end")
+  a.ok(withoutRelayNote(rA.body).endsWith(("\n\n---\n\n" + appMdMinimal).trimEnd()), "minimal: separator + app md present at end")
   sA.close()
 
   // ── B) rich doc that mentions tools.json → unchanged ─────────────────
@@ -61,7 +61,7 @@ export default async function () {
   const sB = await freshSessionToken(appMdRich)
   const rB = await httpGet(`/v1/t/${sB.token}/agents.md`)
   a.equal(rB.status, 200, "rich: status 200")
-  a.equal(rB.body, appMdRich, "rich: body unchanged when 'tools.json' present in app md (no double preamble)")
+  a.equal(withoutRelayNote(rB.body), appMdRich.trimEnd(), "rich: body unchanged when 'tools.json' present in app md (no double preamble)")
   sB.close()
 
   // ── B2) explicit marker → unchanged (preferred signal over substring)
@@ -69,7 +69,7 @@ export default async function () {
   const sB2 = await freshSessionToken(appMdMarker)
   const rB2 = await httpGet(`/v1/t/${sB2.token}/agents.md`)
   a.equal(rB2.status, 200, "marker: status 200")
-  a.equal(rB2.body, appMdMarker, "marker: body unchanged when explicit marker present (no double preamble)")
+  a.equal(withoutRelayNote(rB2.body), appMdMarker.trimEnd(), "marker: body unchanged when explicit marker present (no double preamble)")
   sB2.close()
 
   // ── C) empty doc → preamble only ─────────────────────────────────────

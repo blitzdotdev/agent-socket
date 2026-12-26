@@ -56,6 +56,19 @@ test("/set_files: the log keeps names and sizes, never the files' contents, at e
   }
 })
 
+test("/set_files: a call of the wrong shape keeps no contents either (files as one object, a flat call, a body that isn't JSON)", () => {
+  const data = Buffer.from("y".repeat(3000) + "LEAK").toString("base64")
+  const shapes = [
+    { selector: "#up", files: { name: "a.png", data } },
+    { selector: "#up", name: "a.png", data },
+    { _body: `{"selector":"#up","files":[{"name":"a.png","data":"${data}"` },
+  ]
+  for (const args of shapes) for (const level of ["summary", "full", "minimal"]) {
+    const all = JSON.stringify(describeCall({ level, path: "/set_files", args, result: { status: 400, body: { error: { code: "bad_input", message: "expected …" } } } }))
+    assert.ok(!all.includes(data.slice(0, 40)) && !all.includes("LEAK"), `${level} ${Object.keys(args).join(",")}: no contents`)
+  }
+})
+
 test("summary: /eval code truncated to 200 chars; other string args become lengths", () => {
   const code = "return " + "x".repeat(400)
   const d = describeCall({ path: "/eval", args: { code, timeout_ms: 3000 }, result: { ok: 1 } })

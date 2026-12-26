@@ -159,3 +159,10 @@ export async function until(cond, what, ms = 10_000) {
 export function resumeGraceMs() {
   return parseInt(process.env.RESUME_GRACE_MS ?? "60000", 10)
 }
+
+// The served agents.md without the relay's own closing note (AGENTS_MD_NOTE, set by the production config) and
+// trailing whitespace: what scenarios that compare it with the app's text should compare. 92 checks the note itself.
+export function withoutRelayNote(body) {
+  const m = /\n\n---\n\n_[^\n]*_\n$/.exec(body)
+  return (m ? body.slice(0, m.index) : body).trimEnd()
+}
