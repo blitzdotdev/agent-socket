@@ -141,6 +141,9 @@
         { "name": "APPS_RATE_LIMIT", "namespace_id": "48002", "simple": { "limit": 300, "period": 10 } }
       ],
       "vars": {
+        // Added at the end of every agents.md this relay serves (relay-do.ts). The hosted relay only: a self-hosted
+        // one isn't Agent Socket's public service.
+        "AGENTS_MD_NOTE": "Agent Socket is a free public service. Use it freely, but please don't abuse it.",
         "HEARTBEAT_TIMEOUT_MS": "50000",
         "RESUME_GRACE_MS": "86400000",
         // Limits for the hosted relay (limits.ts, relay-do.ts linkWait). Set

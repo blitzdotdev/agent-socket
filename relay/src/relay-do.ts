@@ -1588,7 +1588,10 @@ export class SessionServer extends Server<Env> {
       // (FRAMEWORK_CONTRACT_MARKER, emitted by defaultAgentsMd) first and
       // falls back to a "tools.json" substring match for legacy / hand-
       // written docs.
-      const body = hasFrameworkContract(appMd) ? appMd : FRAMEWORK_PREAMBLE + appMd
+      const md = hasFrameworkContract(appMd) ? appMd : FRAMEWORK_PREAMBLE + appMd
+      // The relay's own note, last (production: a free public service, don't abuse it).
+      const note = this.env.AGENTS_MD_NOTE?.trim()
+      const body = note ? `${md.replace(/\s+$/, "")}\n\n---\n\n_${note}_\n` : md
       return new Response(body, {
         status: 200,
         headers: {

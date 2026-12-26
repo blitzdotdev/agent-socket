@@ -62,6 +62,8 @@ export interface Env {
   // The relay's own origin (https://agentsocket.dev): a connector hostname's app opened in a browser tab (apps.ts) opens its
   // link session there, and its agent calls go there. Unset: connector hostnames serve no tabs.
   LINK_ORIGIN?: string
+  // A line added at the end of every agents.md (the hosted relay: free public service, don't abuse it).
+  AGENTS_MD_NOTE?: string
   // Self-hosting: "only" serves the app door alone (/v1/* answers 404; /mcp has no link tools).
   APPS?: string
   // "off": no per-app connector (/apps/<host>/mcp answers 404); the approved apps are reached through /mcp.
