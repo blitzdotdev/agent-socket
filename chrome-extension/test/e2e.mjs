@@ -451,6 +451,10 @@ async function main() {
       const ok = got.one?.[0]?.text === "first file" && got.one[0].type === "image/png" && got.changes === 1
         && got.many?.map((f) => f.text).join("|") === "one|two ünïcode" && got.dropped?.[0]?.text === "dropped" && got.dropped[0].type === "application/octet-stream"
       if (!ok) throw new Error(`the page got: ${JSON.stringify(got)}`)
+      const cleared = (await callTool("/set_files", { selector: "#file-clears", files: [{ name: "c.png", type: "image/png", data: b64("kept") }] })).json
+      await new Promise((r) => setTimeout(r, 100))
+      const clearedGot = await testPage.evaluate(() => window.__files.cleared)
+      if (cleared?.files?.[0]?.name !== "c.png" || clearedGot?.[0]?.text !== "kept") throw new Error(`a page that empties the input: reply ${JSON.stringify(cleared)}, page ${JSON.stringify(clearedGot)}`)
       const badData = await callTool("/set_files", { selector: "#file-one", files: [{ name: "z", data: "not base64!" }] })
       if (!/base64/.test(badData.text)) throw new Error(`bad base64: ${badData.status} ${badData.text}`)
     })

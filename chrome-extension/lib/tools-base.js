@@ -474,7 +474,7 @@ export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusa
     // The files come with the call; the extension fetches nothing.
     {
       path: "/set_files",
-      description: "Put files into a file input (<input type=file>) or drop them on a drop zone, as if the user picked or dragged them: `files: [{ name, type, data }]`, `data` the file's bytes as base64. The page gets input+change (or dragenter, dragover and drop). A styled upload button usually hides an <input type=file>: find it with /dom_query. One call takes at most 1 MiB in all (about 750 KB of files); for more, send them in several calls with `append: true`, which keeps the files already in the input.",
+      description: "Put files into a file input (<input type=file>) or drop them on a drop zone, as if the user picked or dragged them: `files: [{ name, type, data }]`, `data` the file's bytes as base64. The page gets input+change (or dragenter, dragover and drop). A styled upload button usually hides an <input type=file>: find it with /dom_query. One call takes at most 1 MiB in all (about 750 KB of files); for more, send them in several calls with `append: true`, which keeps the files already in the input. Write the JSON body to a file and send it with `curl -d @body.json` (or client.sh's @file): base64 is too long for a command-line argument.",
       input_schema: {
         type: "object",
         required: ["selector", "files"],
@@ -522,9 +522,11 @@ export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusa
               if (el.disabled) return { set: false, reason: "the input is disabled" }
               if (!el.multiple && dt.files.length > 1) return { set: false, reason: `this input takes one file (got ${dt.files.length})` }
               el.files = dt.files
+              // What was set: some pages read the files on change and empty the input at once.
+              const set = list(dt.files)
               el.dispatchEvent(new Event("input", { bubbles: true }))
               el.dispatchEvent(new Event("change", { bubbles: true }))
-              return { set: true, tag: "input", files: list(el.files) }
+              return { set: true, tag: "input", files: set }
             }
             const ev = (type) => new DragEvent(type, { bubbles: true, cancelable: true, composed: true, dataTransfer: dt })
             el.dispatchEvent(ev("dragenter"))
