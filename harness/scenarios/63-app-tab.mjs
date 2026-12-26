@@ -82,6 +82,8 @@ export default async function () {
     const csp = page0.headers.get("content-security-policy") ?? ""
     a.ok(page0.status === 200 && /text\/html/.test(page0.headers.get("content-type")), "the hostname serves the app's tab page", { status: page0.status })
     a.ok(page0.headers.get("cache-control") === "no-store" && page0.headers.get("x-content-type-options") === "nosniff", "…not cached", { headers: Object.fromEntries(page0.headers) })
+    // Framed, the page would take the framing site for the chat (release review of 0.7.0): no site may frame it.
+    a.ok(/frame-ancestors 'none'/.test(page0.headers.get("content-security-policy") ?? "") && page0.headers.get("x-frame-options") === "DENY", "…and no site may frame it", { headers: Object.fromEntries(page0.headers) })
     a.ok(csp.includes(`script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: ${counter.origin}`) && csp.includes(`connect-src 'self' ${link} ws://127.0.0.1:${port} blob: data:`)
       && /^default-src 'none'/.test(csp) && /object-src 'none'/.test(csp) && /form-action 'none'/.test(csp),
     "…and a CSP from the manifest: its script's origin, the link origin for the tab's link session", { csp })

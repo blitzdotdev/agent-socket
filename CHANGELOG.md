@@ -3,7 +3,24 @@
 ## Unreleased
 
 - **Privacy policy, landing page**: the Chrome Web Store's Limited Use statement, and corrections found by checking the policy against the code: which results the relay keeps (slow, large or linked ones, an hour after they're read and 24 hours at most), the count of sessions per hashed address that stays for about a day, the events of apps inside an AI chat, and what the AI learns about a site the user hasn't allowed. No behavior changes.
+
+## 0.7.1
+
+Shell `@agent-socket/shell` 0.2.1 (SDK 0.4.0, extension 0.9.0 unchanged).
+
+- **Shell** (0.2.1): always on, on a Mac nobody logs in to (a Mac VM run for agents): `cd ~ && sudo npx -y @agent-socket/shell@latest install --user <name>` sets it up in one command, as a system daemon that runs as `<name>` from boot. Root only puts the daemon in place; the files, updates and the link stay the user's. It stops if `<name>` could change the Node.js it runs (a Homebrew they own), refuses root, and says so when `<name>` is an admin. The daemon has no desktop session (no screenshots or GUI apps). `uninstall --user` with sudo stops it and ends the link.
+- **Shell**: a plain `install` with nobody logged in to the desktop (over SSH, say) prepares the daemon and prints the admin's command, where it used to set up a login agent and wait for a login; that includes a Mac with automatic login reached over SSH before anyone logged in. A plain `uninstall` with that daemon in place refuses (exit 1) and prints the admin's command.
+
+## 0.7.0
+
+SDK `@agent-socket/sdk` 0.4.0, shell `@agent-socket/shell` 0.2.0, Chrome extension 0.9.0, Blender add-on 0.1.0 (unchanged).
+
+- **Extension, on updating**: as with 0.8.0, a tab connected before the update needs a new link: Chrome's update reloads the extension and its background worker, so the old link answers `503 app_offline`. Connect again and paste the new link.
+- **SDK** (0.4.0): an in-chat card's `pause()` can no longer run twice when a timer, the page becoming visible and a page tool call arrive together (the app's teardown ran twice).
+- **Shell** (0.2.0): `uninstall` works off a Mac too (it ends the saved link and removes the folder; stop your own service as well). When it can't reach the relay it keeps `session.json`, so a later `uninstall` still ends the link (kept sessions don't expire). A misspelled command says so instead of starting the terminal mode. Two shells starting together over an old socket file leave one (#52).
 - **Extension**: the AI can work in pages embedded in the tab (a game, a map, a payment form). `/page_info` lists `frames`, and the page tools take `frame`. Each frame needs an allowed site, like the tab: on another one, a subdomain too, the call is refused and the person gets an **Allow** that leaves the page as it is.
+- **Shell**: `npx @agent-socket/shell install` keeps it on, on a Mac: it starts at login, comes back after a crash, updates itself from npm (and goes back if the new version doesn't connect), and keeps the same link. Commands run as they arrive, several at once, without asking anyone, and each is logged. For a machine you give to agents. `status` and `uninstall` go with it; `serve` runs the same thing under your own service manager. Without a command nothing changes: every command still waits for you in the terminal.
+- **Relay** and **SDK**: `keep: true` in `register` and `resume` (`connect({ keep: true })`): the relay holds the session, and so its links, until the app ends it, instead of for 24 hours. The always-on shell does, so its link never changes, however long its computer is off.
 - **Extension**: the AI and the person can talk in the tab. Any tool call takes `note` (what the step is for) and `by` (the agent's name), which the bar shows and the activity log keeps. `POST /say` shows a message, or asks: with `options` the person answers with one tap, with `wait: true` they type; the answer is the call's result, and an open question outlives a dropped connection and a restarted worker. What the person writes from the popup comes with the AI's next replies as `person_says`. `/page_info` has `on_screen`. agents.md says how, and where the person probably is.
 - **Registry**: `/say` is a built-in tool's path now, so a profile can't use it (none did).
 - **Extension**: what is Chrome's own is apart from the rest, so that the same code can also be built for Safari (Mac, iPhone, iPad) and for the Chrome Web Store: `lib/platform.js`, `lib/target.js` and `lib/page-code.js`. In Chrome nothing changes, except that the popup shows the version, and that Copy says so when it couldn't copy. The Safari build asks for the tab's own site only, lays out the bar and the popup for a phone, keeps the screen on while the AI is connected, and reconnects at once when the person comes back to the page. The store build runs the AI's code only through `chrome.userScripts` and has no registry.

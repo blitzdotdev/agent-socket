@@ -123,6 +123,8 @@ export interface RegisterFrame {
   agentsMd: string
   appDescription?: string  // surfaced in tools.json's app.description
   tools: ToolDef[]
+  /** Hold the session while the app is away until the app ends it, instead of for RESUME_GRACE_MS. */
+  keep?: boolean
 }
 
 // Sent as the first frame on /v1/_ws?session=<sessionId> to reattach to a
@@ -136,6 +138,8 @@ export interface ResumeFrame {
   agentsMd: string
   appDescription?: string
   tools: ToolDef[]
+  /** As in `register`. */
+  keep?: boolean
   /** Tokens the app revoked while it was offline. */
   revokeTokens?: string[]
   /**

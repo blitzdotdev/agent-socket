@@ -1,9 +1,9 @@
 {
   "name": "@agent-socket/shell",
-  "version": "0.1.3",
+  "version": "0.2.1",
   "type": "module",
   "license": "Apache-2.0",
-  "description": "Let an AI agent anywhere run shell commands on your machine through an agent-socket link, each one shown in your terminal and run only when you say so.",
+  "description": "Let an AI agent anywhere run shell commands on your machine through an agent-socket link: in a terminal each one waits for you, or always on (install) for a machine given to agents.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/blitzdotdev/agent-socket.git",
@@ -18,6 +18,7 @@
     "README.md",
     "LICENSE",
     "agents.md",
+    "agents-always-on.md",
     "bin/agent-socket-shell.mjs",
     "lib/"
   ],

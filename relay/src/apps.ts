@@ -966,8 +966,12 @@ export function tabHeaders(man: Manifest, link: string): Record<string, string> 
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'none'",
+    // Nobody frames the tab (the card opens it with ui/open-link). Framed, its page would take the framing site for
+    // the chat (the SDK's MCP App door), and that site, with no link, would drive the app on this hostname's origin
+    // and its storage (the person's saved work).
+    "frame-ancestors 'none'",
   ].join("; ")
-  return { "content-type": "text/html; charset=utf-8", "content-security-policy": csp, "cache-control": "no-store", "x-content-type-options": "nosniff" }
+  return { "content-type": "text/html; charset=utf-8", "content-security-policy": csp, "x-frame-options": "DENY", "cache-control": "no-store", "x-content-type-options": "nosniff" }
 }
 
 // relay: the hostname (runtime, events); link: LINK_ORIGIN (the tab's link session); src: the app's script (or its pin).

@@ -137,6 +137,8 @@ const DEFAULT_RESULT_BYTES_HELD = 4 * 1024 * 1024 * 1024
 const DEFAULT_RESULT_KEEP_MS = 24 * 3_600_000
 const HOUR_MS = 3_600_000
 const DEFAULT_RESUME_GRACE_MS = 24 * 60 * 60 * 1000
+// The hold of a session registered with `keep`: until the app ends it. An alarm needs a date, so 100 years.
+const KEEP_MS = 36_500 * DEFAULT_RESUME_GRACE_MS
 const DEFAULT_HEARTBEAT_TIMEOUT_MS = 50_000
 // Registration chunk size in UTF-16 code units: at most 64 KiB serialized,
 // well under the 128 KiB value cap.
@@ -233,6 +235,8 @@ interface SessionMeta {
   heldUntil: number | null
   /** When the app's socket went away (for the agent's "offline for" message). */
   detachedAt: number | null
+  /** The app asked to be held until it ends the session (an always-on shell). */
+  keep?: true
   /** The address key this session counts against (limits.ts), told to the limits object when it ends. */
   limitKey?: string
 }
@@ -504,7 +508,8 @@ export class RelayServer extends Server<Env> {
   // the session is held until meta.heldUntil so the app can resume.
   // Doesn't wait for onClose: a dead peer may never complete the handshake.
   private detachApp(code?: number, reason?: string, holdMs?: number): void {
-    const graceMs = holdMs ?? parseInt(this.env.RESUME_GRACE_MS || String(DEFAULT_RESUME_GRACE_MS), 10)
+    const base = parseInt(this.env.RESUME_GRACE_MS || String(DEFAULT_RESUME_GRACE_MS), 10)
+    const graceMs = holdMs ?? (base > 0 && this.meta?.keep ? KEEP_MS : base)
     // Nothing to hold: end it while appWs still carries the socket's limit key.
     if (this.meta === null || !(graceMs > 0)) {
       this.endSession(code, reason)
@@ -1164,10 +1169,17 @@ export class RelayServer extends Server<Env> {
     const keys = deriveResumeKeys(resumeSecret)
     const limitKey = stateOf(c)?.limitKey
     this.meta = { v: 1, check: keys.check, regChunks: 0, heldUntil: null, detachedAt: null, ...(limitKey ? { limitKey } : {}) }
+    this.setKeep(msg.keep)
     this.setRegistration(v.registration)
     this.attachApp(c, keys.tokenKey)
     this.send({ type: "register_reply", ok: true, sessionId: this.sessionId, resumeSecret })
     if (this.debug) console.log(`[DO] registered appId=${this.reg!.appId} sessionId=${this.sessionId} tools=${this.reg!.tools.length}`)
+  }
+
+  // Stored with the next write of the meta (attachApp).
+  private setKeep(keep: unknown): void {
+    const { keep: _, ...meta } = this.meta!
+    this.meta = keep === true ? { ...meta, keep } : meta
   }
 
   // The secret's derived keys if `secret` is this session's, else null. Same
@@ -1193,6 +1205,7 @@ export class RelayServer extends Server<Env> {
     if (!keys) return reject("resume_failed", "unknown session or bad secret", 4401, "resume rejected")
 
     const old = this.appWs
+    this.setKeep(msg.keep)
     this.attachApp(c, keys.tokenKey)
     if (old) {
       // Calls sent down the old socket will never be answered.
