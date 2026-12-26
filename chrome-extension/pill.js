@@ -85,13 +85,10 @@
     Object.assign(pill.style, { left: `${x}px`, top: `${y}px`, bottom: "auto" })
     return { x, y }
   }
-  // iPhone: how much of the page's bottom the keyboard covers (the AI filling a
-  // field can open it). The bar, with Stop on it, stays above.
+  // iPhone: how much of the page's bottom is out of sight (the keyboard, which the AI filling a field can open, or
+  // Safari's bottom toolbar as it grows). The bar, with Stop on it, stays above whatever covers it, by any amount.
   const vv = window.visualViewport
-  const covered = () => {
-    const h = ios && vv && vv.scale === 1 ? Math.round(innerHeight - vv.offsetTop - vv.height) : 0
-    return h > 80 ? h : 0
-  }
+  const covered = () => (ios && vv && vv.scale === 1 ? Math.max(0, Math.round(innerHeight - vv.offsetTop - vv.height)) : 0)
   let lifted = 0
   function lift() {
     const h = covered()
@@ -100,8 +97,27 @@
     if (pill.style.top) return restore()  // the user placed it: back to that place, or as near as fits
     pill.style.bottom = h ? `${h + 12}px` : ""
   }
-  vv?.addEventListener("resize", lift)
-  vv?.addEventListener("scroll", lift)
+  // The keyboard's and the toolbar's animations don't always end with an event (2026-12-26: the bar stayed up after
+  // the keyboard closed, once hidden under the toolbar): after any change, measure again until it holds still.
+  let settling = null
+  function settle() {
+    lift()
+    if (!ios) return
+    clearInterval(settling)
+    let last = covered(), still = 0, n = 0
+    settling = setInterval(() => {
+      lift()
+      const h = covered()
+      still = h === last ? still + 1 : 0
+      last = h
+      if (still >= 3 || ++n >= 20) { clearInterval(settling); settling = null }
+    }, 150)
+  }
+  vv?.addEventListener("resize", settle)
+  vv?.addEventListener("scroll", settle)
+  addEventListener("resize", settle)
+  addEventListener("focusin", settle, true)
+  addEventListener("focusout", settle, true)
   let drag = null
   let safari = false, ios = false  // from the background
   pill.addEventListener("pointerdown", (e) => {
@@ -182,7 +198,7 @@
     safari = !!s.safari
     ios = !!s.ios
     pill.classList.toggle("touch", ios)
-    lift()
+    settle()
     if (s.ios && !wantAwake) { wantAwake = true; void keepAwake() }
     const paused = !s.linkChanged && s.paused
     const ask = !s.linkChanged && !paused && s.navAsk
@@ -350,8 +366,12 @@
     seen.disconnect()
     fit.disconnect()
     removeEventListener("resize", restore)
-    vv?.removeEventListener("resize", lift)
-    vv?.removeEventListener("scroll", lift)
+    clearInterval(settling)
+    vv?.removeEventListener("resize", settle)
+    vv?.removeEventListener("scroll", settle)
+    removeEventListener("resize", settle)
+    removeEventListener("focusin", settle, true)
+    removeEventListener("focusout", settle, true)
     keep.disconnect()
     chrome.runtime.onMessage.removeListener(onMessage)
     host.remove()
