@@ -11,7 +11,7 @@
 //   C) task_complete for an unknown taskId → silently dropped (poll stays "pending")
 //   D) task_complete with invalid status code → silently dropped
 //   E) task_complete with a body over 64 KiB → stored (the old 64 KiB cap is
-//      only on a key-value-backed object, 72); one over 4 MiB of UTF-8 (a
+//      only on a key-value-backed object, which no harness relay makes); one over 4 MiB of UTF-8 (a
 //      multi-byte body that fits the 4 Mi-character frame) → the task completes
 //      with 413 result_too_large (not dropped: the agent would poll forever);
 //      a content-type over 256 chars → silently dropped

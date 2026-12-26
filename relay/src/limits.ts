@@ -1,7 +1,7 @@
 // Per-address session limits: one LimitsServer per client address
 // (idFromName(addressKey(ip))), SQLite-backed. The worker asks it before a new
-// session's socket reaches its RelayServer (a resume isn't counted again); the
-// RelayServer tells it when the session ends.
+// session's socket reaches its SessionServer (a resume isn't counted again); the
+// SessionServer tells it when the session ends.
 //
 //   SESSIONS_PER_IP_DAY   new sessions per address in a rolling 24 h
 //   LIVE_SESSIONS_PER_IP  sessions per address open at once (connected or held for resume)

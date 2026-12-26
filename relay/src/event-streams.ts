@@ -82,8 +82,7 @@ async function startSource(env: Env, o: OpenRequest): Promise<StreamStart | Even
     const stub = env.APP_SESSION.get(env.APP_SESSION.idFromName(s.session)) as unknown as Pick<AppSession, "streamStart">
     return stub.streamStart(s.host, s.made, at, s.session, o.ip)
   }
-  // The link's own path, so its checks apply (a revoked link, the link's rate). SQLite-backed sessions only,
-  // so not RELAY_OLD's: those keep no task log.
+  // The link's own path, so its checks apply (a revoked link, the link's rate).
   const sessionId = parseAgentToken(s.token)!.sessionId
   const res = await env.RELAY.get(env.RELAY.idFromName(sessionId)).fetch(new Request(`${s.origin}/v1/t/${s.token}/_as_events/stream`, {
     method: "POST", headers: { "content-type": "application/json" },

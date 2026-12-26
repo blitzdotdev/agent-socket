@@ -1,5 +1,5 @@
 // Events webhooks (events/subscribe), and the stream markers, kept in a
-// session's own object (AppSession, RelayServer) in two tables, made at the
+// session's own object (AppSession, SessionServer) in two tables, made at the
 // first subscription and wiped with the session:
 //
 //   event_subs        a webhook subscription: id (derived from principal, url, name,

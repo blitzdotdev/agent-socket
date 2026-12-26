@@ -1,14 +1,12 @@
 // Shared types for the relay. Wire frames + tool definitions + env shape.
 
 export interface Env {
-  RELAY: DurableObjectNamespace<import("./relay-do").RelayServer>
-  // Production only, while sessions made before migration v4 drain (worker.ts).
-  RELAY_OLD?: DurableObjectNamespace<import("./relay-do").RelayServer>
+  RELAY: DurableObjectNamespace<import("./relay-do").SessionServer>
   LIMITS: DurableObjectNamespace<import("./limits").LimitsServer>
   WS_RATE_LIMIT: RateLimit
   // Per-IP cap on /apps/* requests (300 per 10 s, per Cloudflare location).
   APPS_RATE_LIMIT: RateLimit
-  // Key-value-backed objects only (production's old class): the wait before 504 tool_timeout (30000).
+  // Key-value-backed objects only (a relay self-hosted before 2026-10-05): the wait before 504 tool_timeout (30000).
   MAX_SYNC_TOOL_MS?: string
   HEARTBEAT_TIMEOUT_MS: string
   // Stored results per session in the last hour: count (1000) and bytes (1 GiB).
