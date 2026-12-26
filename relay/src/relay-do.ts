@@ -1,6 +1,6 @@
-// RelayServer — one Durable Object instance per session. SessionServer (end of
-// file) is the same code under a new class name: production's RelayServer is
-// key-value-backed, and a class can't change its storage backend.
+// SessionServer — one Durable Object instance per session (SQLite-backed). It
+// was RelayServer; production's RelayServer was key-value-backed, so its
+// sessions moved to this class (v4) and the old class was deleted (v6).
 //
 // Holds:
 //   - the app's WebSocket connection
@@ -275,7 +275,7 @@ function stateOf(c: Connection): SocketState | null {
   try { return (c.state as SocketState | null) ?? null } catch { return null }
 }
 
-export class RelayServer extends Server<Env> {
+export class SessionServer extends Server<Env> {
   static options = { hibernate: true }
 
   // ── Session state: mirrored in storage, reloaded by onStart ─────────
@@ -303,8 +303,8 @@ export class RelayServer extends Server<Env> {
   linkBuckets: Map<string, { tokens: number; at: number }> = new Map()
   // This object's share of the relay-wide count (GLOBAL_CALLS_PER_MIN).
   readonly calls: CallCounter
-  // Null on a key-value-backed object (production's old class while it
-  // drains), which keeps the path from before stored results: MAX_SYNC_TOOL_MS
+  // Null on a key-value-backed object (none in our configs since migration v6
+  // deleted production's old class; kept for one set up that way), which keeps the path from before stored results: MAX_SYNC_TOOL_MS
   // and 504, task results in key-value storage up to 64 KiB, no links.
   readonly db: SqlStorage | null
   // The results table exists (results()); false again once storage is wiped.
@@ -1801,11 +1801,6 @@ export class RelayServer extends Server<Env> {
     return this.appWs ? sendTo(this.appWs, frame) : false
   }
 }
-
-// Production's session class since migration v4: SQLite-backed. RelayServer
-// there is the old, key-value-backed class, kept only for the sessions it
-// still holds (relay/README.md, "Session classes").
-export class SessionServer extends RelayServer {}
 
 // Close a socket from onConnect (only reached when two upgrades race past
 // fetch()'s check). Closed a tick later so the 101 response goes out first.

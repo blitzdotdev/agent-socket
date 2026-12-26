@@ -1,9 +1,7 @@
 // Shared types for the relay. Wire frames + tool definitions + env shape.
 
 export interface Env {
-  RELAY: DurableObjectNamespace<import("./relay-do").RelayServer>
-  // Production only, while sessions made before migration v4 drain (worker.ts).
-  RELAY_OLD?: DurableObjectNamespace<import("./relay-do").RelayServer>
+  RELAY: DurableObjectNamespace<import("./relay-do").SessionServer>
   LIMITS: DurableObjectNamespace<import("./limits").LimitsServer>
   WS_RATE_LIMIT: RateLimit
   // Per-IP cap on /apps/* requests (300 per 10 s, per Cloudflare location).

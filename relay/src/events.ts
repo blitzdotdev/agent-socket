@@ -8,7 +8,7 @@
 //                                      polling tasks/get or task_result learns (mcp.ts, relay-do.ts)
 //
 // Each event comes from a log a session's object already keeps (AppSession's
-// events table, RelayServer's task_done table), and a cursor is a position in
+// events table, SessionServer's task_done table), and a cursor is a position in
 // it (its seq, as a decimal string), so a poll reads and writes nothing else.
 // Webhooks are event-hooks.ts (subscriptions in the session's object, POSTs
 // from it); streams are event-streams.ts (one shared object holds them all).
