@@ -103,6 +103,25 @@ function watchHtml() {
   return ""
 }
 
+// ── the product video (section 03) and its tags for search and link previews ──
+// relay/landing/record-product.mjs makes product.mp4, product.jpg and product.json; without them, nothing is added.
+const product = existsSync(join(PUBLIC, "media", "product.json")) && JSON.parse(read("../public/media/product.json"))
+const PRODUCT_TEXT = "Your AI gets a link to a tab and works in it while you watch: it fills in a form, asks before it decides, opens another site only when you allow it, and stops when you press Stop."
+function productVideoHtml() {
+  if (!product) return ""
+  return `    <figure class="video wide"><video src="/media/product.mp4" poster="/media/product.jpg" autoplay muted loop playsinline controls preload="metadata" width="1600" height="1126" aria-label="${PRODUCT_TEXT}" style="width:100%;height:auto;border-radius:12px;box-shadow:0 0 0 1px var(--rule)"></video>
+    <figcaption>The extension in Chrome, with a script calling the tab's link the way an agent would; the person's taps are real clicks on the bar. No cuts, real speed. The script is <a href="https://github.com/blitzdotdev/agent-socket/blob/master/relay/landing/record-product.mjs">relay/landing/record-product.mjs</a>.</figcaption></figure>`
+}
+function videoMetaHtml() {
+  if (!product) return ""
+  const ld = { "@context": "https://schema.org", "@type": "VideoObject", name: "Agent Socket: an AI working in your browser tab", description: PRODUCT_TEXT, thumbnailUrl: "https://agentsocket.dev/media/product.jpg", contentUrl: "https://agentsocket.dev/media/product.mp4", uploadDate: product.recorded, duration: `PT${product.seconds}S` }
+  return `<meta property="og:video" content="https://agentsocket.dev/media/product.mp4">
+<meta property="og:video:type" content="video/mp4">
+<meta property="og:video:width" content="1600">
+<meta property="og:video:height" content="1126">
+<script type="application/ld+json">${JSON.stringify(ld)}</script>`
+}
+
 // ── assemble ───────────────────────────────────────────────────────────
 let html = read("page.html")
 const css = `<style>${k.ISO_CSS}${FIGURE_CSS}${HOW_CSS}${POPUP_CSS}${SHELL_CSS}</style>`
@@ -115,6 +134,8 @@ html = html
   .replace("<!--SHELL-->", shellHtml())
   .replace("<!--TRANSCRIPT-->", transcriptHtml())
   .replace("<!--WATCH-->", watch)
+  .replace("<!--PRODUCT_VIDEO-->", productVideoHtml())
+  .replace("<!--VIDEO_META-->", videoMetaHtml())
   .replace("<!--SCRIPTS-->", `<script type="module" src="/assets/hero.js"></script>\n<script type="module" src="/assets/demo.js"></script>`)
 if (!watch) html = html.replace(/<section id="watch"[\s\S]*?<\/section>\s*/, "").replace(/\s*<a href="#watch">Watch it<\/a>/, "")
   .replace(/<span class="n">09<\/span>/, '<span class="n">08</span>').replace(/<span class="n">10<\/span>/, '<span class="n">09</span>')
