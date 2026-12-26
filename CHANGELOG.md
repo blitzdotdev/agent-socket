@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Relay, SDK**: an agent asks the user before sending feedback, and leaves out their data and the page's content: agents.md's feedback line (SDK, and its copies in the extension, the shell and `/apps/runtime.js`) and the MCP `feedback` tools' descriptions say so. People read feedback, and the Chrome Web Store's Limited Use rules let them read user data only with the user's agreement.
+- **Relay, SDK**: an agent asks the user before sending feedback, and leaves out their data and the page's content: agents.md's feedback line (SDK, and its copies in the extension, the shell and the relay's `/sdk/`) and the MCP `feedback` tools' descriptions say so. People read feedback, and the Chrome Web Store's Limited Use rules let them read user data only with the user's agreement.
 - **Privacy policy, landing page**: the Chrome Web Store's Limited Use statement, and corrections found by checking the policy against the code: which results the relay keeps (slow, large or linked ones, an hour after they're read and 24 hours at most), the count of sessions per hashed address that stays for about a day, the events of apps inside an AI chat, and what the AI learns about a site the user hasn't allowed. No behavior changes.
 
 ## 0.7.1
