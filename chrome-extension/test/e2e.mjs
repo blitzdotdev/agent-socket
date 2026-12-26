@@ -357,7 +357,7 @@ async function main() {
       if (!/registry_search[\s\S]*save_site_profile[\s\S]*Keep[\s\S]*registry_submit/.test(t)) throw new Error("missing workflow")
     })
 
-    const BASE_PATHS = ["/say", "/eval", "/page_info", "/dom_query", "/click", "/fill", "/wait_for", "/navigate", "/scroll",
+    const BASE_PATHS = ["/say", "/eval", "/page_info", "/dom_query", "/click", "/fill", "/set_files", "/wait_for", "/navigate", "/scroll",
       "/get_text", "/get_html", "/screenshot", "/save_site_profile", "/registry_search", "/registry_get", "/registry_submit"]
     const toolPaths = async (base) => (await (await fetch(`${base}/tools.json`)).json()).tools.map((t) => t.path)
     const sameSet = (a, b) => [...a].sort().join(",") === [...b].sort().join(",")
@@ -433,6 +433,36 @@ async function main() {
       if (got.name !== "Ada" || got.email !== "ada@lovelace.dev" || !/loop/.test(got.bio)) {
         throw new Error(`fills: ${JSON.stringify(got)}`)
       }
+    })
+
+    await step("POST /set_files: a file input, a hidden multiple one with append, and a drop zone get the exact bytes", async () => {
+      const b64 = (s) => Buffer.from(s).toString("base64")
+      const one = (await callTool("/set_files", { selector: "#file-one", files: [{ name: "a.png", type: "image/png", data: b64("first file") }] })).json
+      if (!one?.set || one.files?.[0]?.size !== 10) throw new Error(`one: ${JSON.stringify(one)}`)
+      const two = (await callTool("/set_files", { selector: "#file-one", files: [{ name: "x", data: b64("x") }, { name: "y", data: b64("y") }] })).json
+      if (two?.set !== false || !/one file/.test(two.reason)) throw new Error(`a single input refuses two: ${JSON.stringify(two)}`)
+      await callTool("/set_files", { selector: "#file-many", files: [{ name: "1.txt", type: "text/plain", data: b64("one") }] })
+      const many = (await callTool("/set_files", { selector: "#file-many", append: true, files: [{ name: "2.txt", type: "text/plain", data: b64("two ünïcode") }] })).json
+      if (many?.files?.length !== 2) throw new Error(`append: ${JSON.stringify(many)}`)
+      const drop = (await callTool("/set_files", { selector: "#drop-zone", files: [{ name: "d.bin", data: b64("dropped") }] })).json
+      if (!drop?.dropped || drop.taken !== true) throw new Error(`drop: ${JSON.stringify(drop)}`)
+      await new Promise((r) => setTimeout(r, 200))
+      const got = await testPage.evaluate(() => window.__files)
+      const ok = got.one?.[0]?.text === "first file" && got.one[0].type === "image/png" && got.changes === 1
+        && got.many?.map((f) => f.text).join("|") === "one|two ünïcode" && got.dropped?.[0]?.text === "dropped" && got.dropped[0].type === "application/octet-stream"
+      if (!ok) throw new Error(`the page got: ${JSON.stringify(got)}`)
+      const cleared = (await callTool("/set_files", { selector: "#file-clears", files: [{ name: "c.png", type: "image/png", data: b64("kept") }] })).json
+      await new Promise((r) => setTimeout(r, 100))
+      const clearedGot = await testPage.evaluate(() => window.__files.cleared)
+      if (cleared?.files?.[0]?.name !== "c.png" || clearedGot?.[0]?.text !== "kept") throw new Error(`a page that empties the input: reply ${JSON.stringify(cleared)}, page ${JSON.stringify(clearedGot)}`)
+      const cut = await callTool("/set_files", { selector: "#file-one", files: [{ name: "z", data: "QUJDR" }] })
+      if (cut.status !== 400 || !/base64/.test(cut.text)) throw new Error(`base64 cut short: ${cut.status} ${cut.text}`)
+      const urlsafe = (await callTool("/set_files", { selector: "#file-one", files: [{ name: "u.bin", data: Buffer.from([0xfb, 0xff]).toString("base64url") }] })).json
+      if (urlsafe?.files?.[0]?.size !== 2) throw new Error(`URL-safe base64: ${JSON.stringify(urlsafe)}`)
+      const badSel = await callTool("/set_files", { selector: "##", files: [{ name: "z", data: b64("z") }] })
+      if (badSel.status === 200 || !/selector|valid/i.test(badSel.text)) throw new Error(`a bad selector must be an error, got ${badSel.status} ${badSel.text}`)
+      const badData = await callTool("/set_files", { selector: "#file-one", files: [{ name: "z", data: "not base64!" }] })
+      if (!/base64/.test(badData.text)) throw new Error(`bad base64: ${badData.status} ${badData.text}`)
     })
 
     await step("POST /click submit + verify submitted data", async () => {

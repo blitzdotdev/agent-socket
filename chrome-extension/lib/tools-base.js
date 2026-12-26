@@ -210,7 +210,7 @@ async function execInPage(getTarget, fn, args) {
 // this list (test/profiles.unit.mjs checks both).
 export const BASE_TOOL_PATHS = new Set([
   "/say",
-  "/eval", "/page_info", "/dom_query", "/click", "/fill", "/wait_for", "/navigate", "/scroll",
+  "/eval", "/page_info", "/dom_query", "/click", "/fill", "/set_files", "/wait_for", "/navigate", "/scroll",
   "/get_text", "/get_html", "/screenshot", "/save_site_profile",
   "/registry_search", "/registry_get", "/registry_submit",
 ])
@@ -465,6 +465,89 @@ export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusa
             return hideValue ? { ...filled, sealed: true } : { ...filled, value_now: el.value ?? el.textContent }
           }, [args.selector, value, !!args.append, !!args.submit, sealed])
           return result
+        } catch (e) { return runtimeError(e) }
+      },
+    },
+
+    // ── 5b. Files into an upload box (input type=file, or a drop zone) ─
+    // The extension's own function sets them, so it works where /eval can't (Safari, Trusted Types, a strict CSP).
+    // The files come with the call; the extension fetches nothing.
+    {
+      path: "/set_files",
+      description: "Put files into a file input (<input type=file>) or drop them on a drop zone, as if the user picked or dragged them: `files: [{ name, type, data }]`, `data` the file's bytes as base64. The page gets input+change (or dragenter, dragover and drop). A styled upload button usually hides an <input type=file>: find it with /dom_query. One call takes at most 1 MiB in all (about 750 KB of files); for more, send them in several calls with `append: true`, which keeps the files already in the input. Write the JSON body to a file and send it with `curl -d @body.json` (or client.sh's @file): base64 is too long for a command-line argument. The input's `accept` isn't enforced. Inputs inside a shadow root aren't reached. A drop reply's `taken: false` means the page ignored the drop. On a page that uploads as soon as files are picked, `append` uploads the earlier files again.",
+      input_schema: {
+        type: "object",
+        required: ["selector", "files"],
+        properties: {
+          selector: { type: "string", description: "The <input type=file>, or the drop zone's element." },
+          files: {
+            type: "array", minItems: 1, maxItems: 20,
+            items: {
+              type: "object", required: ["name", "data"],
+              properties: {
+                name: { type: "string", description: "File name, e.g. shot-1.png" },
+                type: { type: "string", description: "MIME type, e.g. image/png (default application/octet-stream)" },
+                data: { type: "string", description: "The file's contents, base64." },
+              },
+            },
+          },
+          append: { type: "boolean", default: false, description: "Keep the files already in the input and add these." },
+          drop: { type: "boolean", default: false, description: "Drop them on the element (drag-and-drop events) instead of setting a file input." },
+        },
+      },
+      handler: async ({ body }) => {
+        const args = parseBody(body)
+        const files = args.files
+        const ok = typeof args.selector === "string" && Array.isArray(files) && files.length >= 1 && files.length <= 20
+          && files.every((f) => f && typeof f.name === "string" && f.name.length > 0 && f.name.length <= 255 && typeof f.data === "string" && (f.type === undefined || typeof f.type === "string"))
+        if (!ok) return bad("expected { selector: string, files: [{ name: string, type?: string, data: base64 string }] } (1 to 20 files)")
+        // Base64, checked here (linear: whitespace dropped, URL-safe -_ accepted, padding optional) so the page only
+        // ever gets data it can decode.
+        const norm = (d) => {
+          const s = d.replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/").replace(/=+$/, "")
+          if (!/^[A-Za-z0-9+/]*$/.test(s) || s.length % 4 === 1) return null
+          const padded = s + "=".repeat((4 - (s.length % 4)) % 4)
+          try { atob(padded) } catch { return null }
+          return padded
+        }
+        const data = files.map((f) => norm(f.data))
+        const bad64 = files.find((f, i) => data[i] === null)
+        if (bad64) return bad(`not base64: the data of ${bad64.name}`)
+        try {
+          return await execInPage(target, (selector, files, append, drop) => {
+           try {
+            const el = document.querySelector(selector)
+            if (!el) return { set: false, reason: "no match" }
+            const dt = new DataTransfer()
+            const isInput = el instanceof HTMLInputElement && el.type === "file"
+            if (isInput && append && !drop) for (const f of el.files ?? []) dt.items.add(f)
+            for (const f of files) {
+              const bin = atob(f.data.replace(/\s+/g, ""))
+              const bytes = new Uint8Array(bin.length)
+              for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+              dt.items.add(new File([bytes], f.name, { type: f.type || "application/octet-stream", lastModified: Date.now() }))
+            }
+            const list = (fl) => [...fl].map((f) => ({ name: f.name, type: f.type, size: f.size }))
+            try { el.scrollIntoView({ block: "center", behavior: "instant" }) } catch {}
+            if (isInput && !drop) {
+              if (el.disabled) return { set: false, reason: "the input is disabled" }
+              if (!el.multiple && dt.files.length > 1) return { set: false, reason: `this input takes one file (got ${dt.files.length})` }
+              el.files = dt.files
+              // What was set: some pages read the files on change and empty the input at once.
+              const set = list(dt.files)
+              el.dispatchEvent(new Event("input", { bubbles: true }))
+              el.dispatchEvent(new Event("change", { bubbles: true }))
+              return { set: true, tag: "input", files: set }
+            }
+            const ev = (type) => new DragEvent(type, { bubbles: true, cancelable: true, composed: true, dataTransfer: dt })
+            el.dispatchEvent(ev("dragenter"))
+            el.dispatchEvent(ev("dragover"))
+            const dropped = ev("drop")
+            el.dispatchEvent(dropped)
+            // A page that takes the drop calls preventDefault on it.
+            return { dropped: true, tag: el.tagName.toLowerCase(), taken: dropped.defaultPrevented, files: list(dt.files) }
+           } catch (e) { return { __err: (e && e.message) ? e.message : String(e), __stack: e && e.stack } }
+          }, [args.selector, files.map((f, i) => ({ name: f.name, type: f.type, data: data[i] })), !!args.append, !!args.drop])
         } catch (e) { return runtimeError(e) }
       },
     },

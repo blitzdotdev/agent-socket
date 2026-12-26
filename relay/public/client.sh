@@ -32,11 +32,14 @@ path=$2
 body=${3:-}
 out=${OUT:-./as-out}
 
+# The body goes to curl as a file, never as an argument: a big one (files for /set_files) is over the system's limit.
+tmp=$(mktemp); req=$(mktemp)
+trap 'rm -f "$tmp" "$req"' EXIT
 case "$body" in
-  "") json='{}' ;;
-  @*.js) json=$(python3 -c 'import json,sys;print(json.dumps({"code":open(sys.argv[1]).read()}))' "${body#@}") ;;
-  @*) json=$(cat "${body#@}") ;;
-  *) json=$body ;;
+  "") printf '{}' > "$req" ;;
+  @*.js) python3 -c 'import json,sys;print(json.dumps({"code":open(sys.argv[1]).read()}))' "${body#@}" > "$req" ;;
+  @*) cat "${body#@}" > "$req" ;;
+  *) printf '%s' "$body" > "$req" ;;
 esac
 
 headers=(-H 'content-type: application/json' -H 'prefer: images=link')
@@ -54,9 +57,7 @@ if [ -n "$seal_out" ]; then
   headers+=(-H "x-as-seal-to: $(openssl pkey -in "$key" -pubout -outform DER | openssl enc -base64 -A)")
 fi
 
-tmp=$(mktemp)
-trap 'rm -f "$tmp"' EXIT
-code=$(curl -sS -o "$tmp" -w '%{http_code}' -X "${METHOD:-POST}" "${headers[@]}" --data-binary "$json" "$base$path")
+code=$(curl -sS -o "$tmp" -w '%{http_code}' -X "${METHOD:-POST}" "${headers[@]}" --data-binary @"$req" "$base$path")
 
 # A 202 with a taskId: poll until it answers something else.
 while [ "$code" = "202" ]; do
@@ -77,7 +78,7 @@ if [ -n "$seal_out" ]; then
     exit 1
   fi
   plain=$(mktemp "$(dirname "$seal_out")/.as-seal.XXXXXX")
-  trap 'rm -f "$tmp" "$plain"' EXIT
+  trap 'rm -f "$tmp" "$req" "$plain"' EXIT
   printf '%s' "$sealed" | openssl enc -d -base64 -A | openssl pkeyutl -decrypt -inkey "$key" -pkeyopt rsa_padding_mode:oaep > "$plain" 2>/dev/null \
     || { echo "couldn't decrypt the sealed reply with $key" >&2; exit 1; }
   chmod 600 "$plain"

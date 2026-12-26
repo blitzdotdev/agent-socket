@@ -29,6 +29,10 @@
   <div class="card">
     <h2>Form</h2>
     <label>Name: <input id="name-input" type="text" placeholder="Enter your name"></label>
+    <label>One file: <input id="file-one" type="file" accept="image/*"></label>
+    <label>Read and cleared: <input id="file-clears" type="file"></label>
+    <label>Files: <input id="file-many" type="file" multiple style="display:none"></label>
+    <div id="drop-zone" style="width:200px;height:60px;border:1px dashed #999">Drop here</div>
     <label>Email: <input id="email-input" type="email" placeholder="you@example.com"></label>
     <label>Bio: <textarea id="bio-input" rows="3" placeholder="Tell us..."></textarea></label>
     <button id="submit-btn">Submit</button>
@@ -89,6 +93,16 @@
     }
 
     console.log("test page loaded:", document.title)
+    // What the page received through /set_files: names, sizes and the text of each file.
+    window.__files = { one: null, many: null, dropped: null, changes: 0 }
+    const readAll = (list) => Promise.all([...list].map(async (f) => ({ name: f.name, type: f.type, size: f.size, text: await f.text() })))
+    document.getElementById("file-one").addEventListener("change", async (e) => { window.__files.changes++; window.__files.one = await readAll(e.target.files) })
+    // Like the Chrome Web Store's dashboard: reads the file on change, then empties the input.
+    document.getElementById("file-clears").addEventListener("change", async (e) => { window.__files.cleared = await readAll(e.target.files); e.target.value = "" })
+    document.getElementById("file-many").addEventListener("change", async (e) => { window.__files.many = await readAll(e.target.files) })
+    const zone = document.getElementById("drop-zone")
+    zone.addEventListener("dragover", (e) => e.preventDefault())
+    zone.addEventListener("drop", async (e) => { e.preventDefault(); window.__files.dropped = await readAll(e.dataTransfer.files) })
     window.__testpage = { version: 1, getCount: () => count }
   </script>
 </body>

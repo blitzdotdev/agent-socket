@@ -25,7 +25,7 @@
 <p>When the user starts a session, the following data may flow from the user&#39;s browser through the relay (<code>agentsocket.dev</code>) to whichever AI chat the user pastes the session URL into:</p>
 <ul>
 <li>The URL, title, and content (HTML, text, screenshots) of the tab the user explicitly connected, while it is on a site the user allowed for the session (by default only the site it was on at Connect; see &quot;User control&quot;). This includes pages embedded in it (frames), each only while it is on an allowed site; of other frames the AI is told only the size and the site (the extension reads their address, title and size with a script that changes nothing, and passes on only the site and size), and it acts on nothing inside them; a screenshot of the tab still shows what they display, and the allowed page&#39;s own HTML can name their address.</li>
-<li>Form values and user interactions the AI initiates via tool calls (clicks, fills, scrolls).</li>
+<li>Form values, files and user interactions the AI initiates via tool calls (clicks, fills, files it puts into an upload box, scrolls). Files come with the AI&#39;s call; the extension fetches nothing for them, and its activity log keeps their names, types and sizes, never their contents.</li>
 <li>What the user writes to the AI from the tab: answers to its questions and messages, typed in the popup or tapped in the bar. The relay keeps an answer like the result of a long-running call (see &quot;How long data is retained&quot;).</li>
 <li>The output of JavaScript the AI runs via the <code>/eval</code> tool, scoped to the connected tab.</li>
 </ul>
