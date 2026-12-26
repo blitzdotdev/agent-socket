@@ -2,7 +2,7 @@
 // page tools take `frame` to act inside one. The site lock holds for them as
 // for the tab: a frame is usable only on a site the user allowed.
 
-export const FRAME_TOOLS = new Set(["/eval", "/page_info", "/dom_query", "/click", "/fill", "/wait_for", "/scroll", "/get_text", "/get_html"])
+export const FRAME_TOOLS = new Set(["/eval", "/page_info", "/dom_query", "/click", "/fill", "/set_files", "/wait_for", "/scroll", "/get_text", "/get_html"])
 const FRAME_SCHEMA = { type: "integer", description: "An embedded page, from /page_info." }
 const MIN_SIZE = 40, MAX_FRAMES = 20
 

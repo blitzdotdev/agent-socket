@@ -48,6 +48,9 @@ const REPLY_MAX = 1000
 
 export const trunc = (s, n) => (s.length > n ? `${s.slice(0, n)}… (+${s.length - n} chars)` : s)
 const oneLine = (s) => s.replace(/\s+/g, " ").trim()
+// /set_files: a file's size from its base64, for the log, which keeps names and sizes, never contents.
+const b64Bytes = (d) => (typeof d === "string" ? Math.floor(d.replace(/\s+/g, "").replace(/=+$/, "").length * 3 / 4) : 0)
+const sizeText = (n) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`)
 const chars = (s) => `<${s.length} chars>`
 
 // The tool call's JSON body as an object ({} if empty; { _body } if not JSON).
@@ -121,6 +124,11 @@ function summaryText(path, args, reply, level, password, hide) {
       return `click ${sel}${b.clicked === false && b.reason ? ` (${trunc(b.reason, 60)})` : ""}`
     case "/fill":
       return [`fill ${sel}`, typeof args.value === "string" ? typed(args.value) : "", args.submit ? "and submit" : ""].filter(Boolean).join(" ")
+    case "/set_files": {
+      const fs = Array.isArray(args.files) ? args.files : []
+      const names = fs.map((f) => `${trunc(oneLine(String(f?.name ?? "")), 40)} (${sizeText(Number(f?.size) || 0)})`).join(", ")
+      return `${args.drop ? "drop files on" : "set_files"} ${sel}: ${names}`.trim()
+    }
     case "/navigate": return `navigate ${typeof args.url === "string" ? trunc(args.url, 100) : ""}`.trim()
     case "/say": return `${args.options || args.wait ? "asked" : "said"}: ${typeof args.text === "string" ? trunc(oneLine(args.text), 160) : ""}`
     case "/eval": return `eval: ${typeof args.code === "string" ? trunc(oneLine(args.code), 80) : ""}`
@@ -165,6 +173,10 @@ function filledType(body) {
 // `hide`: what /fill typed stays hidden even at the full level: a password,
 // or a field the reply doesn't name.
 export function describeCall({ method = "POST", path, args = {}, result, status, error, level = DEFAULT_LEVEL }) {
+  // Files sent with /set_files: only their names, types and sizes are kept, at every level.
+  if (path === "/set_files" && args && Array.isArray(args.files)) {
+    args = { ...args, files: args.files.map((f) => ({ name: String(f?.name ?? ""), type: f?.type, size: b64Bytes(f?.data) })) }
+  }
   level = levelOf(level)
   const reply = error !== undefined
     ? { status: 500, body: { error: { code: "handler_error", message: String(error?.message ?? error) } } }

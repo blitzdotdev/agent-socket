@@ -46,6 +46,16 @@ test("summary: typed text is hidden, locators kept", () => {
   assert.ok(!JSON.stringify(d).includes("secret bio"))
 })
 
+test("/set_files: the log keeps names and sizes, never the files' contents, at every level", () => {
+  const data = Buffer.from("x".repeat(3000) + "SECRET-CONTENT").toString("base64")
+  for (const level of ["summary", "full", "minimal"]) {
+    const d = describeCall({ level, path: "/set_files", args: { selector: "#up", files: [{ name: "shot.png", type: "image/png", data }] }, result: { set: true, tag: "input", files: [{ name: "shot.png", type: "image/png", size: 3014 }] } })
+    if (level !== "minimal") assert.equal(d.summary, "set_files #up: shot.png (3 KB)")
+    const all = JSON.stringify(d)
+    assert.ok(!all.includes(data.slice(0, 40)) && !all.includes("SECRET"), `${level} keeps no contents`)
+  }
+})
+
 test("summary: /eval code truncated to 200 chars; other string args become lengths", () => {
   const code = "return " + "x".repeat(400)
   const d = describeCall({ path: "/eval", args: { code, timeout_ms: 3000 }, result: { ok: 1 } })

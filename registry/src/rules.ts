@@ -17,7 +17,7 @@ export const RESERVED_PREFIX = '_as_'
 // these paths would make Connect fail on that site. Keep in sync.
 export const BASE_TOOL_PATHS = new Set([
     '/say',
-    '/eval', '/page_info', '/dom_query', '/click', '/fill', '/wait_for', '/navigate', '/scroll',
+    '/eval', '/page_info', '/dom_query', '/click', '/fill', '/set_files', '/wait_for', '/navigate', '/scroll',
     '/get_text', '/get_html', '/screenshot', '/tabs_list', '/tabs_switch', '/console_recent',
     '/configure_keybind', '/list_keybinds', '/save_site_profile',
     '/registry_search', '/registry_get', '/registry_submit',
