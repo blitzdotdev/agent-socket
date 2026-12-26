@@ -41,7 +41,7 @@ The Cloudflare Worker and Durable Object behind agentsocket.dev. Apps hold a Web
 
 | Var | Default | |
 |---|---|---|
-| `MAX_SYNC_TOOL_MS` | 30000 | Only for sessions on a key-value-backed class (production's old one, see [Session classes](#session-classes)): how long a tool call waits for the app's reply before `504 tool_timeout`. Elsewhere a call becomes a task after 5 s. |
+| `MAX_SYNC_TOOL_MS` | 30000 | Only for sessions on a key-value-backed class (a relay self-hosted before 2026-10-05, see [Session classes](#session-classes)): how long a tool call waits for the app's reply before `504 tool_timeout`. Elsewhere a call becomes a task after 5 s. |
 | `RESULTS_PER_HOUR` | 1000 | Results a session may store (task results, results answered as links) in a rolling hour; past it, `429 too_many_results`. |
 | `RESULT_BYTES_PER_HOUR` | 1073741824 | …and their bytes (1 GiB). |
 | `RESULT_KEEP_MS` | 86400000 | How long a stored result is kept at most (24 h); an hour after its first read if that's sooner. A task still waiting for its app this long ends with `504 tool_timeout`. |
@@ -148,7 +148,7 @@ Production's `v6` (2026-12-26) deleted `RelayServer` (`deleted_classes`), with `
 
 An object that holds no session answers an agent request with an `x-as-no-session` header before PartyServer's setup runs, so it writes nothing and stays without storage; the worker strips the header, and every request to a session that isn't there gets the same answer.
 
-Stored results (calls that become tasks after 5 s, `Prefer: respond-async`, results as links; [protocol.md](../docs/protocol.md#async-calls)) and Events' `task.completed` need SQLite. The session class still keeps the earlier path for a key-value-backed object (`MAX_SYNC_TOOL_MS` and `504`, task results in key-value storage up to 64 KiB, `Prefer` ignored), though no config here makes one any more.
+Stored results (calls that become tasks after 5 s, `Prefer: respond-async`, results as links; [protocol.md](../docs/protocol.md#async-calls)) and Events' `task.completed` need SQLite. The session class keeps the earlier path for a key-value-backed object (`MAX_SYNC_TOOL_MS` and `504`, task results in key-value storage up to 64 KiB, `Prefer` ignored): a relay set up from the top level before 2026-10-05 has one (its `v1` made a key-value-backed class then), and keeps it after `v6` renames it.
 
 `HARNESS_ENV=production npm run harness` runs the integration harness against the production config locally; scenario 72 makes a session with the production config from before `v4`, then checks it after `v6`.
 
