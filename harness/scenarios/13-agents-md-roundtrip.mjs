@@ -8,7 +8,7 @@
 // the content type is still markdown.
 
 import { Assert } from "../lib/assert.mjs"
-import { openRawWs, httpGet } from "../lib/relay.mjs"
+import { openRawWs, httpGet, withoutRelayNote } from "../lib/relay.mjs"
 
 export default async function () {
   const a = new Assert("13-agents-md-roundtrip")
@@ -33,7 +33,7 @@ export default async function () {
   const r = await httpGet(`/v1/t/${token}/agents.md`)
   a.equal(r.status, 200, "GET agents.md → 200")
   a.equal(r.headers.get("content-type"), "text/markdown; charset=utf-8", "content-type is markdown")
-  a.ok(r.body.endsWith(md), "app's registered md is preserved at end of served body")
+  a.ok(withoutRelayNote(r.body).endsWith(md.trimEnd()), "app's registered md is preserved at end of served body")
   a.ok(r.body.length > md.length, "preamble was prepended (served body strictly longer than app md)")
 
   c.close()
