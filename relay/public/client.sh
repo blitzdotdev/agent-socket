@@ -78,7 +78,7 @@ if [ -n "$seal_out" ]; then
     exit 1
   fi
   plain=$(mktemp "$(dirname "$seal_out")/.as-seal.XXXXXX")
-  trap 'rm -f "$tmp" "$plain"' EXIT
+  trap 'rm -f "$tmp" "$req" "$plain"' EXIT
   printf '%s' "$sealed" | openssl enc -d -base64 -A | openssl pkeyutl -decrypt -inkey "$key" -pkeyopt rsa_padding_mode:oaep > "$plain" 2>/dev/null \
     || { echo "couldn't decrypt the sealed reply with $key" >&2; exit 1; }
   chmod 600 "$plain"

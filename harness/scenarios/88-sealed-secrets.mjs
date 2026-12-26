@@ -77,11 +77,14 @@ export default async function () {
     fs.writeFileSync(script, await (await fetch(`${RELAY_HTTP}/client.sh`)).text())
     const fresh = fs.mkdtempSync(path.join(os.tmpdir(), "as-seal-fresh-"))
     const out = path.join(fresh, "key.txt")
-    const env = { ...process.env, HOME: fresh }
+    // Its own TMPDIR: client.sh's temporary files (the request body, the reply, the plaintext) must all be gone after.
+    const tmpd = fs.mkdtempSync(path.join(os.tmpdir(), "as-seal-tmp-"))
+    const env = { ...process.env, HOME: fresh, TMPDIR: tmpd }
     const cs = await run("bash", [script, "--seal", out, url, "/api_key"], { cwd: fresh, env, timeout: 60_000 })
     a.ok(cs.stdout.trim() === out && !cs.stdout.includes(SECRET) && !cs.stderr.includes(SECRET), "client.sh --seal prints only the file's path", { stdout: cs.stdout, stderr: cs.stderr.slice(0, 300) })
     a.ok(fs.readFileSync(out, "utf8") === SECRET && (fs.statSync(out).mode & 0o777) === 0o600, "client.sh --seal: the file holds the secret, mode 600")
     a.ok((fs.statSync(path.join(fresh, ".agent-socket", "seal.pem")).mode & 0o777) === 0o600, "client.sh --seal made the machine key, mode 600")
+    a.equal(fs.readdirSync(tmpd), [], "client.sh --seal leaves no temporary files (request body, reply, plaintext)")
     const leftovers = fs.readdirSync(fresh).filter((f) => f.startsWith(".as-seal."))
     a.equal(leftovers, [], "client.sh --seal leaves no temp file")
     let failed = null
