@@ -1,0 +1,13 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Plan a trip</title>
+<style>
+[hidden]{display:none!important}
+body{margin:0;font:17px/1.5 system-ui,sans-serif;color:#1d2a2a;background:#f3f6f4}
+header{background:#0f5c55;color:#fff;padding:18px 64px;font-weight:600;font-size:19px}
+main{padding:26px 64px;max-width:640px}h1{font-size:36px;margin:0 0 4px}p{color:#51615f;margin:0 0 18px}
+form{display:grid;grid-template-columns:1fr 1fr;gap:12px 18px}label{font-size:14px;color:#51615f;display:grid;gap:6px}
+input{font:inherit;padding:9px 12px;border:1px solid #c3cfcc;border-radius:8px;background:#fff;color:#1d2a2a}
+button{grid-column:1/-1;justify-self:start;font:inherit;font-weight:600;background:#0f5c55;color:#fff;border:0;border-radius:8px;padding:13px 26px}
+ul{list-style:none;padding:0;margin:20px 0 0;display:grid;gap:8px}li{background:#fff;border:1px solid #dbe4e1;border-radius:10px;padding:10px 18px;display:flex;justify-content:space-between}
+</style><header>Coastline Trains</header><main><h1>Plan a trip</h1><p>Direct trains along the coast, every day.</p>
+<form onsubmit="event.preventDefault();list.hidden=false"><label>From<input name="from"></label><label>To<input name="to"></label><label>Date<input name="date"></label><label>People<input name="people"></label><button>Find trains</button></form>
+<ul id="list" hidden><li><span>08:30 → 11:22</span><b>€48</b></li><li><span>10:30 → 13:21</span><b>€52</b></li><li><span>14:00 → 16:49</span><b>€44</b></li></ul></main></html>

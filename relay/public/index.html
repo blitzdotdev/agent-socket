@@ -19,6 +19,11 @@
 <meta name="twitter:title" content="Agent Socket: every agent needs a connection">
 <meta name="twitter:description" content="Give any AI agent a link to your browser tab, your app or your terminal. It works there while you watch, until you press Stop.">
 <meta name="twitter:image" content="https://agentsocket.dev/og.png">
+<meta property="og:video" content="https://agentsocket.dev/media/product.mp4">
+<meta property="og:video:type" content="video/mp4">
+<meta property="og:video:width" content="1600">
+<meta property="og:video:height" content="1126">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"VideoObject","name":"Agent Socket: an AI working in your browser tab","description":"Your AI gets a link to a tab and works in it while you watch: it fills in a form, asks before it decides, opens another site only when you allow it, and stops when you press Stop.","thumbnailUrl":"https://agentsocket.dev/media/product.jpg","contentUrl":"https://agentsocket.dev/media/product.mp4","uploadDate":"2026-12-26","duration":"PT39S"}</script>
 <meta name="theme-color" content="#fcfcfb">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
@@ -511,6 +516,8 @@ footer a:hover{color:var(--ink)}
   <section id="browser" aria-labelledby="h-browser">
     <div class="h"><h2 id="h-browser">Use your browser tab</h2><span class="n">03</span></div>
     <p>The Chrome extension makes any tab you choose into an app on the relay. The agent can read the page, click, type, scroll, go to other pages and take screenshots, in that tab only, signed in as you.</p>
+    <figure class="video wide"><video src="/media/product.mp4" poster="/media/product.jpg" autoplay muted loop playsinline controls preload="metadata" width="1600" height="1126" aria-label="Your AI gets a link to a tab and works in it while you watch: it fills in a form, asks before it decides, opens another site only when you allow it, and stops when you press Stop." style="width:100%;height:auto;border-radius:12px;box-shadow:0 0 0 1px var(--rule)"></video>
+    <figcaption>The extension in Chrome, with a script calling the tab's link the way an agent would; the person's taps are real clicks on the bar. No cuts, real speed. The script is <a href="https://github.com/blitzdotdev/agent-socket/blob/master/relay/landing/record-product.mjs">relay/landing/record-product.mjs</a>.</figcaption></figure>
     <ol class="steps">
       <li><span><a href="/download">Download the extension</a> and unzip it.</span></li>
       <li><span>Open <span class="chip">chrome://extensions</span>, turn on <b>Developer mode</b>, click <b>Load unpacked</b> and pick the folder.</span></li>
