@@ -63,26 +63,25 @@ input, select { font: inherit; color: inherit; }
 .icon-btn.back { margin: 0 0 0 -9px; }
 
 /* ── the plug and socket ── */
+/* One strip of frames per theme, rendered from the design kit's 3D scene: the first is unplugged, the last seated. */
 .hero { position: relative; margin: 12px -2px 12px; height: 82px; transition: height .55s var(--glide), margin .55s var(--glide); }
-.hero img { display: block; width: 100%; height: 100%; object-fit: contain; filter: drop-shadow(0 3px 2px #0006); transform-origin: 50% 60%; }
+.hero .art { width: 100%; aspect-ratio: 4; background: url("art/dark-seat.webp") 0 0 / 100% 1800% no-repeat; filter: drop-shadow(0 3px 2px #0006); transform-origin: 50% 60%; }
 /* Something needs you: the scene steps back (it shrinks, like a part pushed further away) to make room. */
-body.alerting .hero { height: 0; margin: 0 -2px 4px; }
-body.alerting .hero img { transform: translateY(-30%) scale(.9); transition: transform .55s var(--glide); }
+body.alerting .hero { height: 0; margin: 0 -2px 4px; overflow: hidden; }
+.hero .art { transition: transform .55s var(--glide); }
+body.alerting .hero .art { transform: translateY(-30%) scale(.9); }
 body.alerting #link-card.compact { display: none; }
 /* An approval (another site, a changed link) is answered on its card: the message box waits. */
 body.approving #talk-card { display: none; }
 @media (prefers-color-scheme: light) {
   /* The render has air above and below the cable: a little of it is cropped. */
-  .hero { margin: 0 calc(-1 * var(--pad)) 2px; height: 128px; }
-  .hero img { object-fit: cover; object-position: 50% 48%; }
+  .hero { margin: 0 calc(-1 * var(--pad)) 2px; height: 128px; overflow: hidden; }
+  .hero .art { aspect-ratio: 5 / 2; margin-top: -8px; background-image: url("art/light-seat.webp"); }
   body.alerting .hero { height: 0; margin: 0 calc(-1 * var(--pad)) 4px; }
-  .hero img { filter: brightness(1.09); -webkit-mask-image: linear-gradient(transparent, #000 4%, #000 80%, transparent); mask-image: linear-gradient(transparent, #000 4%, #000 80%, transparent); }
-  /* The render's soft shadow covers the whole strip: keep it full under the parts (the art's own alpha), a third elsewhere. */
-  @supports (mask-composite: intersect) {
-    .hero img { mask-image: linear-gradient(transparent, #000 4%, #000 80%, transparent), var(--art), linear-gradient(#0005, #0005); mask-composite: intersect, add; mask-size: 100% 100%; mask-repeat: no-repeat; }
-  }
+  /* (The render's soft shadow is already lightened away from the parts in the strip itself.) */
+  .hero .art { filter: brightness(1.09); -webkit-mask-image: linear-gradient(transparent, #000 4%, #000 80%, transparent); mask-image: linear-gradient(transparent, #000 4%, #000 80%, transparent); }
   /* The connected LED lights the ivory under it. */
-  .hero[data-state="connected"]::after { content: ""; position: absolute; inset: 0; pointer-events: none; background: radial-gradient(ellipse 7% 13% at 62% 85%, #94f54780, transparent); animation: glow 1.6s .2s var(--glide) both; }
+  .hero[data-state="connected"].seated::after { content: ""; position: absolute; inset: 0; pointer-events: none; background: radial-gradient(ellipse 7% 13% at 62% 85%, #94f54780, transparent); animation: glow 1.6s .2s var(--glide) both; }
 }
 @keyframes glow { from { transform: scale(.4); } }
 
