@@ -404,6 +404,8 @@ try {
     await p.page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: "dark" }])
     seen.systemDark = await waitFor(async () => { const l = await look(p); return l.theme === "dark" ? l : null }, 3000, "the device's dark").catch(() => look(p))
     await p.page.click('[data-appearance="dark"]')
+    // The theme's rules must not outrank state rules: the last minute's red countdown wins in dark too.
+    seen.soon = await p.page.evaluate(() => { const r = document.querySelector("#row-timer"); r.hidden = false; r.classList.add("soon"); const v = getComputedStyle(r.querySelector(".value")).color; r.classList.remove("soon"); return v })
     await p.close()
     p = await openPopup(env)
     seen.reopened = await look(p)
@@ -411,6 +413,7 @@ try {
     await p.close()
     noErrors(p)
     const want = { dark: ["dark", "rgb(25, 25, 27)", "dark"], light: ["light", "rgb(250, 246, 243)", "light"], system: ["light", "rgb(250, 246, 243)", "system"], systemDark: ["dark", "rgb(25, 25, 27)", "system"], reopened: ["dark", "rgb(25, 25, 27)", "dark"] }
+    if (seen.soon !== "rgb(255, 81, 86)") throw new Error(`dark: the last minute's countdown is ${seen.soon}, not red`)
     for (const [k, [theme, bg, pressed]] of Object.entries(want)) if (seen[k].theme !== theme || seen[k].bg !== bg || seen[k].pressed !== pressed) throw new Error(`${k}: ${JSON.stringify(seen[k])}`)
   })
 
