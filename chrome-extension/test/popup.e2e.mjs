@@ -435,6 +435,27 @@ try {
     if (va.link !== linkA || vb.link !== linkB) throw new Error(`A: ${va.link} B: ${vb.link}`)
   })
 
+  await step("quick actions on the rows: No timer and All sites act at once, without opening their pages", async () => {
+    await tabB.bringToFront()
+    const p = await openPopup(env)
+    const rows = () => p.page.evaluate(() => ({
+      timer: document.querySelector("#row-timer-value").textContent, noTimer: !!document.querySelector("#quick-timer").getClientRects().length,
+      sites: document.querySelector("#row-sites-value").textContent, all: document.querySelector("#quick-sites").getAttribute("aria-pressed"),
+      main: !document.querySelector("#view-main").hidden, sub: [...document.querySelectorAll(".view.sub")].some((v) => !v.hidden),
+    }))
+    const before = await rows()
+    if (!/^\d+:\d\d/.test(before.timer) || !before.noTimer || before.all !== "false" || before.sites !== `127.0.0.1:${STATIC_PORT}`) throw new Error(`before: ${JSON.stringify(before)}`)
+    await p.page.click("#quick-sites")
+    const any = await waitFor(async () => { const r = await rows(); return r.all === "true" && r.sites === "Any site" ? r : null }, 4000, "All sites on")
+    await p.page.click("#quick-sites")
+    const locked = await waitFor(async () => { const r = await rows(); return r.all === "false" && r.sites === `127.0.0.1:${STATIC_PORT}` ? r : null }, 4000, "All sites off")
+    await p.page.click("#quick-timer")
+    const off = await waitFor(async () => { const r = await rows(); return r.timer === "Off" && !r.noTimer ? r : null }, 4000, "No timer")
+    await p.close()
+    noErrors(p)
+    for (const r of [any, locked, off]) if (!r.main || r.sub) throw new Error(`a quick action opened a page: ${JSON.stringify(r)}`)
+  })
+
   // 5: Connect feels fast.
   slowRelay.ms = 2500
   await env.worker.evaluate((base) => chrome.storage.local.set({ relay_base: base }), SLOW_RELAY_BASE)

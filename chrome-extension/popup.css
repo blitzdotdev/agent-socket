@@ -207,12 +207,24 @@ body.approving #talk-card { display: none; }
   display: flex; align-items: center; gap: 10px; width: 100%; height: 40px; padding: 0 2px;
   border: 0; border-top: 1px solid var(--line-strong); background: transparent; text-align: left; font-size: 14px; font-weight: 520;
 }
-.rows .row:last-of-type { border-bottom: 1px solid var(--line-strong); }
+.rows .row:last-child { border-bottom: 1px solid var(--line-strong); }
+div.row { cursor: pointer; }
+.row-main { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; background: transparent; text-align: left; font: inherit; color: inherit; }
+/* A quick action inside a row: small, beside the value. */
+.quick {
+  flex: none; height: 26px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: 13px; background: var(--control);
+  font-size: 12.5px; font-weight: 600; letter-spacing: -.1px; transition: transform .35s var(--spring), background-color .2s, border-color .2s;
+}
+.quick:hover { border-color: var(--pink); }
+.quick:active { transform: scale(.92); }
+.quick[aria-pressed="true"] { background: var(--pink); border-color: var(--pink); color: #fff; }
+.row-main > span:not(.value) { flex: none; white-space: nowrap; }
+.row-main .value { min-width: 0; max-width: none; flex: 0 1 auto; }
 .row .value { margin-left: auto; color: var(--muted); font-size: 13.5px; font-weight: 450; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 170px; }
 @media (prefers-color-scheme: dark) { .row .value { color: var(--fg); } }
 .row .chev { width: 14px; height: 14px; color: var(--muted); transition: transform .4s var(--spring); }
 .row:hover .chev { transform: translateX(3px); }
-.row:active { transform: scale(.985); }
+.row:active:not(:has(.quick:active)) { transform: scale(.985); }
 .row.soon .value { color: var(--err); font-weight: 600; }
 @media (prefers-color-scheme: light) { .row { height: 36px; } }
 
@@ -307,6 +319,7 @@ html.ios:not(.ipad) .hero { margin-top: 30px; }
 html.ios.ipad body { width: 375px; }
 html.ios :is(.cta, .stop, .ghost, .row, .choices button, #talk-options button) { min-height: 44px; }
 html.ios .row { height: 48px; }
+html.ios .quick { height: 32px; padding: 0 12px; font-size: 14px; border-radius: 16px; }
 /* Under 16px Safari zooms the page when the field gets focus. */
 html.ios :is(.message input, .field-row input, #advanced select) { font-size: 16px; min-height: 40px; }
 html.ios .note, html.ios .list, html.ios .alert { font-size: 14px; }

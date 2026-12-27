@@ -83,6 +83,7 @@ const rowTimer = $("#row-timer"), rowTimerValue = $("#row-timer-value")
 const rowSites = $("#row-sites"), rowSitesValue = $("#row-sites-value")
 const rowOthers = $("#row-others"), rowOthersValue = $("#row-others-value")
 const rowActivityValue = $("#row-activity-value")
+const quickTimer = $("#quick-timer"), quickSites = $("#quick-sites")
 const pendingOtherHead = $("#pending-other-head")
 const pendingOtherList = $("#pending-other-list")
 const staleCard = $("#stale-card")
@@ -492,6 +493,7 @@ function renderLimits(snap) {
   else timerText.replaceChildren("Auto-stop in ", el("span", { class: "num", text: clock(left) }))
   timerCard.classList.toggle("soon", left != null && left < 60_000)
   rowTimerValue.textContent = left == null ? "Off" : clock(left)
+  quickTimer.hidden = left == null
   rowTimer.classList.toggle("soon", left != null && left < 60_000)
   timerRemove.hidden = left == null
   timerChange.textContent = left == null ? "Set timer" : "Change"
@@ -513,7 +515,10 @@ function renderSites(lock) {
   if (json === lastSitesJson) return
   lastSitesJson = json
   anySite.checked = lock.any
-  rowSitesValue.textContent = lock.any ? "Any site" : lock.origins.length === 1 ? `${originLabel(lock.origins[0])} only` : lock.origins.length ? `${lock.origins.length} sites` : "None"
+  quickSites.setAttribute("aria-pressed", String(lock.any))
+  // Short beside the All sites button: the site itself (the button says whether others are allowed).
+  rowSitesValue.textContent = lock.any ? "Any site" : lock.origins.length === 1 ? originLabel(lock.origins[0]) : lock.origins.length ? `${lock.origins.length} sites` : "None"
+  rowSitesValue.title = lock.origins.map(originLabel).join(", ")
   sitesList.classList.toggle("muted", lock.any)
   const items = lock.origins.map((o) => {
     const del = el("a", { href: "#", class: "link-danger", "data-action": "remove", text: "remove" })
@@ -565,6 +570,16 @@ navAllow.addEventListener("click", async (e) => {
 })
 navNo.addEventListener("click", async () => {
   await send({ type: "dismiss_nav" })
+  await render()
+})
+
+// Quick actions on the rows: the same as on their pages, one tap. (The row behind them doesn't open.)
+quickTimer.addEventListener("click", (e) => { e.stopPropagation(); void setTimer(0) })
+quickSites.addEventListener("click", async (e) => {
+  e.stopPropagation()
+  const any = quickSites.getAttribute("aria-pressed") !== "true"
+  quickSites.setAttribute("aria-pressed", String(any))
+  await send({ type: "set_any_origin", any })
   await render()
 })
 
