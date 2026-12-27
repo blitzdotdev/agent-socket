@@ -57,7 +57,8 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 }
 .toolbar input:focus { border-color: var(--pink); box-shadow: 0 0 0 3px color-mix(in srgb, var(--pink) 18%, transparent); }
 
-.group { background: var(--card); border: 1px solid var(--line); border-radius: 14px; margin-bottom: 14px; overflow: hidden; box-shadow: 0 1px 2px #0000000a; }
+/* Rounded cards that scroll sideways in a narrow window: every column (the delete button too) stays reachable. */
+.group { background: var(--card); border: 1px solid var(--line); border-radius: 14px; margin-bottom: 14px; overflow-x: auto; box-shadow: 0 1px 2px #0000000a; }
 .group-head { display: flex; gap: 10px; align-items: center; padding: 11px 14px; border-bottom: 1px solid var(--line); }
 .group-head .title { flex: 1; min-width: 0; }
 .group-head .host { font-weight: 680; letter-spacing: -.2px; }
@@ -66,6 +67,7 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .row {
   display: grid; grid-template-columns: 92px 170px 130px minmax(0, 1fr) 46px 64px 24px;
   gap: 10px; align-items: baseline; padding: 7px 14px; cursor: pointer;
+  min-width: 660px;  /* the fixed columns; narrower windows scroll the card */
 }
 .row:hover { background: var(--hover); }
 .row > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
