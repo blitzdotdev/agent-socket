@@ -11,6 +11,13 @@ export function isIOS(nav = globalThis.navigator) {
 }
 export const IOS = SAFARI && isIOS()
 
+// An iPad shows the popup as a small popover that takes the page's own width (an iPhone shows a full-width
+// sheet): a screen 700 px or more on its short side is an iPad (the smallest is 744, iPhones are under 450).
+export function isIPad(nav = globalThis.navigator, scr = globalThis.screen) {
+  return isIOS(nav) && Math.min(scr?.width ?? 0, scr?.height ?? 0) >= 700
+}
+export const IPAD = SAFARI && isIPad()
+
 // How people and agents are told what they are using.
 export const PRODUCT = !SAFARI ? "a Chrome extension" : IOS ? "a Safari extension on the user's iPhone or iPad" : "a Safari extension on the user's Mac"
 

@@ -7,7 +7,7 @@ import { DEFAULT_SESSION_MINUTES, TIMER_CHOICES, clock, lengthLabel, originLabel
 import { COPY_PREFIX_MAX, DEFAULT_COPY_PREFIX, copyText, storedCopyPrefix } from "./lib/copy-text.js"
 import { LEVELS, createActivityStore, isEntryKey, levelOf } from "./lib/activity.js"
 import { SNAPSHOT_VERSION } from "./lib/messages.js"
-import { IOS, SAFARI, siteAccess } from "./lib/platform.js"
+import { IOS, IPAD, SAFARI, siteAccess } from "./lib/platform.js"
 import { STORE } from "./lib/target.js"
 
 const $ = (s) => document.querySelector(s)
@@ -90,6 +90,7 @@ const reloadExt = $("#reload-ext")
 const activity = createActivityStore(chrome.storage.local)
 
 document.documentElement.classList.toggle("ios", IOS)
+document.documentElement.classList.toggle("ipad", IPAD)
 $("#version").textContent = `Version ${chrome.runtime.getManifest().version}`
 $("#registry-label").hidden = $("#registry-row").hidden = STORE
 // Safari on iPhone has no windows to focus.
