@@ -7,8 +7,8 @@ paste-able URL. Paste the URL into your AI chat and the AI can click, fill,
 read, evaluate, and screenshot the page on your behalf.
 
 While a tab is connected it shows an in-page "AI has access to this tab" bar
-(last tool and when, time left + **Stop**) and an "AI" badge on the toolbar
-icon. Stop, the popup's **Stop & disconnect**, closing the tab, or the
+(last tool and when, time left + **Stop**), and its toolbar icon turns from
+the unplugged loop into the socket, with an "AI" badge. Stop, the popup's **Stop & disconnect**, closing the tab, or the
 session timer running out ends the session and kills the URL.
 
 **Several tabs.** Each tab you connect (up to 10 at once) gets its own
