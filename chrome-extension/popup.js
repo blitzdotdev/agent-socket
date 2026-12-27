@@ -13,6 +13,7 @@ import { STORE } from "./lib/target.js"
 const $ = (s) => document.querySelector(s)
 const statusDot = $("#status-dot")
 const statusText = $("#status-text")
+const statusDetail = $("#status-detail")
 const tabLabel = $("#tab-label")
 const tabRow = $("#tab-row")
 const tabIcon = $("#tab-icon")
@@ -78,6 +79,10 @@ const othersList = $("#others-list")
 const capNote = $("#cap-note")
 const stopAll = $("#stop-all")
 const pendingElsewhere = $("#pending-elsewhere")
+const rowTimer = $("#row-timer"), rowTimerValue = $("#row-timer-value")
+const rowSites = $("#row-sites"), rowSitesValue = $("#row-sites-value")
+const rowOthers = $("#row-others"), rowOthersValue = $("#row-others-value")
+const rowActivityValue = $("#row-activity-value")
 const pendingOtherHead = $("#pending-other-head")
 const pendingOtherList = $("#pending-other-list")
 const staleCard = $("#stale-card")
@@ -108,18 +113,79 @@ const send = (msg) => chrome.runtime.sendMessage({ ...msg, tabId })
 
 const ago = (ms) => (ms < 60_000 ? `${Math.round(ms / 1000)}s` : ms < 3_600_000 ? `${Math.round(ms / 60_000)}m` : `${Math.round(ms / 3_600_000)}h`)
 
+// The headline, and a line under it with the details.
 function statusLabel(snap) {
   switch (snap.status?.status) {
-    case "connecting": return "Connecting…"
+    case "connecting": return ["Connecting…"]
     case "connected":
-      if (snap.linkChanged) return "Connected — the AI needs the new link"
-      return snap.lastToolCallAt ? `AI active — last tool call${snap.lastTool ? `: ${snap.lastTool},` : ""} ${ago(Date.now() - snap.lastToolCallAt)} ago` : "Connected — waiting for AI"
+      if (snap.linkChanged) return ["Link changed", "The AI needs the new link."]
+      return [snap.lastToolCallAt ? "Agent connected" : "Waiting for agent"]  // the Activity row has the last action
     case "disconnected":
-    case "reconnect-failed": return "Reconnecting…"
-    case "closed": return `Disconnected${snap.status.reason ? ` (${snap.status.reason})` : ""}`
-    default: return "Not connected"
+    case "reconnect-failed": return ["Reconnecting…"]
+    case "closed": return ["Disconnected", snap.status.reason ? snap.status.reason[0].toUpperCase() + snap.status.reason.slice(1) : ""]
+    default: return ["Not connected"]
   }
 }
+
+// ── the plug and socket: unplugged until an agent uses the link ──────
+
+const hero = $("#hero"), heroImg = $("#hero-img")
+const darkScheme = matchMedia("(prefers-color-scheme: dark)")
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)")
+for (const t of ["dark", "light"]) for (const s of ["waiting", "connected"]) new Image().src = `art/${t}-${s}.webp`  // no gap when it changes
+function setHero(state) {
+  const src = `art/${darkScheme.matches ? "dark" : "light"}-${state}.webp`
+  if (heroImg.getAttribute("src") === src) return
+  const first = !heroImg.getAttribute("src")
+  const was = hero.dataset.state
+  hero.dataset.state = state
+  const show = () => { heroImg.src = src; heroImg.style.setProperty("--art", `url("${src}")`) }
+  if (first || was === state || reducedMotion.matches || !heroImg.animate) { show(); return }
+  // The plug pressed home (or pulled out): the scene gives under the push, then springs back with the new pose.
+  const dir = state === "connected" ? -1 : 1
+  heroImg.animate([{ transform: "none" }, { transform: `translateX(${dir * 1.6}%) scale(.982)` }], { duration: 150, easing: "cubic-bezier(.5,0,.75,0)" })
+    .finished.then(() => {
+      show()
+      heroImg.animate([{ transform: `translateX(${-dir * 1.2}%) scale(.988)` }, { transform: `translateX(${dir * .4}%)`, offset: .55 }, { transform: "none" }], { duration: 560, easing: "cubic-bezier(.22,.9,.25,1)" })
+    }, show)
+}
+darkScheme.addEventListener("change", () => { const s = hero.dataset.state; heroImg.removeAttribute("src"); setHero(s) })
+
+// ── sub-pages: Auto-stop, Site access, Other tabs, Activity, Settings ─
+
+const views = $("#views")
+let viewNow = "main", openedBy = null
+async function openView(name) {
+  if (name === viewNow) return
+  const fromName = viewNow, from = $(`#view-${viewNow}`), to = $(`#view-${name}`), forward = name !== "main"
+  if (forward) openedBy = document.activeElement
+  viewNow = name
+  views.dataset.view = name
+  const h0 = from.offsetHeight
+  to.hidden = false
+  if (!reducedMotion.matches && to.animate) {
+    // Slide like a sheet of paper: the sub-page covers the main view, which drifts a little behind it.
+    Object.assign(to.style, { position: "absolute", top: "0", left: "0", right: "0" })
+    const h1 = to.offsetHeight, w = views.offsetWidth
+    const opts = { duration: 420, easing: "cubic-bezier(.22,.9,.25,1)" }
+    const away = forward ? -0.28 * w : w, enter = forward ? w : -0.28 * w
+    const runs = [
+      from.animate([{ transform: "none" }, { transform: `translateX(${away}px)` }], opts),
+      to.animate([{ transform: `translateX(${enter}px)` }, { transform: "none" }], opts),
+      views.animate([{ height: `${h0}px` }, { height: `${h1}px` }], opts),
+    ]
+    await Promise.all(runs.map((r) => r.finished)).catch(() => {})
+    to.style.position = to.style.top = to.style.left = to.style.right = ""
+  }
+  // Back pressed while this slide ran: that newer slide decides what shows.
+  if (viewNow === fromName) return
+  from.hidden = true
+  if (forward) to.querySelector(".back")?.focus({ preventScroll: true })
+  else { openedBy?.focus?.({ preventScroll: true }); openedBy = null }
+}
+for (const b of document.querySelectorAll("[data-open]")) b.addEventListener("click", () => openView(b.dataset.open))
+for (const b of document.querySelectorAll(".back")) b.addEventListener("click", () => openView("main"))
+addEventListener("keydown", (e) => { if (e.key === "Escape" && viewNow !== "main") { e.preventDefault(); void openView("main") } })
 
 const GRACE_MS = 24 * 3_600_000  // how long agentsocket.dev holds a dropped session
 const dur = (ms) => (ms < 90_000 ? `${Math.round(ms / 1000)} s` : ms < 5_400_000 ? `${Math.round(ms / 60_000)} min` : `${Math.round(ms / 3_600_000)} h`)
@@ -212,7 +278,10 @@ async function render() {
   if (connectingHere && !["connecting", "connected"].includes(snap.status?.status)) snap.status = { status: "connecting" }
   const code = snap.status?.status ?? "idle"
   statusDot.dataset.status = code === "connected" && snap.linkChanged ? "changed" : code === "connected" && snap.lastToolCallAt ? "active" : code
-  statusText.textContent = statusLabel(snap)
+  const [head, detail = ""] = statusLabel(snap)
+  statusText.textContent = head
+  statusDetail.textContent = detail
+  statusDetail.hidden = !detail
   if (snap.boundTab) showTab(snap.boundTab, true)
   else showTab(tab, false)
   tabUrl = (snap.boundTab ?? tab)?.url ?? ""
@@ -237,15 +306,35 @@ async function render() {
     changedReason.textContent = changeReason(snap.linkChanged) + (snap.url ? "" : " Creating it failed: stop and connect again.")
   }
   linkInput.value = snap.url ?? ""
+  // Once the agent is working, the message box takes the main place and the link becomes a small Copy link.
+  const active = bound && code === "connected" && !!snap.lastToolCallAt && !changed
+  linkCard.classList.toggle("compact", active)
+  const copyLabel = copyBtn.querySelector(".label")
+  copyLabel.dataset.text = active ? "Copy link" : "Copy connection link"
+  if (!copyBtn.classList.contains("copied")) copyLabel.textContent = copyLabel.dataset.text
+  setHero(active ? "connected" : "waiting")
+  rowOthers.hidden = !snap.others.length
+  rowOthersValue.textContent = String(snap.others.length)
   renderEvents(snap.events)
-  toolsSource.hidden = !(bound && snap.sourceLabel)
-  toolsSource.textContent = snap.sourceLabel ? `Tools: ${snap.sourceLabel}` : ""
+  // Where the tools come from: worth a line only when it is a site's own profile, a load or a problem;
+  // beside Copy link (agent working) it is short.
+  const r = snap.source?.registry?.status, generic = (r === "generic" || !r || r === "none") && !snap.source?.local?.count
+  const activeNow = bound && code === "connected" && !!snap.lastToolCallAt && !snap.linkChanged
+  toolsSource.hidden = !(bound && snap.sourceLabel) || (generic && !activeNow)
+  toolsSource.textContent = activeNow && generic ? "Generic tools" : snap.sourceLabel ? `Tools: ${snap.sourceLabel}` : ""
   toolsSource.style.color = snap.source?.registry?.status === "unreachable" ? "var(--warn)" : ""
   toolsSource.title = snap.source?.registry?.error ? `Registry: ${snap.source.registry.error}` : ""
   renderLimits(bound ? snap : null)
-  renderTalk(bound && !connecting ? snap.talk : null)
+  renderTalk(bound && !connecting && (active || snap.talk?.ask || snap.talk?.note) ? snap.talk : null)
   await renderProfiles()
+  // Something needs you (a question, an approval, a changed link): the scene steps back to make room.
+  const approving = [changedCard, pausedCard, navCard].some((c) => !c.hidden)
+  document.body.classList.toggle("approving", approving)
+  document.body.classList.toggle("alerting", approving || !!(snap.talk?.ask && bound) || !pendingCard.hidden)
   await renderActivity(bound, snap.sessionIds)
+  // The connected tab's own last action (from the session, so it is fresh every second); elsewhere the log's latest.
+  if (bound && snap.lastToolCallAt) { lastCallAt = snap.lastToolCallAt; lastTool = snap.lastTool ?? null } else if (!bound) lastTool = null
+  showLastCall()
   await checkUserScripts()
 }
 
@@ -257,7 +346,7 @@ function renderOthers(others, bound, cap) {
   if (json === lastOthersJson) return
   lastOthersJson = json
   othersCard.hidden = !others.length
-  othersCard.classList.toggle("also", bound)
+  if (!others.length && viewNow === "others") void openView("main")
   othersLabel.textContent = bound ? "Also connected:"
     : others.length === 1 ? "AI is connected to another tab:" : `AI is connected to ${others.length} other tabs:`
   capNote.hidden = !cap
@@ -265,12 +354,12 @@ function renderOthers(others, bound, cap) {
   othersList.replaceChildren(...others.map((o) => {
     let host = ""
     try { host = new URL(o.url).host } catch {}
-    const show = el("button", { class: "ghost small", "data-action": "show", text: "Show" })
+    const show = el("button", { class: "ghost", "data-action": "show", text: "Show" })
     show.addEventListener("click", async () => {
       await chrome.tabs.update(o.id, { active: true }).catch(() => {})
       await focusWindow(o.windowId)
     })
-    const stop = el("button", { class: "small", "data-action": "stop", text: "Stop" })
+    const stop = el("button", { class: "ghost danger", "data-action": "stop", text: "Stop" })
     stop.addEventListener("click", async () => {
       stop.disabled = true
       await chrome.runtime.sendMessage({ type: "disconnect", tabId: o.id })
@@ -323,7 +412,11 @@ async function renderActivity(bound, sessionIds) {
       el("span", { class: `st ${statusClass(e.status)}`, text: String(e.status) }))
   })
   activityList.replaceChildren(...(items.length ? items : [el("li", { class: "muted", text: "No AI actions yet." })]))
+  lastCallAt = calls[0]?.at ?? null
 }
+let lastCallAt = null
+let lastTool = null
+const showLastCall = () => { rowActivityValue.textContent = lastCallAt ? `${lastTool ? `${lastTool} · ` : ""}${ago(Date.now() - lastCallAt)} ago` : "None yet" }
 
 openActivity.addEventListener("click", () => chrome.tabs.create({ url: chrome.runtime.getURL("activity.html") }))
 
@@ -340,7 +433,7 @@ function renderTalk(talk) {
   $("#talk-said").hidden = !said
   $("#talk-by").textContent = `${said?.by || "AI"}:`
   $("#talk-text").textContent = said?.text ?? ""
-  talkInput.placeholder = !q ? "Write to the AI" : q.options.length ? "Or type an answer" : "Type an answer"
+  talkInput.placeholder = !q ? "Message agent…" : q.options.length ? "Or type an answer…" : "Type an answer…"
   const last = talk.last
   talkState.hidden = !last || !!q
   if (last) talkState.textContent = `You: ${last.text.slice(0, 80)}${last.text.length > 80 ? "…" : ""} · ${last.sent ? "the AI has it" : "the AI gets it with its next action; if it has stopped, write in your chat"}`
@@ -382,12 +475,17 @@ function renderLimits(snap) {
     navAllow.textContent = `Allow ${ask.host}`
     navAllow.dataset.origin = ask.origin
   }
-  if (!snap) { timerChoices.hidden = true; return }
+  rowTimer.hidden = rowSites.hidden = !snap
+  if (!snap) { timerChoices.hidden = true; if (viewNow === "timer" || viewNow === "sites") void openView("main"); return }
   const left = timeLeft(snap.endsAt, Date.now())
-  timerText.textContent = left == null ? "No auto-stop for this session" : `Auto-stop in ${clock(left)}`
+  if (left == null) timerText.textContent = "No auto-stop for this session"
+  else timerText.replaceChildren("Auto-stop in ", el("span", { class: "num", text: clock(left) }))
   timerCard.classList.toggle("soon", left != null && left < 60_000)
+  rowTimerValue.textContent = left == null ? "Off" : clock(left)
+  rowTimer.classList.toggle("soon", left != null && left < 60_000)
   timerRemove.hidden = left == null
   timerChange.textContent = left == null ? "Set timer" : "Change"
+  timerRemove.textContent = "No timer"
   const p = snap.paused
   if (p) {
     pausedTitle.textContent = p.from ? `AI paused: the tab left ${p.from}` : "AI paused: no site is allowed"
@@ -405,6 +503,7 @@ function renderSites(lock) {
   if (json === lastSitesJson) return
   lastSitesJson = json
   anySite.checked = lock.any
+  rowSitesValue.textContent = lock.any ? "Any site" : lock.origins.length === 1 ? `${originLabel(lock.origins[0])} only` : lock.origins.length ? `${lock.origins.length} sites` : "None"
   sitesList.classList.toggle("muted", lock.any)
   const items = lock.origins.map((o) => {
     const del = el("a", { href: "#", class: "link-danger", "data-action": "remove", text: "remove" })
@@ -495,8 +594,8 @@ async function profileAction(type, host, button) {
 
 function pendingItem(p) {
   const n = p.tool_count
-  const keep = el("button", { class: "small", "data-action": "keep", text: "Keep" })
-  const discard = el("button", { class: "ghost small", "data-action": "discard", text: "Discard" })
+  const keep = el("button", { class: "cta", "data-action": "keep", text: "Keep" })
+  const discard = el("button", { class: "ghost", "data-action": "discard", text: "Discard" })
   keep.addEventListener("click", () => profileAction("keep_profile", p.host, keep))
   discard.addEventListener("click", () => profileAction("discard_profile", p.host, discard))
   const review = el("details", {}, el("summary", { text: "Review" }))
@@ -638,9 +737,16 @@ async function copyLinkToClipboard(input = linkInput) {
   }
 }
 
+// "Copied!" for a moment, the icon a check, then back.
 function flashCopied(button = copyBtn) {
-  button.textContent = "Copied!"
-  setTimeout(() => (button.textContent = "Copy"), 1500)
+  const label = button.querySelector(".label"), use = button.querySelector("use")
+  if (!label) return
+  const was = label.dataset.text ??= label.textContent
+  label.textContent = "Copied!"
+  use?.setAttribute("href", "icons/ui.svg#check")
+  button.classList.add("copied")
+  clearTimeout(button.flashTimer)
+  button.flashTimer = setTimeout(() => { label.textContent = label.dataset.text ?? was; use?.setAttribute("href", "icons/ui.svg#copy"); button.classList.remove("copied") }, 1500)
 }
 
 connectBtn.addEventListener("click", async () => {

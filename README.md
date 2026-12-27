@@ -10,7 +10,7 @@ Give an AI chat a link, and it can use your web page or app through plain HTTPS 
 4. Open the tab you want help with, click the Agent Socket icon, then **Connect this tab**. The first time, Chrome asks for permission to access sites.
 5. Copy the link and paste it into your agent (Claude Code, Codex, Cursor, OpenCode, your own agent harness, or anything that can send HTTP requests), then say what you want done.
 
-The AI can read the page, click, type, scroll, navigate and take screenshots, in that tab only. While it has access, the page shows an "AI has access to this tab" bar with a **Stop** button and the toolbar icon shows an "AI" badge. **Stop**, **Stop & disconnect** in the popup, or closing the tab ends the session, and the link stops working.
+The AI can read the page, click, type, scroll, navigate and take screenshots, in that tab only. While it has access, the page shows an "AI has access to this tab" bar with a **Stop** button and the toolbar icon shows an "AI" badge. **Stop**, **Disconnect tab** in the popup, or closing the tab ends the session, and the link stops working.
 
 More in [chrome-extension/README.md](chrome-extension/README.md).
 
@@ -114,7 +114,7 @@ The relay is one Worker: `cd relay && npx wrangler deploy --env=""` puts it on y
 
 - **The link is the key.** Anyone with it can call the app's tools until it is revoked or the session ends. Share it only with the chat you mean to.
 - **Only what the app exposes.** An agent can call only the registered tools. With the extension, each link reaches only the tab it was made for, nothing else in the browser, and only on the site it was on until you allow more.
-- **You can end it.** Stop, Stop & disconnect, closing the tab, or `session.close()` in your app ends the session and kills every link it minted. Extension sessions also end on a timer, 60 minutes by default.
+- **You can end it.** Stop, Disconnect in the popup, closing the tab, or `session.close()` in your app ends the session and kills every link it minted. Extension sessions also end on a timer, 60 minutes by default.
 - **You can see what it did.** The extension logs every tool call and session event on your computer for 7 days; open it from the popup ("Open activity log") to review, export or delete it.
 
 Details and how to report a vulnerability: [SECURITY.md](SECURITY.md).

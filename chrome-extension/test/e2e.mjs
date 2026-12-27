@@ -550,6 +550,15 @@ async function main() {
     // The popup tab sits behind the test page, and puppeteer's mouse click
     // waits for rendering a background tab never does; a DOM click runs the
     // same listener.
+    // A sub-page of the popup, opened and closed with real clicks, as a person does.
+    const popupSub = async (button, page) => {
+      await popupPage.click(button)
+      await popupPage.waitForFunction((p) => { const v = document.querySelector(p); return !!v.getClientRects().length && document.querySelector("#view-main").hidden }, { timeout: 3000 }, page)
+    }
+    const popupBack = async () => {
+      await popupPage.click(".view.sub:not([hidden]) .back")
+      await popupPage.waitForFunction(() => !document.querySelector("#view-main").hidden && [...document.querySelectorAll(".view.sub")].every((v) => v.hidden), { timeout: 3000 })
+    }
     const clickInPopup = async (sel) => {
       await popupPage.waitForSelector(sel, { timeout: 5000 })
       await popupPage.$eval(sel, (n) => n.click())
@@ -807,7 +816,7 @@ async function main() {
       if (s.boundTab?.id !== boundTabId || !/E2E Test Page/.test(s.boundTab.title)) throw new Error(JSON.stringify(s.boundTab))
       if (!s.lastToolCallAt || Date.now() - s.lastToolCallAt > 10000) throw new Error(`lastToolCallAt=${s.lastToolCallAt}`)
       await popupPage.reload({ waitUntil: "domcontentloaded" })
-      await waitFor(() => popupPage.evaluate(() => /AI active/.test(document.querySelector("#status-text").textContent)))
+      await waitFor(() => popupPage.evaluate(() => document.querySelector("#status-text").textContent === "Agent connected" && / ago$/.test(document.querySelector("#row-activity-value").textContent)))
       const ui = await popupPage.evaluate(() => ({
         title: document.querySelector("#tab-title").textContent,
         stop: !document.querySelector("#disconnect-btn").hidden,
@@ -907,11 +916,12 @@ async function main() {
       await assertChangedUi(changedUrl)
       await popupPage.bringToFront()
       // A custom prompt, typed into Settings and saved like a user would.
-      await popupPage.evaluate(() => { document.querySelector("#advanced").open = true })
+      await popupSub("#open-settings", "#view-settings")
       await popupPage.$eval("#copy-prefix", (i) => { i.value = "" })
       await popupPage.type("#copy-prefix", "Drive my tab:")
       await popupPage.click("#save-copy-prefix")
       await popupPage.waitForFunction(() => document.querySelector("#save-copy-prefix").textContent === "Saved")
+      await popupBack()
       await popupPage.click("#changed-copy")
       await testPage.bringToFront()
       await assertNormalUi()
@@ -919,6 +929,7 @@ async function main() {
       if (got !== `Drive my tab: ${changedUrl}`) throw new Error(`clipboard: ${got}`)
       // Default puts the built-in prompt back (and unsets the setting).
       await popupPage.bringToFront()
+      await popupSub("#open-settings", "#view-settings")
       await popupPage.click("#reset-copy-prefix")
       // The popup removes the setting first, then shows the default: wait for it (reading at once raced).
       await popupPage.waitForFunction((d) => document.querySelector("#copy-prefix").value === d, { timeout: 5000 }, DEFAULT_COPY_PREFIX).catch(() => {})
@@ -931,6 +942,9 @@ async function main() {
       await popupPage.click("#save-copy-prefix")
       await popupPage.waitForFunction(() => document.querySelector("#save-copy-prefix").textContent === "Saved")
       const afterSave = await popupPage.evaluate(() => chrome.storage.local.get("copy_prefix"))
+      await testPage.bringToFront()
+      await popupPage.bringToFront()
+      await popupBack()
       await testPage.bringToFront()
       if ("copy_prefix" in afterSave) throw new Error(`Save of the default stored it: ${JSON.stringify(afterSave)}`)
     })
@@ -1013,9 +1027,9 @@ async function main() {
       await shotPopup("popup-timer-change")
       await clickInPopup("#timer-change")
       if (SHOT_DIR) {
-        await popupPage.evaluate(() => { document.querySelector("#advanced").open = true; scrollTo(0, 0) })
+        await popupSub("#open-settings", "#view-settings")
         await shotPopup("popup-settings")
-        await popupPage.evaluate(() => { document.querySelector("#advanced").open = false })
+        await popupBack()
       }
       await clickInPopup("#timer-remove")
       await waitFor(async () => (await swState()).endsAt === null)
@@ -1515,7 +1529,7 @@ async function main() {
         if (await agentStatus(base) === 200) throw new Error("agent URL still works after expiry")
         // Ended, not held: a held session still serves its agents.md.
         await waitFor(async () => (await fetch(`${base}/agents.md`)).status === 503)
-        await waitFor(() => popupPage.evaluate(() => /session timer ran out/.test(document.querySelector("#status-text").textContent)))
+        await waitFor(() => popupPage.evaluate(() => document.querySelector("#status-text").textContent === "Disconnected" && /session timer ran out/i.test(document.querySelector("#status-detail").textContent)))
       } finally {
         await popupPage.evaluate(() => chrome.storage.local.remove("test_session_ms"))
       }
@@ -2085,7 +2099,7 @@ async function main() {
       const type = (text) => popupPage.evaluate((v) => { document.querySelector("#talk-input").value = v; document.querySelector("#talk-form").requestSubmit() }, text)
       await type("A school visit")
       await waitFor(async () => (await taskAt(base, q.json.taskId)).json.answer === "A school visit")
-      await waitFor(() => popupPage.evaluate(() => document.querySelector("#talk-input").placeholder === "Write to the AI"))
+      await waitFor(() => popupPage.evaluate(() => document.querySelector("#talk-input").placeholder === "Message agent…"))
       await type("Use my work email")
       await waitFor(async () => (await snapOf(tabA)).talk.last?.text === "Use my work email")
       const r = await callAt(base, "/get_text", { selector: "#counter" })
@@ -2158,7 +2172,7 @@ async function main() {
       if (s.boundTab || s.status.status !== "closed" || !/site access/.test(s.status.reason)) throw new Error(JSON.stringify(s.status))
       await waitFor(async () => { const es = eventsOf(await actEntries(), "access_removed"); return [r1, r2].every((r) => es.some((e) => e.session === sid(r.url))) })
       await testPage.bringToFront()
-      await waitFor(() => popupPage.evaluate(() => /site access for Agent Socket was turned off/.test(document.querySelector("#status-text").textContent)))
+      await waitFor(() => popupPage.evaluate(() => /site access for Agent Socket was turned off/i.test(document.querySelector("#status-detail").textContent)))
       const again = await sendToSW(popupPage, { type: "connect", tabId: tabA })
       if (again.ok || !/site access/.test(again.error)) throw new Error(JSON.stringify(again))
       const act = await browser.newPage()

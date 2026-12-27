@@ -268,7 +268,8 @@ const view = (popup) => popup.page.evaluate(() => {
     status: text("#status-text"),
     connect: shown("#connect-btn"),
     stop: shown("#disconnect-btn"),
-    timer: text("#timer-text"),
+    timer: text("#row-timer-value"),  // the Auto-stop row's time left
+    othersRow: text("#row-others-value"),
     link: shown("#link-card") ? document.querySelector("#link-input").value : null,
     copyHint: text("#copy-hint"),
     others: text("#others-label"),
@@ -312,6 +313,24 @@ async function connectInPopup(popup) {
   return waitFor(async () => { const v = await view(popup); return v.link && v.stop && /^(Link copied|Paste this)/.test(v.copyHint ?? "") ? v : null }, 10000, "the link after Connect")
 }
 
+// A sub-page, opened the way a person does: a real click on its row (or the gear), then Back.
+const shownNow = (popup, s) => popup.page.evaluate((s) => { const n = document.querySelector(s); return !!n && !!n.getClientRects().length }, s)
+async function openSub(popup, button, page) {
+  await popup.page.click(button)
+  await waitFor(async () => (await shownNow(popup, page)) && !(await shownNow(popup, "#view-main")), 3000, `${page} open`)
+}
+async function backToMain(popup) {
+  await popup.page.click(".view.sub:not([hidden]) .back")
+  await waitFor(async () => (await shownNow(popup, "#view-main")) && !(await popup.page.evaluate(() => [...document.querySelectorAll(".view.sub")].some((v) => !v.hidden))), 3000, "back on the main view")
+}
+// The Other tabs page: its label and tabs, then back.
+async function othersPage(popup) {
+  await openSub(popup, "#row-others", "#view-others")
+  const v = await view(popup)
+  await backToMain(popup)
+  return v
+}
+
 // ── main ──────────────────────────────────────────────────────────────
 const stopRelay = startRelay()
 const stopStatic = await startStatic()
@@ -344,7 +363,7 @@ try {
     noErrors(p)
     if (!LINK_RE.test(v.link)) throw new Error(`link ${v.link}`)
     if (!/^Link copied/.test(v.copyHint ?? "")) throw new Error(`copy hint ${v.copyHint}`)
-    if (!/^Auto-stop in /.test(v.timer ?? "")) throw new Error(`timer ${v.timer}`)
+    if (!/^\d+:\d\d/.test(v.timer ?? "")) throw new Error(`timer ${v.timer}`)
     await linkWorks(v.link)
     linkA = v.link
   })
@@ -354,14 +373,15 @@ try {
     const v = await view(p)
     await p.close()
     noErrors(p)
-    if (v.link !== linkA || !v.stop || v.connect || !/^Connected/.test(v.status ?? "")) throw new Error(JSON.stringify(v))
+    if (v.link !== linkA || !v.stop || v.connect || v.status !== "Waiting for agent") throw new Error(JSON.stringify(v))
   })
 
   await step("Settings: the copy prompt field shows the default prompt", async () => {
     const p = await openPopup(env)
-    await p.page.evaluate(() => { const d = document.querySelector("#advanced"); d.open = true; d.scrollIntoView() })
+    await openSub(p, "#open-settings", "#view-settings")
     await p.shot("3b-settings")
     const field = await p.page.$eval("#copy-prefix", (i) => ({ value: i.value, visible: i.offsetWidth > 0 }))
+    await backToMain(p)
     await p.close()
     noErrors(p)
     if (field.value !== "Access my browser tab through this link (curl or agentsocket.dev MCP)" || !field.visible) throw new Error(JSON.stringify(field))
@@ -371,10 +391,12 @@ try {
   await step("second tab: Connect offered, first tab listed", async () => {
     const p = await openPopup(env, "4-second-tab")
     const v = await view(p)
+    const o = await othersPage(p)
     await p.close()
     noErrors(p)
     if (v.status !== "Not connected" || !v.connect || v.link) throw new Error(JSON.stringify(v))
-    if (v.others !== "AI is connected to another tab:" || !v.otherTabs[0]?.includes("Page A")) throw new Error(JSON.stringify(v))
+    if (v.othersRow !== "1") throw new Error(JSON.stringify(v))
+    if (o.others !== "AI is connected to another tab:" || !o.otherTabs[0]?.includes("Page A")) throw new Error(JSON.stringify(o))
   })
 
   let linkB
@@ -382,10 +404,12 @@ try {
     const p = await openPopup(env)
     const v = await connectInPopup(p)
     await p.shot("5-second-tab-connected")
+    const o = await othersPage(p)
     await p.close()
     noErrors(p)
     if (!LINK_RE.test(v.link) || v.link === linkA) throw new Error(`link ${v.link} (first tab: ${linkA})`)
-    if (v.others !== "Also connected:" || !v.otherTabs[0]?.includes("Page A")) throw new Error(JSON.stringify(v))
+    if (v.othersRow !== "1") throw new Error(JSON.stringify(v))
+    if (o.others !== "Also connected:" || !o.otherTabs[0]?.includes("Page A")) throw new Error(JSON.stringify(o))
     await linkWorks(v.link)
     await linkWorks(linkA)
     linkB = v.link
