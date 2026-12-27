@@ -1,7 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.8.0
 
+Chrome/Safari extension 0.10.0. SDK `@agent-socket/sdk` 0.4.0 and shell `@agent-socket/shell` 0.2.1 unchanged.
+
+- **Extension, on updating**: as with earlier versions, a tab connected before the update needs a new link: Chrome's update reloads the extension and its background worker, so the old link answers `503 app_offline`. Connect again and paste the new link.
+- **Safari on iPhone**: the "AI has access" bar comes back down when the keyboard closes; it could stay up, once hidden behind Safari's toolbar.
 - **Extension**: the plug-and-socket scene in high quality (denoised, rendered at 3x, a 3x strip for 3x screens and a sharper 2x one) and with a third state: **waiting for an agent** brings the plug up to the socket, lined up, where it hovers slightly; the agent's first call pushes it home; Stop pulls it out.
 - **Extension**: an **Appearance** setting (System, Light, Dark) at the top of the popup's Settings. System follows the device as before; Light and Dark override it, for the popup and the activity log page, applied before the page paints.
 - **Extension**: quick actions on the popup's rows: **No timer** beside Auto-stop and an **All sites** toggle beside Site access, one tap each (the row still opens its page). In the dark scene the plugs' caps no longer show a pink bar that looked like a USB-C port: both carry a lens in a dark surround: the left one a pink power light, always on; the right one green once the plug is seated (the light moved there from the panel). Where each plug's right-angle outlet meets its body, a ferrule replaces the thin neck that made the cable look attached by a sliver.
