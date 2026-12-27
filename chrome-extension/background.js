@@ -558,10 +558,15 @@ async function refreshAllTools() {
 
 // ── indicator: per-tab badge + in-page pill ─────────────────────────
 
+// The toolbar icon: the loop (unplugged) by default, the socket on a connected tab.
+const ICON_ON = { 16: "icons/on-16.png", 32: "icons/on-32.png" }
+const ICON_OFF = { 16: "icons/off-16.png", 32: "icons/off-32.png" }
+
 // "AI" while connected; "NEW" (amber) while the link changed and the user
 // hasn't copied the new one yet.
 async function updateBadge(ts) {
   const tabId = ts.tabId, changed = !!ts.linkChanged
+  await chrome.action.setIcon({ tabId, path: ICON_ON }).catch(() => {})
   await chrome.action.setBadgeText({ tabId, text: changed ? "NEW" : "AI" }).catch(() => {})
   await chrome.action.setBadgeBackgroundColor?.({ tabId, color: changed ? "#fb4" : "#f06" })?.catch(() => {})
   await chrome.action.setBadgeTextColor?.({ tabId, color: changed ? "#000" : "#fff" })?.catch(() => {})
@@ -601,6 +606,7 @@ function hideIndicator(tabId) {
   void chrome.tabs.sendMessage(tabId, { type: "as_pill_remove" }).catch(() => {})
   return queueBadge(tabId, async () => {
     if (sessions.has(tabId)) return  // a new session on the tab took over
+    await chrome.action.setIcon({ tabId, path: ICON_OFF }).catch(() => {})
     await chrome.action.setBadgeText({ tabId, text: "" }).catch(() => {})
     await chrome.action.setTitle({ tabId, title: "Agent Socket" }).catch(() => {})
   })
