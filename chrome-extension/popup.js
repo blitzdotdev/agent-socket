@@ -132,7 +132,6 @@ function statusLabel(snap) {
 // ── the plug and socket: unplugged until an agent uses the link ──────
 
 const hero = $("#hero"), heroArt = $("#hero-art")
-const darkScheme = matchMedia("(prefers-color-scheme: dark)")
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)")
 // art/<theme>-seat.webp: SEAT_FRAMES frames top to bottom, the plug's path from unplugged (0) to seated (last),
 // eased in the render itself, so they play at an even pace (see art/README.md).
@@ -151,7 +150,7 @@ function setHero(state) {
   const done = () => { showFrame(to); hero.classList.toggle("seated", to > 0) }
   if (first || reducedMotion.matches || from === to) { done(); return }
   // The plug moves through its rendered path: pushed home when an agent starts, pulled out when it ends.
-  const ms = SEAT_MS[darkScheme.matches ? "dark" : "light"] * Math.abs(to - from) / (SEAT_FRAMES - 1)
+  const ms = SEAT_MS[document.documentElement.dataset.theme === "dark" ? "dark" : "light"] * Math.abs(to - from) / (SEAT_FRAMES - 1)
   const t0 = performance.now()
   const step = (now) => {
     if (run !== seatRun) return
@@ -690,6 +689,12 @@ async function loadSettings() {
   activityLevel.replaceChildren(...Object.entries(LEVELS).map(([v, label]) => el("option", { value: v, text: label })))
   activityLevel.value = levelOf(stored.activity_level)
 }
+
+// Appearance (lib/theme.js applies it to every extension page, before it paints).
+const appearanceButtons = [...document.querySelectorAll("[data-appearance]")]
+const showAppearance = () => { for (const b of appearanceButtons) b.setAttribute("aria-pressed", String(b.dataset.appearance === document.documentElement.dataset.appearance)) }
+for (const b of appearanceButtons) b.addEventListener("click", () => { globalThis.setAppearance(b.dataset.appearance); showAppearance() })
+showAppearance()
 
 lengthSelect.addEventListener("change", () => chrome.storage.local.set({ session_minutes: Number(lengthSelect.value) }))
 anyDefault.addEventListener("change", () => chrome.storage.local.set({ default_any_site: anyDefault.checked }))

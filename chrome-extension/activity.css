@@ -8,14 +8,15 @@
 }
 /* Design v3, as the popup: ivory in light, graphite in dark, following the system. */
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
   --bg: #faf6f3; --card: #fff; --fg: #0f0e10; --muted: #5b585c; --line: #2220271f; --line-strong: #22202733;
   --pink: #ec035d; --control: #2117200a; --control-line: #dcdbdd; --hover: #21172008;
   --ok: #1f9d3a; --warn: #b26200; --err: #e5383b; --code: #f4efeb;
   --spring: cubic-bezier(.34, 1.4, .5, 1);
 }
-@media (prefers-color-scheme: dark) {
-  :root {
+:root[data-theme="dark"] {
+  & {
+    color-scheme: dark;
     --bg: #19191b; --card: #212124; --fg: #fff; --muted: #b4b3b8; --line: #ffffff17; --line-strong: #ffffff26;
     --pink: #fa1268; --control: #262529; --control-line: #4a484d; --hover: #ffffff08;
     --ok: #6fee5e; --warn: #ffc03e; --err: #ff5156; --code: #151517;
