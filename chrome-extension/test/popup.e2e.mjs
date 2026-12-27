@@ -381,10 +381,17 @@ try {
     await openSub(p, "#open-settings", "#view-settings")
     await p.shot("3b-settings")
     const field = await p.page.$eval("#copy-prefix", (i) => ({ value: i.value, visible: i.offsetWidth > 0 }))
+    // An error from a sub-page shows there (the error line is outside the views).
+    await p.page.click("#registry-input", { clickCount: 3 })
+    await p.page.type("#registry-input", "not a url")
+    await p.page.click("#save-registry")
+    const err = await waitFor(async () => (await view(p)).error || null, 3000, "the error on the Settings page").catch(() => null)
+    await p.page.evaluate(() => { document.querySelector("#error-msg").textContent = "" })
     await backToMain(p)
     await p.close()
     noErrors(p)
     if (field.value !== "Access my browser tab through this link (curl or agentsocket.dev MCP)" || !field.visible) throw new Error(JSON.stringify(field))
+    if (!err) throw new Error("an invalid registry URL saved on the Settings page showed no error there")
   })
 
   const tabB = await openTab(env, "B")

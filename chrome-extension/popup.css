@@ -226,7 +226,7 @@ body.approving #talk-card { display: none; }
 @media (prefers-color-scheme: dark) { .stop { background: #ffffff0a; border-color: #fff2; } .stop:hover { background: #ffffff14; } }
 
 footer:has(#error-msg:empty) { display: none; }
-footer { margin-top: 10px; }
+footer { margin: -6px var(--pad) 14px; }
 #error-msg { color: var(--err); }
 
 /* ── lists (sub-pages) ── */
@@ -279,7 +279,7 @@ label.check input { margin: 0; width: 17px; height: 17px; accent-color: var(--pi
 #events-list .when { flex: none; font-variant-numeric: tabular-nums; }
 
 /* An old background worker: only the reload prompt makes sense. */
-body.stale #view-main > :not(.bar, #stale-card, footer) { display: none !important; }
+body.stale #view-main > :not(.bar, #stale-card) { display: none !important; }
 
 /* ── motion: parts arrive by moving, never by fading ── */
 @media (prefers-reduced-motion: no-preference) {
