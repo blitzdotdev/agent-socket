@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <title>Agent Socket</title>
+  <script src="lib/theme.js"></script>
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
@@ -168,6 +169,12 @@
   <section id="view-settings" class="view sub" aria-labelledby="h-settings" hidden>
     <header class="bar"><button class="icon-btn back" type="button" aria-label="Back"><svg aria-hidden="true"><use href="icons/ui.svg#back"/></svg></button><h1 id="h-settings">Settings</h1></header>
     <div id="advanced">
+      <div class="field-label" id="appearance-label">Appearance</div>
+      <div class="segmented" id="appearance" role="group" aria-labelledby="appearance-label">
+        <button type="button" data-appearance="system">System</button>
+        <button type="button" data-appearance="light">Light</button>
+        <button type="button" data-appearance="dark">Dark</button>
+      </div>
       <label for="length-select" class="field-label">New sessions stop after</label>
       <select id="length-select"></select>
       <label class="check"><input type="checkbox" id="any-default"> Let the AI use other sites by default</label>

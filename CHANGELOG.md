@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Extension**: an **Appearance** setting (System, Light, Dark) at the top of the popup's Settings. System follows the device as before; Light and Dark override it, for the popup and the activity log page, applied before the page paints.
 - **Extension**: quick actions on the popup's rows: **No timer** beside Auto-stop and an **All sites** toggle beside Site access, one tap each (the row still opens its page). In the dark scene the plugs' caps no longer show a pink bar that looked like a USB-C port: both carry a lens in a dark surround: the left one a pink power light, always on; the right one green once the plug is seated (the light moved there from the panel). Where each plug's right-angle outlet meets its body, a ferrule replaces the thin neck that made the cable look attached by a sliver.
 - **Extension**: the activity log page in the v3 design too (light and dark, the mark in the header, the popup's buttons and fields).
 - **Safari on iPad**: the popup no longer shrinks to a narrow column. An iPad shows the popup as a popover that takes the page's own width, and the iPhone layout (width: auto, made for the full-width sheet) let it collapse; on iPad the popup is now 375 px wide and keeps its own header.

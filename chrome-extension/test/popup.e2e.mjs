@@ -394,6 +394,26 @@ try {
     if (!err) throw new Error("an invalid registry URL saved on the Settings page showed no error there")
   })
 
+  await step("Appearance: Light and Dark override the device, System follows it, and the choice is kept", async () => {
+    const look = (p) => p.page.evaluate(() => ({ theme: document.documentElement.dataset.theme, bg: getComputedStyle(document.body).backgroundColor, pressed: document.querySelector("[data-appearance][aria-pressed=true]")?.dataset.appearance }))
+    let p = await openPopup(env)
+    await p.page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: "light" }])
+    await openSub(p, "#open-settings", "#view-settings")
+    const seen = {}
+    for (const choice of ["dark", "light", "system"]) { await p.page.click(`[data-appearance="${choice}"]`); seen[choice] = await look(p) }
+    await p.page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: "dark" }])
+    seen.systemDark = await waitFor(async () => { const l = await look(p); return l.theme === "dark" ? l : null }, 3000, "the device's dark").catch(() => look(p))
+    await p.page.click('[data-appearance="dark"]')
+    await p.close()
+    p = await openPopup(env)
+    seen.reopened = await look(p)
+    await p.page.evaluate(() => globalThis.setAppearance("system"))
+    await p.close()
+    noErrors(p)
+    const want = { dark: ["dark", "rgb(25, 25, 27)", "dark"], light: ["light", "rgb(250, 246, 243)", "light"], system: ["light", "rgb(250, 246, 243)", "system"], systemDark: ["dark", "rgb(25, 25, 27)", "system"], reopened: ["dark", "rgb(25, 25, 27)", "dark"] }
+    for (const [k, [theme, bg, pressed]] of Object.entries(want)) if (seen[k].theme !== theme || seen[k].bg !== bg || seen[k].pressed !== pressed) throw new Error(`${k}: ${JSON.stringify(seen[k])}`)
+  })
+
   const tabB = await openTab(env, "B")
   await step("second tab: Connect offered, first tab listed", async () => {
     const p = await openPopup(env, "4-second-tab")
