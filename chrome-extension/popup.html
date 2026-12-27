@@ -112,8 +112,9 @@
     </section>
 
     <nav class="rows" aria-label="This connection">
-      <button class="row" id="row-timer" type="button" data-open="timer" hidden><svg aria-hidden="true"><use href="icons/ui.svg#timer"/></svg><span>Auto-stop</span><span class="value" id="row-timer-value"></span><svg class="chev" aria-hidden="true"><use href="icons/ui.svg#next"/></svg></button>
-      <button class="row" id="row-sites" type="button" data-open="sites" hidden><svg aria-hidden="true"><use href="icons/ui.svg#globe"/></svg><span>Site access</span><span class="value" id="row-sites-value"></span><svg class="chev" aria-hidden="true"><use href="icons/ui.svg#next"/></svg></button>
+      <!-- Rows with a quick action: the row opens its page; the small button does the common thing at once. -->
+      <div class="row" id="row-timer" data-open="timer" hidden><button class="row-main" type="button"><svg aria-hidden="true"><use href="icons/ui.svg#timer"/></svg><span>Auto-stop</span><span class="value" id="row-timer-value"></span></button><button class="quick" id="quick-timer" type="button" title="No auto-stop for this session">No timer</button><svg class="chev" aria-hidden="true"><use href="icons/ui.svg#next"/></svg></div>
+      <div class="row" id="row-sites" data-open="sites" hidden><button class="row-main" type="button"><svg aria-hidden="true"><use href="icons/ui.svg#globe"/></svg><span>Site access</span><span class="value" id="row-sites-value"></span></button><button class="quick" id="quick-sites" type="button" aria-pressed="false" title="Let the AI use other sites in this tab">All sites</button><svg class="chev" aria-hidden="true"><use href="icons/ui.svg#next"/></svg></div>
       <button class="row" id="row-others" type="button" data-open="others" hidden><svg aria-hidden="true"><use href="icons/ui.svg#tabs"/></svg><span>Other tabs</span><span class="value" id="row-others-value"></span><svg class="chev" aria-hidden="true"><use href="icons/ui.svg#next"/></svg></button>
       <button class="row" id="row-activity" type="button" data-open="activity"><svg aria-hidden="true"><use href="icons/ui.svg#open"/></svg><span>Activity</span><span class="value" id="row-activity-value"></span><svg class="chev" aria-hidden="true"><use href="icons/ui.svg#next"/></svg></button>
     </nav>
