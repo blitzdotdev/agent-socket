@@ -129,27 +129,36 @@ function statusLabel(snap) {
 
 // ── the plug and socket: unplugged until an agent uses the link ──────
 
-const hero = $("#hero"), heroImg = $("#hero-img")
+const hero = $("#hero"), heroArt = $("#hero-art")
 const darkScheme = matchMedia("(prefers-color-scheme: dark)")
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)")
-for (const t of ["dark", "light"]) for (const s of ["waiting", "connected"]) new Image().src = `art/${t}-${s}.webp`  // no gap when it changes
+// art/<theme>-seat.webp: SEAT_FRAMES frames top to bottom, the plug's path from unplugged (0) to seated (last),
+// eased in the render itself, so they play at an even pace (see art/README.md).
+const SEAT_FRAMES = 18, SEAT_MS = { light: 620, dark: 880 }
+for (const t of ["dark", "light"]) new Image().src = `art/${t}-seat.webp`  // both ready before a change
+let seatFrame = 0, seatRun = 0
+const showFrame = (k) => { seatFrame = k; heroArt.style.backgroundPositionY = `${(k / (SEAT_FRAMES - 1)) * 100}%` }
 function setHero(state) {
-  const src = `art/${darkScheme.matches ? "dark" : "light"}-${state}.webp`
-  if (heroImg.getAttribute("src") === src) return
-  const first = !heroImg.getAttribute("src")
-  const was = hero.dataset.state
+  const to = state === "connected" ? SEAT_FRAMES - 1 : 0
+  const first = !hero.dataset.shown
+  hero.dataset.shown = "1"
+  if (hero.dataset.state === state && !first) return
   hero.dataset.state = state
-  const show = () => { heroImg.src = src; heroImg.style.setProperty("--art", `url("${src}")`) }
-  if (first || was === state || reducedMotion.matches || !heroImg.animate) { show(); return }
-  // The plug pressed home (or pulled out): the scene gives under the push, then springs back with the new pose.
-  const dir = state === "connected" ? -1 : 1
-  heroImg.animate([{ transform: "none" }, { transform: `translateX(${dir * 1.6}%) scale(.982)` }], { duration: 150, easing: "cubic-bezier(.5,0,.75,0)" })
-    .finished.then(() => {
-      show()
-      heroImg.animate([{ transform: `translateX(${-dir * 1.2}%) scale(.988)` }, { transform: `translateX(${dir * .4}%)`, offset: .55 }, { transform: "none" }], { duration: 560, easing: "cubic-bezier(.22,.9,.25,1)" })
-    }, show)
+  hero.classList.toggle("seated", false)
+  const run = ++seatRun, from = seatFrame
+  const done = () => { showFrame(to); hero.classList.toggle("seated", to > 0) }
+  if (first || reducedMotion.matches || from === to) { done(); return }
+  // The plug moves through its rendered path: pushed home when an agent starts, pulled out when it ends.
+  const ms = SEAT_MS[darkScheme.matches ? "dark" : "light"] * Math.abs(to - from) / (SEAT_FRAMES - 1)
+  const t0 = performance.now()
+  const step = (now) => {
+    if (run !== seatRun) return
+    const p = Math.min(1, (now - t0) / ms)
+    showFrame(Math.round(from + (to - from) * p))
+    if (p < 1) requestAnimationFrame(step); else done()
+  }
+  requestAnimationFrame(step)
 }
-darkScheme.addEventListener("change", () => { const s = hero.dataset.state; heroImg.removeAttribute("src"); setHero(s) })
 
 // ── sub-pages: Auto-stop, Site access, Other tabs, Activity, Settings ─
 
