@@ -120,9 +120,6 @@
 
     <button id="disconnect-btn" class="stop" hidden><svg aria-hidden="true"><use href="icons/ui.svg#stop"/></svg>Disconnect tab</button>
 
-    <footer>
-      <div class="note" id="error-msg" role="alert"></div>
-    </footer>
   </main>
 
   <!-- Sub-pages: each slides in over the main view; Back or Escape returns. -->
@@ -202,6 +199,10 @@
   </section>
 
 </div>
+<!-- Outside the views: an error from a sub-page (Settings, a site's tools) shows wherever you are. -->
+<footer>
+  <div class="note" id="error-msg" role="alert"></div>
+</footer>
 <script type="module" src="popup.js"></script>
 </body>
 </html>
