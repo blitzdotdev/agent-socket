@@ -133,32 +133,44 @@ function statusLabel(snap) {
 
 const hero = $("#hero"), heroArt = $("#hero-art")
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)")
-// art/<theme>-seat.webp: SEAT_FRAMES frames top to bottom, the plug's path from unplugged (0) to seated (last),
-// eased in the render itself, so they play at an even pace (see art/README.md).
-const SEAT_FRAMES = 18, SEAT_MS = { light: 620, dark: 880 }
-for (const t of ["dark", "light"]) new Image().src = `art/${t}-seat.webp`  // both ready before a change
+// art/<theme>-seat.webp (and @3x): SEAT_FRAMES frames top to bottom, one path in two parts, eased in the render
+// itself so they play at an even pace (see art/README.md): 0 unplugged, SEAT_WAIT lined up with the socket
+// (waiting for an agent), the last pushed home. The popup rests on those three and moves between them.
+const SEAT_FRAMES = 18, SEAT_WAIT = 8, SEAT_REST = { idle: 0, waiting: SEAT_WAIT, connected: SEAT_FRAMES - 1 }
+const frameMs = () => (document.documentElement.dataset.theme === "dark" ? 50 : 38)
 let seatFrame = 0, seatRun = 0
 const showFrame = (k) => { seatFrame = k; heroArt.style.backgroundPositionY = `${(k / (SEAT_FRAMES - 1)) * 100}%` }
-function setHero(state) {
-  const to = state === "connected" ? SEAT_FRAMES - 1 : 0
+const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+// Steps through the frames to `to`, `ms` each; false if a newer move took over.
+function playTo(to, run, ms = frameMs()) {
+  return new Promise((resolve) => {
+    const from = seatFrame, t0 = performance.now(), total = ms * Math.abs(to - from)
+    const step = (now) => {
+      if (run !== seatRun) return resolve(false)
+      const p = total ? Math.min(1, (now - t0) / total) : 1
+      showFrame(Math.round(from + (to - from) * p))
+      if (p < 1) requestAnimationFrame(step); else resolve(true)
+    }
+    requestAnimationFrame(step)
+  })
+}
+async function setHero(state) {
   const first = !hero.dataset.shown
   hero.dataset.shown = "1"
   if (hero.dataset.state === state && !first) return
   hero.dataset.state = state
   hero.classList.toggle("seated", false)
-  const run = ++seatRun, from = seatFrame
-  const done = () => { showFrame(to); hero.classList.toggle("seated", to > 0) }
-  if (first || reducedMotion.matches || from === to) { done(); return }
-  // The plug moves through its rendered path: pushed home when an agent starts, pulled out when it ends.
-  const ms = SEAT_MS[document.documentElement.dataset.theme === "dark" ? "dark" : "light"] * Math.abs(to - from) / (SEAT_FRAMES - 1)
-  const t0 = performance.now()
-  const step = (now) => {
-    if (run !== seatRun) return
-    const p = Math.min(1, (now - t0) / ms)
-    showFrame(Math.round(from + (to - from) * p))
-    if (p < 1) requestAnimationFrame(step); else done()
+  const run = ++seatRun, to = SEAT_REST[state]
+  if (first || reducedMotion.matches) { showFrame(to); hero.classList.toggle("seated", state === "connected"); return }
+  // The plug moves along its rendered path: lined up on Connect, pushed home when an agent starts, out on Stop.
+  if (!(await playTo(to, run))) return
+  hero.classList.toggle("seated", state === "connected")
+  // Waiting: poised at the socket, it eases back a little and returns, until an agent comes or the tab stops.
+  while (state === "waiting" && run === seatRun) {
+    await wait(1400)
+    if (run !== seatRun || !(await playTo(SEAT_WAIT - 2, run, 110))) return
+    if (!(await playTo(SEAT_WAIT, run, 90))) return
   }
-  requestAnimationFrame(step)
 }
 
 // ── sub-pages: Auto-stop, Site access, Other tabs, Activity, Settings ─
@@ -322,7 +334,7 @@ async function render() {
   const copyLabel = copyBtn.querySelector(".label")
   copyLabel.dataset.text = active ? "Copy link" : "Copy connection link"
   if (!copyBtn.classList.contains("copied")) copyLabel.textContent = copyLabel.dataset.text
-  setHero(active ? "connected" : "waiting")
+  void setHero(active ? "connected" : bound || connecting ? "waiting" : "idle")
   rowOthers.hidden = !snap.others.length
   rowOthersValue.textContent = String(snap.others.length)
   renderEvents(snap.events)
@@ -786,6 +798,7 @@ connectBtn.addEventListener("click", async () => {
   connectingHere = true
   connectBtn.disabled = true
   showConnecting(true)
+  void setHero("waiting")  // the plug comes up to the socket at once
   statusDot.dataset.status = "connecting"
   statusText.textContent = connectLive.textContent = "Connecting…"
   let outcome = ""
