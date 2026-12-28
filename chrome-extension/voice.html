@@ -18,6 +18,14 @@
       <button class="ghost" id="forget">Forget settings</button>
     </details>
     <p id="question" hidden></p>
+    <div class="modes">
+      <button class="cta" id="live" disabled>Start conversation</button>
+      <button class="ghost" id="interrupt" hidden>Interrupt</button>
+    </div>
+    <label class="auto"><input type="checkbox" id="auto"> Send finished turns automatically</label>
+    <div class="note">Conversation streams your mic to Flux and reads new /say replies with Aura in English. Questions always wait for review. Interrupt stops playback only.</div>
+    <p id="reply" hidden></p>
+    <p id="partial" hidden></p>
     <button class="cta" id="record" disabled>Dictate</button>
     <div class="note" role="status" id="status">Checking the connection…</div>
     <label id="draft-label">Review before sending<textarea rows="4" id="draft" maxlength="2000" placeholder="Your words will appear here"></textarea></label>

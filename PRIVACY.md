@@ -25,6 +25,8 @@ A connected page can contain personal, financial, health or sign-in information.
 
 Dictate records up to one minute from the microphone. The extension sends the recording to the separate Worker you configure for Cloudflare Workers AI transcription. Use a Worker you trust. The supplied Worker does not save recordings or transcripts. The Worker address and its separate access token stay in Chrome session storage until you forget them or exit Chrome. The draft stays in the window until you send it, when it follows the same path and activity log settings as typed text.
 
+During an optional live conversation, the window streams microphone audio to that Worker for Deepgram Flux transcription and sends the connected agent’s new /say messages, questions and options to it for Aura speech synthesis. The Worker requests Flux model improvement opt-out. With automatic sending enabled, finished speech goes to the tab’s linked agents without review except for pending questions. Anyone within earshot can hear replies or speak commands. Ending the call or closing the window stops streaming.
+
 ## What we do NOT collect
 
 - We do not collect analytics or telemetry from the extension. The extension makes no network requests except the optional voice traffic above, the relay connection for the active session, the tool-registry requests described below, and the icon of each tab the popup shows (the current tab and any connected ones), which it loads from that site's own address.
