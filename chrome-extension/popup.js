@@ -347,6 +347,12 @@ async function render() {
   toolsSource.style.color = snap.source?.registry?.status === "unreachable" ? "var(--warn)" : ""
   toolsSource.title = snap.source?.registry?.error ? `Registry: ${snap.source.registry.error}` : ""
   renderLimits(bound ? snap : null)
+  const voice = $("#talk-voice")
+  voice.hidden = SAFARI || STORE || !snap.connected || !snap.sessionId
+  voice.onclick = () => chrome.windows.create({
+    type: "popup", width: 400, height: 650,
+    url: chrome.runtime.getURL("voice.html") + "#" + new URLSearchParams({ tab: snap.tabId, session: snap.sessionId }),
+  })
   renderTalk(bound && !connecting && (active || snap.talk?.ask || snap.talk?.note) ? snap.talk : null)
   await renderProfiles()
   // Something needs you (a question, an approval, a changed link): the scene steps back to make room.

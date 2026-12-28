@@ -1,0 +1,14 @@
+body { width: auto; padding: 20px; }
+main { display: grid; gap: 14px; margin-top: 18px; }
+#site { color: var(--muted); margin-left: auto; }
+details, #question { border-radius: 12px; background: var(--control); padding: 14px; margin: 0; }
+summary { cursor: pointer; font-weight: 600; }
+label { display: block; font-size: 13px; font-weight: 550; }
+details label { margin-top: 10px; }
+input, textarea {
+  display: block; width: 100%; margin-top: 6px; padding: 10px; border-radius: 9px;
+  background: var(--bg); border: 1px solid var(--control-line); color: inherit; font: 15px/1.4 Inter, sans-serif;
+}
+textarea { resize: vertical; }
+#question, #status { white-space: pre-wrap; overflow-wrap: anywhere; }
+#record[aria-pressed="true"] { background: var(--pink); color: white; }

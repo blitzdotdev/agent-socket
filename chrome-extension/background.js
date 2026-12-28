@@ -24,6 +24,7 @@ import { closedFrames, frameList, takeFrame, withFrame } from "./lib/frames.js"
 import { noteShows, takeNote, withNote } from "./lib/notes.js"
 import { ANSWERS_KEPT, ASKS_MAX, answer, canCarry, newTalk, openTasks, personSays, riding, withMessages } from "./lib/talk.js"
 import { pageForbidsCode } from "./lib/page-code.js"
+import { voiceTarget } from "./lib/voice.js"
 import { STORE } from "./lib/target.js"
 import { IOS, NO_ACCESS, PRODUCT, SAFARI, canReach } from "./lib/platform.js"
 
@@ -1247,6 +1248,24 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const text = fromPopup(sender) ? msg.text : undefined
         if (!finishAsk(ts, msg.id, { index: msg.index, text })) throw new Error("that question is no longer open")
         sendResponse({ ok: true })
+      } else if (msg?.type === "voice_send") {
+        const ts = await sessionFor(msg, sender)
+        const tab = await chrome.tabs.get(ts.tabId)
+        voiceTarget({
+          tabId: ts.tabId, sessionId: sessionIdOf(ts), connected: live(ts) && !expired(ts) && ts.session?.connected,
+          paused: pauseInfo(ts, tab.url), linkChanged: ts.linkChanged, navAsk: navAskOf(ts),
+        }, msg)
+        const ask = askOf(ts)
+        if ((ask?.id ?? null) !== msg.askId) throw new Error("The question changed. Review before sending.")
+        if (!msg.text?.trim() || msg.text.length > 2000) throw new Error("Send 1 to 2,000 characters.")
+        if (ask) {
+          if (!finishAsk(ts, ask.id, { text: msg.text })) throw new Error("Could not answer.")
+        } else {
+          if (!personSays(ts.talk, msg.text, Date.now())) throw new Error("Nothing to send.")
+          void logPersonSaid(ts, ts.talk.messages.at(-1).text)
+          await saveSession(ts)
+        }
+        sendResponse({ ok: true, answered: !!ask })
       } else if (msg?.type === "person_say") {
         const ts = await sessionFor(msg, sender)
         if (!personSays(ts.talk, msg.text, Date.now())) throw new Error("nothing to send")

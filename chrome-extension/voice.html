@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Voice · Agent Socket</title>
+  <script src="lib/theme.js"></script>
+  <link rel="stylesheet" href="popup.css">
+  <link rel="stylesheet" href="voice.css">
+</head>
+<body>
+  <header class="bar"><img class="mark" alt="" src="icons/icon-48.png"><h1>Voice</h1><span id="site" class="ellipsis"></span></header>
+  <main>
+    <details open>
+      <summary>Voice Worker</summary>
+      <label>Worker origin<input id="origin" type="url" placeholder="https://…workers.dev" autocomplete="off"></label>
+      <label>Voice token<input id="token" type="password" autocomplete="off" placeholder="Separate from your tab link"></label>
+      <p class="note">Use a Worker you trust. It receives microphone audio for Cloudflare transcription. Settings last until Chrome exits.</p>
+      <button class="ghost" id="forget">Forget settings</button>
+    </details>
+    <p id="question" hidden></p>
+    <button class="cta" id="record" disabled>Dictate</button>
+    <div class="note" role="status" id="status">Checking the connection…</div>
+    <label id="draft-label">Review before sending<textarea rows="4" id="draft" maxlength="2000" placeholder="Your words will appear here"></textarea></label>
+    <button class="cta" id="send" disabled>Send</button>
+  </main>
+  <script type="module" src="voice.js"></script>
+</body>
+</html>
