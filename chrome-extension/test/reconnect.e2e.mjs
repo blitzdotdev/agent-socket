@@ -258,6 +258,22 @@ async function main() {
     await keptToolWorks(initialUrl)
   })
 
+  await step("channel listener wakes for a new message and advances its cursor", async () => {
+    const listen = async after => (await fetch(tokenBase(initialUrl) + "/listen", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ after }),
+    })).json()
+    const written = text => sendToSW(popup, { type: "person_say", text })
+    await written("First turn")
+    const first = await listen()
+    if (first.messages?.at(-1)?.text !== "First turn") throw new Error(JSON.stringify(first))
+    const next = listen(first.cursor)
+    await sleep(150)
+    await written("Next turn")
+    const second = await next
+    if (second.messages?.length !== 1 || second.messages[0].text !== "Next turn" ||
+        second.cursor !== first.cursor + 1) throw new Error(JSON.stringify(second))
+  })
+
   const toolUrl = (u) => `${u.replace(/\/agents\.md$/, "")}/page_info`
   const callTool = (u) => fetch(toolUrl(u), { method: "POST", headers: {"content-type":"application/json"}, body: "{}" })
   // Poll until the URL answers 200 (the extension reconnects with backoff).
