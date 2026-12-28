@@ -1,4 +1,5 @@
 // Called by reconnect.e2e.mjs with Chromium's fake microphone and a real local relay.
+import { checkConversation } from "./live.e2e.mjs"
 import assert from "node:assert/strict"
 import http from "node:http"
 import { once } from "node:events"
@@ -48,6 +49,7 @@ export async function checkVoice(browser, popup, base) {
       const result = await fetch(base + "/_as_tasks/" + taskId)
       if (result.status === 200) {
         assert.equal((await result.json()).answer, "Second")
+        await checkConversation(voice, call)
         return
       }
       await new Promise(resolve => setTimeout(resolve, 100))
