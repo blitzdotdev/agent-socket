@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Privacy policy**: a section on the iPhone and iPad app's "This iPhone" (what it can send and when, that results of calls waiting for the user's Allow are kept like other long calls' results, what stays on the device, the Lock Screen Live Activity).
+
 ## 0.8.0
 
 Chrome/Safari extension 0.10.0. SDK `@agent-socket/sdk` 0.4.0 and shell `@agent-socket/shell` 0.2.1 unchanged.

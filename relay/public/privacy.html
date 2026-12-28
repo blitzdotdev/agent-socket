@@ -27,7 +27,7 @@
 </head>
 <body>
 <h1>Privacy Policy — Agent Socket</h1>
-<p><strong>Effective date: 2026-12-27</strong></p>
+<p><strong>Effective date: 2026-12-28</strong></p>
 <p>This privacy policy describes how the Agent Socket Chrome extension and its companion services, the relay (<code>agentsocket.dev</code>) and the tool registry (<code>registry.agentsocket.dev</code>), handle data.</p>
 <h2>What Agent Socket is</h2>
 <p>Agent Socket lets the user expose a browser tab of their choosing as a set of HTTP tool endpoints, so an AI chat (such as Claude, ChatGPT, or Gemini) can read and interact with that tab. The user can connect several tabs; each gets its own session and session URL, which reaches only that tab. The extension does nothing until the user explicitly clicks &quot;Connect this tab&quot; in its popup. It has no access to any website at install time: Chrome asks the user to grant site access the first time they click Connect, and that access is used only to show the current tab in the popup and for the tabs the user connects. Incognito tabs can&#39;t be connected.</p>
@@ -44,9 +44,17 @@
 <h2>What we do NOT collect</h2>
 <ul>
 <li>We do not collect analytics or telemetry from the extension. The extension makes no network requests except the relay connection for the active session, the tool-registry requests described below, and the icon of each tab the popup shows (the current tab and any connected ones), which it loads from that site&#39;s own address.</li>
-<li>We do not ask for or look for personal information about the user (name, email, payment information, location, contacts).</li>
+<li>We do not ask for or look for personal information about the user (name, email, payment information, location, contacts), apart from what the user lets the iPhone and iPad app send (below).</li>
 <li>We do not track usage across sessions or across users, apart from the count of sessions per address described under &quot;Limits&quot;.</li>
 <li>We do not collect data from tabs the user has not explicitly connected. A session&#39;s tool calls can only act on its own connected tab; a screenshot is refused unless that tab is the visible tab of its window.</li>
+</ul>
+<h2>The iPhone and iPad app (&quot;This iPhone&quot;)</h2>
+<p>The Agent Socket app for iPhone and iPad can also connect the device itself, so an AI can use it through a session URL like a tab. It does nothing until the user taps Connect, and stops when the user taps Stop.</p>
+<ul>
+<li><strong>What it can send</strong>: only through the abilities the user turned on in the app, and only as the answer to a call that arrives on the session URL. iOS asks for its own permission when the user turns on Camera, Location or Motion. Without asking each time: the device&#39;s state (battery level and charging, low power mode, thermal state, network type, device model, iOS version, screen size and brightness, orientation, local time and time zone, whether the app is in front), and the outcome of notifications, speech, vibration, text or images the AI shows in the app, or a button the user taps on a notification the AI sent. After the user taps Allow (or when the user turned on &quot;Allow all&quot;, for every call, or &quot;Allow until I stop&quot;, for the session): a photo from the camera, the text or barcodes read from a photo on the device (only the text or the codes are sent, not the photo), one location reading, a motion snapshot (movement and tilt, steps today, activity, air pressure), and opening a web address the AI gives. When the user denies a call, the AI gets the denial and the note the user wrote, if any.</li>
+<li><strong>On the relay</strong>: a call that waits for the user&#39;s Allow takes longer than a few seconds, so its result (a photo, a location) is kept as described under &quot;Stored results&quot;: until read, then deleted an hour later, 24 hours after it was stored at most, or when the session ends.</li>
+<li><strong>On the device</strong>: the user&#39;s choices (which abilities are on, &quot;Allow all&quot;, &quot;Keep the screen on&quot;) in the app&#39;s settings; the session id and its reconnect secret in the Keychain, so the same session URL works after the app restarts, deleted on Stop (when the device is offline at that moment, kept until the relay confirms the session ended); the last 30 calls (time, tool and outcome) in memory, cleared when the app quits. While connected, a Live Activity on the Lock Screen and in the Dynamic Island shows the connection&#39;s state and, while a call waits, what the AI asked for and its note, so anyone who sees the phone&#39;s screen can read it.</li>
+<li><strong>While in the background</strong>: iOS pauses the app when the user leaves it or locks the phone. Calls then wait or are told the phone is reconnecting; nothing is read from the device until the app is open again.</li>
 </ul>
 <h2>Where the data goes</h2>
 <ol>
