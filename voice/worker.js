@@ -15,6 +15,9 @@ export default {
     const path = new URL(req.url).pathname
     if (path === "/live" && req.headers.get("Upgrade")?.toLowerCase() === "websocket") {
       const [client, server] = Object.values(new WebSocketPair())
+      // New Workers compatibility dates deliver binary frames as Blob by
+      // default. The PCM size and alignment checks operate on ArrayBuffers.
+      server.binaryType = "arraybuffer"
       server.accept()
       bridge(server, env, authorized)
       return new Response(null, { status: 101, webSocket: client })
