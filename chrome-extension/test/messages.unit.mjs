@@ -25,7 +25,7 @@ test("senderKind: our pages (popup or as a tab), the pill in a top frame, nothin
 })
 
 test("the pill can't drive popup-only messages", () => {
-  for (const type of ["connect", "snapshot", "check_user_scripts", "keep_profile", "discard_profile", "delete_profile",
+  for (const type of ["connect", "voice_send", "snapshot", "check_user_scripts", "keep_profile", "discard_profile", "delete_profile",
     "set_relay_base", "set_registry_base", "list_profiles", "set_timer", "remove_origin", "set_any_origin", "disconnect_all"]) {
     assert.equal(senderAllowed(type, "pill"), false, type)
     assert.equal(senderAllowed(type, "popup"), true, type)

@@ -147,6 +147,8 @@ connection events (drops, close codes, resumes), kept in memory only.
 | `POST /registry_get` | A site's approved registry profile: notes + tool list (code only with `include_code: true`). Defaults to the tab's host. |
 | `POST /registry_submit` | Send `{ host, notes, tools }` to the registry as a submission (validated locally first); pending maintainer review. |
 
+**Dictation (Chrome, unpacked).** Once an agent uses the tab, open the microphone beside the message box. A separate extension window stays with that session while you use the page. [Set up a private Cloudflare voice Worker](../voice/README.md) first. Only Dictate starts recording. Finish, edit the result and check the question or message before sending.
+
 **Talking in the tab.** Every tool also takes `note`, a short sentence on what the step is for, and `by`, the agent's name: the bar shows them ("Claude: Filling in the address"), also beside an Allow request, and the activity log keeps them. They are always shown as the AI's words, as plain text, and the tool itself never gets them (a site tool with its own `note` or `by` keeps it). A name belongs to its one note, since several agents can share a link. A `/say` stays in the bar until the AI's next call; other notes go 30 s after the last one.
 
 The person can answer in the bar (options) or type in the popup (**Reply** opens it: a page can listen to its own keyboard). A question is a task of the session, so it stays open while the connection is down and when the worker restarts. What they write without being asked comes with the replies to the next calls as `person_says`, for a minute, so that every agent on the link sees it. The code is `lib/notes.js` and `lib/talk.js`.

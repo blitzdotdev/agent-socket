@@ -186,6 +186,8 @@ body.approving #talk-card { display: none; }
 .send svg { width: 17px; height: 17px; }
 .send:active { transform: scale(.85); }
 :where(:root[data-theme="dark"]) { .send { border-radius: 8px; } }
+#talk-voice { display: grid; place-items: center; border: 0; background: transparent; width: 30px; height: 30px; padding: 0; }
+#talk-voice:hover { color: var(--pink); }
 #talk-state { margin-top: 8px; }
 
 /* ── alerts: things that need you ── */

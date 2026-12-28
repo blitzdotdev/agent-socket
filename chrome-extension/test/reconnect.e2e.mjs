@@ -46,6 +46,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import puppeteer from "puppeteer-core"
 import { testExtensionDir } from "./ext-dir.mjs"
+import { checkVoice } from "./voice.e2e.mjs"
 import { copyText } from "../lib/copy-text.js"
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -112,7 +113,7 @@ async function launchChrome() {
     executablePath: CHROMIUM,
     headless: "new",
     args: [
-      "--no-sandbox",
+      "--no-sandbox", "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream",
       "--disable-dev-shm-usage",
       "--disable-features=Translate,InterestFeedContentSuggestions",
       "--no-first-run",
@@ -202,7 +203,7 @@ async function main() {
 
   // Open popup.
   const popup = await openPopup(chrome.browser, extId)
-  await chrome.browser.defaultBrowserContext().overridePermissions(`chrome-extension://${extId}`, ["clipboard-read", "clipboard-write"])
+  await chrome.browser.defaultBrowserContext().overridePermissions(`chrome-extension://${extId}`, ["clipboard-read", "clipboard-write", "microphone"])
   readClipboard = async () => {
     await popup.bringToFront()  // readText needs a focused document
     return popup.evaluate(() => navigator.clipboard.readText())
@@ -239,6 +240,7 @@ async function main() {
 
   // Kept profile → live tools; they must survive both kinds of resume.
   const tokenBase = (u) => u.replace(/\/agents\.md$/, "")
+  await step("voice: dictate, edit, send and answer a question", () => checkVoice(chrome.browser, popup, tokenBase(initialUrl)))
   const keptToolWorks = async (u) => {
     const tools = (await (await fetch(`${tokenBase(u)}/tools.json`)).json()).tools.map((t) => t.path)
     if (!tools.includes("/kept_tool")) throw new Error(`/kept_tool not in tools.json: ${tools}`)

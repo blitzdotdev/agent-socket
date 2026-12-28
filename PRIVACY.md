@@ -21,9 +21,13 @@ This data is sent only in response to tool calls that arrive on the session URL,
 
 A connected page can contain personal, financial, health or sign-in information. The extension doesn't look for it, but if the AI reads it, it passes through the relay to the AI like the rest of the page.
 
+## Optional voice window (unpacked Chrome extension)
+
+Dictate records up to one minute from the microphone. The extension sends the recording to the separate Worker you configure for Cloudflare Workers AI transcription. Use a Worker you trust. The supplied Worker does not save recordings or transcripts. The Worker address and its separate access token stay in Chrome session storage until you forget them or exit Chrome. The draft stays in the window until you send it, when it follows the same path and activity log settings as typed text.
+
 ## What we do NOT collect
 
-- We do not collect analytics or telemetry from the extension. The extension makes no network requests except the relay connection for the active session, the tool-registry requests described below, and the icon of each tab the popup shows (the current tab and any connected ones), which it loads from that site's own address.
+- We do not collect analytics or telemetry from the extension. The extension makes no network requests except the optional voice traffic above, the relay connection for the active session, the tool-registry requests described below, and the icon of each tab the popup shows (the current tab and any connected ones), which it loads from that site's own address.
 - We do not ask for or look for personal information about the user (name, email, payment information, location, contacts), apart from what the user lets the iPhone and iPad app send (below).
 - We do not track usage across sessions or across users, apart from the count of sessions per address described under "Limits".
 - We do not collect data from tabs the user has not explicitly connected. A session's tool calls can only act on its own connected tab; a screenshot is refused unless that tab is the visible tab of its window.

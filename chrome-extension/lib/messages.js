@@ -31,6 +31,7 @@ export const MESSAGE_SENDERS = {
   allow_nav: "either",
   dismiss_nav: "either",
   answer: "either",
+  voice_send: "popup",
   person_say: "popup",
   remove_origin: "popup",
   set_any_origin: "popup",
