@@ -42,7 +42,11 @@ const remember = (talk, m) => { talk.messages = [...talk.messages, m].slice(-KEE
 /** The person wrote something that isn't an answer. */
 export function personSays(talk, text, now) {
   const t = cleanText(text)
-  if (t) remember(talk, { text: t, at: now })
+  if (t) {
+    talk.seq = (talk.seq ?? 0) + 1
+    remember(talk, { text: t, at: now, seq: talk.seq })
+    waiters.get(talk)?.forEach(done => done())
+  }
   return !!t
 }
 
@@ -74,3 +78,28 @@ export const withMessages = (result, messages) => (!messages.length ? result
 
 /** Tasks a resumed session still has to finish, or may have to finish again. */
 export const openTasks = (talk) => [...talk.asks, ...talk.done].map((x) => x.id)
+
+// /listen shares the delivery window with person_says. Never expose a /say
+// answer here. A fresh listener starts with unsent messages only, so restarting
+// a channel cannot normally run a recently delivered instruction a second time.
+const waiters = new WeakMap()
+export function inbox(talk, after, now) {
+  return talk.messages.filter(m => !m.to && m.seq != null && (after == null
+    ? m.sent == null
+    : m.seq > after && (m.sent == null || now - m.sent < RIDE_MS)))
+}
+
+export function waitForPerson(talk, after, ms = 3500) {
+  if (inbox(talk, after, Date.now()).length) return
+  return new Promise(resolve => {
+    const pending = waiters.get(talk) ?? new Set()
+    waiters.set(talk, pending)
+    const done = () => {
+      clearTimeout(timer)
+      pending.delete(done)
+      resolve()
+    }
+    const timer = setTimeout(done, ms)
+    pending.add(done)
+  })
+}

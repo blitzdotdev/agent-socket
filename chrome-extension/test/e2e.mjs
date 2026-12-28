@@ -357,7 +357,7 @@ async function main() {
       if (!/registry_search[\s\S]*save_site_profile[\s\S]*Keep[\s\S]*registry_submit/.test(t)) throw new Error("missing workflow")
     })
 
-    const BASE_PATHS = ["/say", "/eval", "/page_info", "/dom_query", "/click", "/fill", "/set_files", "/wait_for", "/navigate", "/scroll",
+    const BASE_PATHS = ["/say", "/listen", "/eval", "/page_info", "/dom_query", "/click", "/fill", "/set_files", "/wait_for", "/navigate", "/scroll",
       "/get_text", "/get_html", "/screenshot", "/save_site_profile", "/registry_search", "/registry_get", "/registry_submit"]
     const toolPaths = async (base) => (await (await fetch(`${base}/tools.json`)).json()).tools.map((t) => t.path)
     const sameSet = (a, b) => [...a].sort().join(",") === [...b].sort().join(",")
@@ -2100,7 +2100,12 @@ async function main() {
       await type("A school visit")
       await waitFor(async () => (await taskAt(base, q.json.taskId)).json.answer === "A school visit")
       await waitFor(() => popupPage.evaluate(() => document.querySelector("#talk-input").placeholder === "Message agent…"))
+      const listening = callAt(base, "/listen", {})
       await type("Use my work email")
+      const batch = (await listening).json
+      if (batch.messages?.length !== 1 || batch.messages[0].text !== "Use my work email") throw new Error(JSON.stringify(batch))
+      if (batch.cursor !== batch.messages[0].seq) throw new Error("Missing cursor")
+      if ((await callAt(base, "/listen", { after: -1 })).status !== 400) throw new Error("Invalid cursor accepted")
       await waitFor(async () => (await snapOf(tabA)).talk.last?.text === "Use my work email")
       const r = await callAt(base, "/get_text", { selector: "#counter" })
       if (r.json.person_says?.[0]?.text !== "Use my work email") throw new Error(JSON.stringify(r.json))
