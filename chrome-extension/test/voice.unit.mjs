@@ -45,3 +45,92 @@ test("voice credentials are never forwarded on redirects", async t => {
   })
   await assert.rejects(transcribe({ origin: "https://v.dev", token: "x" }, new Blob()), /No speech/)
 })
+
+import { bridge } from "../../voice/live.js"
+import { authorized } from "../../voice/worker.js"
+import { turns, maySend, conversation } from "../lib/conversation.js"
+
+test("only one final per turn, even after an early end, resumption and replay", () => {
+  const messages = [], drafts = []
+  const receive = turns(s => drafts.push(s), s => messages.push(s))
+  for (const event of ["StartOfTurn", "EagerEndOfTurn", "TurnResumed", "Update"]) {
+    receive({ event, transcript: "move", turn_index: 0 })
+  }
+  assert.deepEqual(messages, [])
+  for (const event of ["EndOfTurn", "EndOfTurn", "Update"]) receive({ event, transcript: "move left", turn_index: 0 })
+  assert.deepEqual(messages, ["move left"])
+  assert.equal(drafts.at(-1), "")
+  const args = { text: "ok", auto: true }
+  assert.ok(maySend(args))
+  for (const change of [{ auto: false }, { draft: "pending" }, { asking: true }, { sending: true }, { text: "x".repeat(2001) }]) {
+    assert.ok(!maySend({ ...args, ...change }))
+  }
+})
+
+class Peer extends EventTarget {
+  sent = []
+  accept() {}
+  send(data) { this.sent.push(data) }
+  close(code = 1000) { this.code = code }
+  message(data) { this.dispatchEvent(new MessageEvent("message", { data })) }
+}
+test("Flux starts only after auth, passes PCM and transcripts, closes both ends", async t => {
+  const token = "x".repeat(32)
+  const upstream = new Peer(), bad = new Peer(), client = new Peer()
+  const run = t.mock.fn(async () => ({ webSocket: upstream }))
+  const env = { AI: { run }, VOICE_TOKEN: token }
+  bridge(bad, env, authorized)
+  bad.message("bad")
+  assert.equal(bad.code, 1008)
+  assert.equal(run.mock.callCount(), 0)
+  bridge(client, env, authorized)
+  client.message(token)
+  await Promise.resolve()
+  assert.equal(JSON.parse(client.sent[0]).event, "Ready")
+  client.message(new ArrayBuffer(2560))
+  assert.equal(upstream.sent[0].byteLength, 2560)
+  upstream.message("transcript")
+  assert.equal(client.sent[1], "transcript")
+  client.message("unwanted command")
+  assert.equal(client.code, 1008)
+  assert.equal(upstream.code, 1000)
+})
+
+test("Aura requires a separate credential and receives only the reply", async t => {
+  const token = "x".repeat(32)
+  const run = t.mock.fn(async () => new Uint8Array([1, 2]))
+  const speak = auth => worker.fetch(new Request("https://voice.dev/speak", {
+    method: "POST", headers: { Authorization: "Bearer " + auth, "Content-Length": "5" }, body: "hello",
+  }), { AI: { run }, VOICE_TOKEN: token })
+  assert.equal((await speak("no")).status, 401)
+  assert.equal(run.mock.callCount(), 0)
+  assert.equal((await speak(token)).headers.get("content-type"), "audio/mpeg")
+  assert.equal(run.mock.calls[0].arguments[1].text, "hello")
+})
+
+test("end while waiting for mic permission releases late tracks and ignores late transcripts", async t => {
+  const saved = { AudioContext: globalThis.AudioContext, WebSocket: globalThis.WebSocket, chrome: globalThis.chrome }
+  const media = navigator.mediaDevices
+  t.after(() => {
+    Object.assign(globalThis, saved)
+    navigator.mediaDevices = media
+  })
+  let socket, permit
+  const close = t.mock.fn(), release = t.mock.fn(), final = t.mock.fn()
+  globalThis.WebSocket = class extends Peer { constructor() { super(); socket = this } }
+  globalThis.AudioContext = class { audioWorklet = { async addModule() {} }; async resume() {}; close = close }
+  globalThis.chrome = { runtime: { getURL: s => s } }
+  navigator.mediaDevices = { getUserMedia: () => new Promise(resolve => { permit = resolve }) }
+  const call = conversation({ origin: "https://v.dev", token: "secret" }, {
+    status() {}, interim() {}, ended() {}, final,
+  })
+  socket.onmessage({ data: '{"event":"Ready"}' })
+  await Promise.resolve()
+  call.stop()
+  permit({ getTracks: () => [{ stop: release }] })
+  await Promise.resolve()
+  socket.onmessage({ data: '{"event":"EndOfTurn","turn_index":0,"transcript":"late"}' })
+  assert.equal(close.mock.callCount(), 1)
+  assert.equal(release.mock.callCount(), 1)
+  assert.equal(final.mock.callCount(), 0)
+})

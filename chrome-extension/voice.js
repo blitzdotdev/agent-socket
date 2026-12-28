@@ -1,3 +1,4 @@
+import { conversation, maySend } from "./lib/conversation.js"
 import { transcribe, voiceOrigin, voiceTarget } from "./lib/voice.js"
 
 const $ = (selector) => document.querySelector(selector)
@@ -7,20 +8,28 @@ const message = (type, data) => chrome.runtime.sendMessage({ ...target, type, ..
 const record = $("#record"), draft = $("#draft"), send = $("#send")
 const status = (text) => { $("#status").textContent = text }
 let connected = false, busy = false, ask = null, recorder = null, timer
+const live = $("#live"), auto = $("#auto")
+let call = null
 const lifetime = new AbortController()
 
 function controls() {
+  live.disabled = !connected || (!call && busy)
+  live.textContent = call ? "End conversation" : "Start conversation"
+  $("#interrupt").hidden = !call
+  record.hidden = !!call
+  auto.disabled = !connected
   record.disabled = !connected || (busy && !recorder)
   record.textContent = recorder ? "Finish dictation" : "Dictate"
   record.setAttribute("aria-pressed", String(!!recorder))
   send.disabled = !connected || busy || !draft.value.trim() || draft.value.length > draft.maxLength
   send.textContent = ask ? "Answer question" : "Send message"
-  for (const field of document.querySelectorAll("input, textarea, #forget")) field.disabled = busy || lifetime.signal.aborted
+  for (const field of document.querySelectorAll("details input, textarea, #forget")) field.disabled = busy || lifetime.signal.aborted || (!!call && field !== draft)
 }
 draft.oninput = controls
 
 function stop(reason) {
   lifetime.abort()
+  call?.stop()
   connected = false
   clearTimeout(timer)
   if (recorder?.state === "recording") recorder.stop()
@@ -116,17 +125,59 @@ record.onclick = async () => {
   } finally { busy = false; controls() }
 }
 
-send.onclick = async () => {
+send.onclick = () => deliver(draft.value.trim(), ask?.id ?? null)
+async function deliver(text, askId) {
   busy = true
   controls()
   try {
-    const res = await message("voice_send", { text: draft.value.trim(), askId: ask?.id ?? null })
+    const res = await message("voice_send", { text, askId })
     if (!res.ok) throw new Error(res.error)
-    draft.value = ""
+    if (draft.value.trim() === text) draft.value = ""
     status(res.answered ? "Answered." : "Queued for the agent’s next action.")
   } catch (e) {
     if (connected) status(e.message)
   } finally { busy = false; controls() }
 }
+
+function show(id, text) {
+  $(id).hidden = !text
+  $(id).textContent = text
+}
+
+function finished(text) {
+  const automatic = maySend({ auto: auto.checked, draft: draft.value, asking: !!ask, sending: busy, text })
+  draft.value = [draft.value, text].filter(Boolean).join(" ")
+  controls()
+  // A newly arrived question also blocks automatic delivery in background.js.
+  if (automatic) void deliver(text, null)
+  else status(draft.value.length > draft.maxLength ? "Shorten to 2,000 characters." : "Review the transcript before sending.")
+}
+
+live.onclick = () => {
+  if (call) return call.stop()
+  try {
+    const worker = config()
+    void chrome.storage.session.set({ voiceWorker: worker })
+    $("details").open = false
+    status("Connecting…")
+    call = conversation(worker, {
+      status, interim: text => show("#partial", text), final: finished,
+      ended(reason) {
+        call = null
+        auto.checked = false
+        status(reason)
+        controls()
+      },
+    })
+    controls()
+  } catch (e) { status(e.message) }
+}
+$("#interrupt").onclick = () => call?.interrupt()
+chrome.runtime.onMessage.addListener((msg, sender) => {
+  if (sender.id !== chrome.runtime.id || sender.tab || msg.type !== "voice_reply" ||
+      msg.sessionId !== target.sessionId || msg.tabId !== target.tabId || !connected || !call) return
+  show("#reply", msg.text)
+  void call.speak(msg.text)
+})
 
 await refresh()

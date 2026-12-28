@@ -350,7 +350,7 @@ async function render() {
   const voice = $("#talk-voice")
   voice.hidden = SAFARI || STORE || !snap.connected || !snap.sessionId
   voice.onclick = () => chrome.windows.create({
-    type: "popup", width: 400, height: 650,
+    type: "popup", width: 400, height: 790,
     url: chrome.runtime.getURL("voice.html") + "#" + new URLSearchParams({ tab: snap.tabId, session: snap.sessionId }),
   })
   renderTalk(bound && !connecting && (active || snap.talk?.ask || snap.talk?.note) ? snap.talk : null)

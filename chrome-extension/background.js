@@ -404,6 +404,14 @@ async function guarded(ts, t, ctx, call) {
   return builtIns(ts, pinFrame(ts, frame), () => ({ frame })).find((x) => x.path === t.path).handler(rest)
 }
 
+// Send /say directly to open extension windows. Snapshot polling could miss
+// a reply that is immediately followed by another tool call.
+function announce(ts, text) {
+  void chrome.runtime.sendMessage({
+    type: "voice_reply", tabId: ts.tabId, sessionId: sessionIdOf(ts), text,
+  }).catch(() => {})  // no window listening
+}
+
 // /say: a message by itself, or a question (with options, or a typed reply)
 // whose answer comes as the task's result. On a site the user hasn't allowed,
 // the bar only says that the AI is paused.
@@ -412,11 +420,13 @@ const sayOn = (ts) => async (text, by, question) => {
   if (!tab || pauseInfo(ts, tab.url)) return { shown: false, reason: "the tab is on a site the user hasn't allowed" }
   if (!question) {
     showNote(ts, text, by, true)
+    announce(ts, text)
     return { shown: true, text }
   }
   if (ts.talk.asks.length >= ASKS_MAX) return { status: 429, body: { error: { code: "too_many_questions", message: `${ASKS_MAX} questions are already waiting for the person.` } } }
   const id = `say_${crypto.randomUUID()}`
   ts.talk.asks.push({ id, text, by, options: question.options, at: Date.now() })
+  announce(ts, [text, ...question.options].join(". "))
   await saveSession(ts)
   redrawPill(ts)
   return { status: 202, taskId: id }

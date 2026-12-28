@@ -12,3 +12,9 @@ input, textarea {
 textarea { resize: vertical; }
 #question, #status { white-space: pre-wrap; overflow-wrap: anywhere; }
 #record[aria-pressed="true"] { background: var(--pink); color: white; }
+.modes, .auto { display: flex; gap: 8px; align-items: center; }
+#live { flex: 1; }
+#auto { width: 16px; height: 16px; margin: 0; accent-color: var(--pink); }
+#partial, #reply { margin: 0; overflow-wrap: anywhere; }
+#partial { color: var(--muted); }
+#reply { font-weight: 550; }
