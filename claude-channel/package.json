@@ -1,0 +1,7 @@
+{
+  "name": "agent-socket-claude-channel",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node --test channel.test.js" },
+  "dependencies": { "@modelcontextprotocol/sdk": "1.32.2" }
+}

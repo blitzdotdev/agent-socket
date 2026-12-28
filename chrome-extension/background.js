@@ -22,7 +22,7 @@ import { createActivityStore, describeCall, eventSummary, levelOf, parseArgs, re
 import { MESSAGE_SENDERS, SNAPSHOT_VERSION, senderAllowed, senderKind } from "./lib/messages.js"
 import { closedFrames, frameList, takeFrame, withFrame } from "./lib/frames.js"
 import { noteShows, takeNote, withNote } from "./lib/notes.js"
-import { ANSWERS_KEPT, ASKS_MAX, answer, canCarry, newTalk, openTasks, personSays, riding, withMessages } from "./lib/talk.js"
+import { ANSWERS_KEPT, ASKS_MAX, answer, canCarry, inbox, waitForPerson, newTalk, openTasks, personSays, riding, withMessages } from "./lib/talk.js"
 import { pageForbidsCode } from "./lib/page-code.js"
 import { STORE } from "./lib/target.js"
 import { IOS, NO_ACCESS, PRODUCT, SAFARI, canReach } from "./lib/platform.js"
@@ -369,6 +369,16 @@ const track = (ts) => (t) => ({ ...t, handler: async (sent) => {
     await logCall(t, ctx, call, at, undefined, e, note, by)
     throw e
   }
+  // Empty long polls must not crowd actual actions out of the activity log.
+  // /listen returns its own cursor-filtered list, including on retry. Never
+  // attach ordinary person_says to a refused listener or duplicate the text.
+  if (t.path === "/listen") {
+    if (result.messages?.length || result.status) {
+      const summary = result.messages ? { count: result.messages.length } : result
+      await logCall(t, ctx, call, at, summary, undefined, note, by)
+    }
+    return result
+  }
   await logCall(t, ctx, call, at, result, undefined, note, by)
   if (replyOf(result).body?.error?.code === "csp_blocked_enable_user_scripts") evalBlocked.set(ts.tabId, true)
   if (!canCarry(result)) return result
@@ -385,14 +395,33 @@ function showNote(ts, text, by, stays = false) {
 const redrawPill = (ts) => void chrome.tabs.sendMessage(ts.tabId, { type: "as_pill_refresh" }).catch(() => {})
 const noteOf = (ts) => ts?.note && noteShows(ts.note, ts.toolCallAt, Date.now()) ? { text: ts.note.text, by: ts.note.by } : null
 
+// Wait below the relay's 5 s task threshold. Re-check the tab and session
+// after the wait, including if a reconnect replaced the link in the meantime.
+const listenOn = (ts) => async (after) => {
+  const talk = ts.talk
+  await waitForPerson(talk, after)
+  const tab = await chrome.tabs.get(ts.tabId).catch(() => null)
+  if (!tab || !live(ts) || expired(ts) || ts.talk !== talk) {
+    return { status: 410, body: { error: { code: "session_ended", message: "The session ended." } } }
+  }
+  if (!originAllowed(tab.url, lock(ts))) return pausedResponse(ts, tab.url)
+  const now = Date.now()
+  const pending = inbox(talk, after, now)
+  for (const m of pending) m.sent ??= now
+  if (pending.length) void saveSession(ts)
+  return { cursor: talk.seq ?? 0, messages: pending.map(({ seq, text }) => ({ seq, text })) }
+}
+
 async function guarded(ts, t, ctx, call) {
   if (expired(ts)) {
     void stopConnect(ts, "expired")
     return { status: 403, body: { error: { code: "session_expired", message: "The user's session timer ran out, so the session is ending. Ask the user to connect again if there is more to do." } } }
   }
   // A tool call can only arrive on the current link, so the AI has it.
-  ts.toolCallAt = Date.now()
-  ts.toolName = t.path.replace(/^\//, "")
+  if (t.path !== "/listen" || !ts.toolCallAt) {
+    ts.toolCallAt = Date.now()
+    ts.toolName = t.path.replace(/^\//, "")
+  }
   if (ts.linkChanged) void clearLinkChanged(ts, "tool_call")
   const tab = live(ts) ? await chrome.tabs.get(ts.tabId).catch(() => null) : null
   if (tab) call.host = hostOf(tab.url)
@@ -447,7 +476,7 @@ function sendAnswers(ts, answers = ts.talk.done) {
   }
 }
 
-const builtIns = (ts, pin, sessionInfo) => buildBaseTools({ getTabId: tabIdOf(ts), savePendingProfile: savePendingProfile(ts), pinTab: pin, navRefusal: navRefusal(ts), sessionInfo, say: sayOn(ts) })
+const builtIns = (ts, pin, sessionInfo) => buildBaseTools({ getTabId: tabIdOf(ts), savePendingProfile: savePendingProfile(ts), pinTab: pin, navRefusal: navRefusal(ts), sessionInfo, say: sayOn(ts), listen: listenOn(ts) })
 
 function baseTools(ts) {
   const getTabId = tabIdOf(ts)

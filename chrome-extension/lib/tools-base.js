@@ -209,7 +209,7 @@ async function execInPage(getTarget, fn, args) {
 // profiles can't reuse these; registry/src/rules.ts BASE_TOOL_PATHS mirrors
 // this list (test/profiles.unit.mjs checks both).
 export const BASE_TOOL_PATHS = new Set([
-  "/say",
+  "/say", "/listen",
   "/eval", "/page_info", "/dom_query", "/click", "/fill", "/set_files", "/wait_for", "/navigate", "/scroll",
   "/get_text", "/get_html", "/screenshot", "/save_site_profile",
   "/registry_search", "/registry_get", "/registry_submit",
@@ -222,7 +222,7 @@ export const BASE_TOOL_PATHS = new Set([
 // an error with the 403 `response`; navRefusal(url) → that response for a
 // /navigate target outside the allowed sites, or null. sessionInfo() → extra
 // /page_info fields. say(text, name | null, { options } | null) shows a message or question in the bar → the reply.
-export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusal, sessionInfo, say }) {
+export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusal, sessionInfo, say, listen }) {
   const target = pageTarget(getTabId, pinTab)
   return [
     // ── 1. The escape hatch: raw eval ────────────────────────────────
@@ -816,6 +816,18 @@ export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusa
           if (pinTab) await pinTab(tabId)  // still on an allowed site
           return await encodeShot(captured, args)
         } catch (e) { return runtimeError(e) }
+      },
+    },
+
+    {
+      path: "/listen",
+      description: "Wait up to 3.5 seconds for messages from the person. Pass the last cursor as after. Only for a persistent channel client.",
+      input_schema: { type: "object", properties: { after: { type: "integer", minimum: 0 } } },
+      handler: async ({ body }) => {
+        const args = parseBody(body)
+        if (!args || typeof args !== "object" || Array.isArray(args) || args.__parse_error ||
+            (args.after !== undefined && (!Number.isSafeInteger(args.after) || args.after < 0))) return bad("expected an optional non-negative integer after")
+        return listen(args.after)
       },
     },
 

@@ -132,6 +132,7 @@ connection events (drops, close codes, resumes), kept in memory only.
 | `POST /eval` | Run arbitrary JS in the page's main world. The escape hatch — use this first on unfamiliar sites to find selectors. With `seal: true`, the returned string comes back sealed (below). |
 | `POST /page_info` | URL, title, host, viewport, scroll position, short text excerpt; `on_screen` (whether the person can see the page now), `frames` (pages embedded in it), `session_ends_at` and `allowed_origins`. |
 | `POST /say` | Say something to the person at the page, in the bar. With `options` it is a question they answer with one tap, with `wait: true` a typed one; the answer is the call's result (`{ answer }`, after a 202). |
+| `POST /listen` | Wait up to 3.5 seconds for messages from the person. Pass back the last cursor as `after`. [Claude Code channel and listener details](../claude-channel/README.md). |
 | `POST /dom_query` | `querySelectorAll`, returns tag/id/classes/text/attrs of matches. |
 | `POST /click` | Click first element matching a selector. |
 | `POST /fill` | Fill an `<input>` / `<textarea>` / `contenteditable`. Dispatches input+change so React/Vue notice. Takes `sealed` instead of `value` for a secret (below). |
