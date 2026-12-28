@@ -241,6 +241,7 @@ async function main() {
   // Kept profile → live tools; they must survive both kinds of resume.
   const tokenBase = (u) => u.replace(/\/agents\.md$/, "")
   await step("voice: dictate, edit, send and answer a question", () => checkVoice(chrome.browser, popup, tokenBase(initialUrl)))
+  await page.bringToFront()
   const keptToolWorks = async (u) => {
     const tools = (await (await fetch(`${tokenBase(u)}/tools.json`)).json()).tools.map((t) => t.path)
     if (!tools.includes("/kept_tool")) throw new Error(`/kept_tool not in tools.json: ${tools}`)

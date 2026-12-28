@@ -17,7 +17,10 @@ export async function checkVoice(browser, popup, base) {
   })).json()
   let voice
   try {
-    await popup.waitForSelector("#talk-voice", { visible: true })
+    // Puppeteer's visibility polling needs animation frames in this test tab.
+    await popup.bringToFront()
+    await popup.reload({ waitUntil: "domcontentloaded" })
+    await popup.waitForSelector("#talk-voice", { visible: true, timeout: 8000 })
     await popup.click("#talk-voice")
     const target = await browser.waitForTarget(t => t.url().includes("/voice.html#"))
     voice = await target.page()
