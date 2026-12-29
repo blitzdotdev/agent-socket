@@ -2078,6 +2078,28 @@ async function main() {
       if ((await callAt(base, "/notify", {})).status !== 400) throw new Error("no text taken")
     })
 
+    await step("/notify: a tab closed while the worker was stopped takes its notifications with it", async () => {
+      const page = await browser.newPage()
+      await page.goto(`${staticSrv.url}/test-page.html?notify-gone`, { waitUntil: "load" })
+      const id = await popupPage.evaluate(async () => (await chrome.tabs.query({})).find((t) => t.url?.endsWith("?notify-gone"))?.id)
+      const base = baseOf((await sendToSW(popupPage, { type: "connect", tabId: id })).url)
+      await waitFor(async () => (await callAt(base, "/page_info")).status === 200, 10000)
+      const q = await callAt(base, "/notify", { text: "Keep going?", options: ["Yes", "No"] })
+      if (q.status !== 202) throw new Error(JSON.stringify(q))
+      const key = (await snapOf(id)).sessionIds[0]
+      const mine = async () => Object.keys(await popupPage.evaluate(() => chrome.notifications.getAll())).filter((n) => n.startsWith(`as|${key}|`))
+      await waitFor(async () => (await mine()).length === 1)
+      const sw = swTarget()
+      await (await sw.worker()).close()
+      await waitFor(async () => !browser.targets().includes(sw), 10000)
+      await page.close()
+      await waitFor(async () => (await sendToSW(popupPage, { type: "snapshot" }).catch(() => null))?.ok === true, 10000)
+      await waitFor(async () => (await mine()).length === 0, 5000)
+      // The worker restarted: tab A's session is back before the next step uses it.
+      await waitFor(async () => (await callAt(baseOf((await snapOf(tabA)).url), "/page_info")).status === 200, 15000)
+      await waitFor(async () => !!(await pillHtml(testPage)), 10000)
+    })
+
     await step("a click on an option the page has hidden doesn't answer; one the person sees does", async () => {
       const base = baseOf((await snapOf(tabA)).url)
       await testPage.bringToFront()

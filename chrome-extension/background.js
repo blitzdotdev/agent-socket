@@ -826,6 +826,8 @@ const restored = (async () => {
   const all = await chrome.storage.session.get(null).catch(() => ({}))
   const saved = Object.entries(all).filter(([k]) => k.startsWith(SAVED_PREFIX)).map(([, v]) => v)
   await Promise.all(saved.map((v) => restoreSession(v).catch(() => endHeld(v))))
+  // A tab that closed while the worker was stopped leaves no session to clear its notifications.
+  await clearNotifications(null)
 })().catch(() => {})
 
 // A saved session we won't resume: the relay is holding it, so end it there
