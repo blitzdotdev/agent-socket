@@ -2079,7 +2079,10 @@ async function main() {
       if ((await callAt(base, "/page_info")).status !== 200) throw new Error("tools stopped in the new window")
       if ((await snapOf(tabA)).popped !== true) throw new Error("the popup doesn't know it popped out")
       const bigger = await callAt(base, "/pop_out", { width: 700, height: 500 })
-      if (bigger.json?.popped !== true || (await win()).windowId !== now.windowId) throw new Error(JSON.stringify(bigger))
+      const grown = await win()
+      if (bigger.json?.popped !== true || grown.windowId !== now.windowId) throw new Error(JSON.stringify(bigger))
+      // It grows past the 520×420 it opened at (the size the agent asked for, to render bigger).
+      if (grown.width !== 700 || grown.height !== 500 || bigger.json.window.width !== 700 || bigger.json.window.height !== 500) throw new Error(`resize: ${JSON.stringify({ grown, reply: bigger.json.window })}`)
       if ((await callAt(base, "/pop_out", { width: 10.5 })).status !== 400) throw new Error("a fractional width taken")
       const back = await callAt(base, "/pop_out", { back: true })
       if (back.status !== 200 || back.json.popped !== false) throw new Error(JSON.stringify(back))

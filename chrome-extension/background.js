@@ -460,7 +460,8 @@ const popOutOn = (ts) => async ({ width, height, back = false } = {}) => {
   // other tabs is popped out again from there (and Put back returns it there).
   if (alone) {
     // Already in a window of its own: only the size changes.
-    if (width != null || height != null) await chrome.windows.update(tab.windowId, { width: w, height: h, state: "normal" }).catch(() => {})
+    // Its own size is no cap here (Chrome keeps a window on the screen): the agent may grow it to render bigger.
+    if (width != null || height != null) await chrome.windows.update(tab.windowId, { ...(width != null ? { width: Math.max(320, width) } : {}), ...(height != null ? { height: Math.max(240, height) } : {}), state: "normal" }).catch(() => {})
     const now = await chrome.windows.get(tab.windowId).catch(() => null)
     return { popped: true, window: { width: now?.width ?? w, height: now?.height ?? h }, ...(alone && !ts.popped ? { note: "it was already the only tab in its window" } : {}) }
   }
