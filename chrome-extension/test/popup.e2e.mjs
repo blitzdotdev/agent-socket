@@ -479,19 +479,6 @@ try {
     for (const r of [any, locked, off]) if (!r.main || r.sub) throw new Error(`a quick action opened a page: ${JSON.stringify(r)}`)
   })
 
-  await step("notifications: off until the person turns them on in Settings; /notify says so and shows nothing", async () => {
-    const r = await fetch(linkA.replace(/agents\.md$/, "notify"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "Done", by: "Claude" }) })
-    const body = await r.json()
-    if (r.status !== 409 || body.error?.code !== "notifications_off" || !/Settings/.test(body.error.message)) throw new Error(`${r.status} ${JSON.stringify(body)}`)
-    await tabA.bringToFront()
-    const p = await openPopup(env)
-    if (await p.page.evaluate(() => document.querySelector("#talk-text")?.textContent) === "Done") throw new Error("shown in the bar while notifications are off")
-    await openSub(p, "#open-settings", "#view-settings")
-    const sw = await p.page.evaluate(() => { const i = document.querySelector("#notify-on"); return { shown: !!i?.getClientRects().length, checked: i?.checked, label: i?.closest("label")?.textContent.trim() } })
-    if (!sw.shown || sw.checked !== false || !/Let the AI send notifications/.test(sw.label)) throw new Error(JSON.stringify(sw))
-    await p.close()
-  })
-
   await step("messages: what you send shows in full, then the whole conversation on the Messages page, with who said what and whether the AI has it", async () => {
     const call = (path, body) => fetch(linkA.replace(/agents\.md$/, path.slice(1)), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).then((r) => r.json())
     await call("/say", { text: "Found three trains. Which day?", by: "Claude" })
@@ -525,6 +512,41 @@ try {
     await backToMain(p)
     await p.close()
     noErrors(p)
+  })
+
+  await step("notifications: off until the person turns them on in Settings (/notify says so); on: the click and button handlers work without a restart; off again", async () => {
+    const r = await fetch(linkA.replace(/agents\.md$/, "notify"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "Done", by: "Claude" }) })
+    const body = await r.json()
+    if (r.status !== 409 || body.error?.code !== "notifications_off" || !/Settings/.test(body.error.message)) throw new Error(`${r.status} ${JSON.stringify(body)}`)
+    await tabA.bringToFront()
+    const p = await openPopup(env)
+    if (await p.page.evaluate(() => document.querySelector("#talk-text")?.textContent) === "Done") throw new Error("shown in the bar while notifications are off")
+    await openSub(p, "#open-settings", "#view-settings")
+    const sw = await p.page.evaluate(() => { const i = document.querySelector("#notify-on"); return { shown: !!i?.getClientRects().length, checked: i?.checked, label: i?.closest("label")?.textContent.trim() } })
+    if (!sw.shown || sw.checked !== false || !/Let the AI send notifications/.test(sw.label)) throw new Error(JSON.stringify(sw))
+    // Turning it on asks Chrome for the permission: accept its prompt from the keyboard (Tab to Allow, Enter).
+    await p.page.click("#notify-on")
+    await sleep(1500)
+    execFileSync("xdotool", ["key", "Tab", "Return"])
+    const granted = () => env.worker.evaluate(() => chrome.permissions.contains({ permissions: ["notifications"] }))
+    await waitFor(granted, 5000, "the notifications permission")
+    // Chrome gives the worker the notifications API only now: its click and button handlers must be on without a restart.
+    const handlers = await env.worker.evaluate(() => !!chrome.notifications && chrome.notifications.onClicked.hasListeners() && chrome.notifications.onButtonClicked.hasListeners())
+    if (!handlers) throw new Error("notification click/button handlers not registered after the grant")
+    const on = await fetch(linkA.replace(/agents\.md$/, "notify"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "Done", by: "Claude" }) })
+    if (on.status !== 200) throw new Error(`notify once on: ${on.status} ${await on.text()}`)
+    // Chrome draws the notification on screen (it can take the focus from the next popup): clear it.
+    await env.worker.evaluate(async () => { for (const id of Object.keys(await chrome.notifications.getAll())) await chrome.notifications.clear(id) })
+    await p.close()
+    // The switch shows it on; off removes the permission and /notify says so again.
+    const p2 = await openPopup(env)
+    await openSub(p2, "#open-settings", "#view-settings")
+    if (!(await p2.page.evaluate(() => document.querySelector("#notify-on").checked))) throw new Error("switch not on after the grant")
+    await p2.page.click("#notify-on")
+    await waitFor(async () => !(await granted()), 5000, "the permission removed")
+    const off = await fetch(linkA.replace(/agents\.md$/, "notify"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "Done" }) })
+    if (off.status !== 409) throw new Error(`notify once off: ${off.status}`)
+    await p2.close()
   })
 
   // 5: Connect feels fast.

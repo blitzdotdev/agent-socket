@@ -465,7 +465,12 @@ async function focusTab(tabId) {
   const tab = await chrome.tabs.update(tabId, { active: true }).catch(() => null)
   if (tab) await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {})
 }
-if (chrome.notifications) {
+// Chrome gives the worker chrome.notifications only once the permission is
+// granted: the handlers go on at startup if it is, and when it is granted.
+let notificationHandlers = false
+function addNotificationHandlers() {
+  if (notificationHandlers || !chrome.notifications) return
+  notificationHandlers = true
   chrome.notifications.onClicked.addListener(async (nid) => {
     if (!parseNotificationId(nid)) return
     void chrome.notifications.clear(nid).catch(() => {})
@@ -483,6 +488,8 @@ if (chrome.notifications) {
     if (ts && !finishAsk(ts, n.askId, { index })) void focusTab(ts.tabId)
   })
 }
+addNotificationHandlers()
+chrome.permissions.onAdded.addListener(() => addNotificationHandlers())
 
 // The person's reply, sent as the question's result: now, or once the session is back.
 function finishAsk(ts, id, reply) {
