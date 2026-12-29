@@ -22,7 +22,7 @@ import { createActivityStore, describeCall, eventSummary, levelOf, parseArgs, re
 import { MESSAGE_SENDERS, SNAPSHOT_VERSION, senderAllowed, senderKind } from "./lib/messages.js"
 import { closedFrames, frameList, takeFrame, withFrame } from "./lib/frames.js"
 import { noteShows, takeNote, withNote } from "./lib/notes.js"
-import { ANSWERS_KEPT, ASKS_MAX, answer, canCarry, newTalk, openTasks, personSays, riding, withMessages } from "./lib/talk.js"
+import { ANSWERS_KEPT, ASKS_MAX, aiAsks, aiSays, answer, canCarry, newTalk, openTasks, personSays, riding, withMessages } from "./lib/talk.js"
 import { pageForbidsCode } from "./lib/page-code.js"
 import { STORE } from "./lib/target.js"
 import { IOS, NO_ACCESS, PRODUCT, SAFARI, canReach } from "./lib/platform.js"
@@ -411,11 +411,14 @@ const sayOn = (ts) => async (text, by, question) => {
   if (!tab || pauseInfo(ts, tab.url)) return { shown: false, reason: "the tab is on a site the user hasn't allowed" }
   if (!question) {
     showNote(ts, text, by, true)
+    aiSays(ts.talk, text, by, Date.now())
+    await saveSession(ts)
     return { shown: true, text }
   }
   if (ts.talk.asks.length >= ASKS_MAX) return { status: 429, body: { error: { code: "too_many_questions", message: `${ASKS_MAX} questions are already waiting for the person.` } } }
   const id = `say_${crypto.randomUUID()}`
   ts.talk.asks.push({ id, text, by, options: question.options, at: Date.now() })
+  aiAsks(ts.talk, id, text, by, question.options, Date.now())
   await saveSession(ts)
   redrawPill(ts)
   return { status: 202, taskId: id }
@@ -1129,7 +1132,7 @@ async function snapshot(tabId) {
     siteLock: ts ? { origins: ts.allowedOrigins, any: ts.anyOrigin } : null,
     paused: tab ? pauseInfo(ts, tab.url) : null,
     navAsk: navAskOf(ts),
-    talk: ts ? { note: noteOf(ts), ask: askOf(ts), last: ts.talk.messages.filter((m) => !m.to).at(-1) ?? null } : null,
+    talk: ts ? { note: noteOf(ts), ask: askOf(ts), last: ts.talk.messages.at(-1) ?? null, openAsks: ts.talk.asks.map((a) => a.id), thread: (ts.talk.thread ?? []).slice(-60) } : null,
     others,
     max: MAX_SESSIONS,
     // This tab's connection events (and the worker's own).

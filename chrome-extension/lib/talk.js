@@ -15,7 +15,23 @@ const KEEP = 30
 // carried it: agents can share a link, and each should see it.
 export const RIDE_MS = 60_000
 
-export const newTalk = () => ({ messages: [], asks: [], done: [] })
+// The conversation, both sides, in order, for the popup's Messages page: the AI's messages and questions (with
+// which agent sent them: several can share a link), and the person's messages and answers.
+export const THREAD_KEEP = 100
+
+export const newTalk = () => ({ messages: [], asks: [], done: [], thread: [] })
+
+const addToThread = (talk, entry) => { talk.thread = [...(talk.thread ?? []), entry].slice(-THREAD_KEEP) }
+
+/** The AI said something on its own (/say without a question). */
+export function aiSays(talk, text, by, now) {
+  addToThread(talk, { from: "ai", by: by || null, text, at: now })
+}
+
+/** The AI asked question `id` (its options, or none for a typed reply). */
+export function aiAsks(talk, id, text, by, options, now) {
+  addToThread(talk, { from: "ai", by: by || null, text, at: now, ask: id, options })
+}
 
 /** Plain text (line breaks kept), cut to `max`, or null. */
 export function cleanText(v, max = TEXT_MAX) {
@@ -42,8 +58,11 @@ const remember = (talk, m) => { talk.messages = [...talk.messages, m].slice(-KEE
 /** The person wrote something that isn't an answer. */
 export function personSays(talk, text, now) {
   const t = cleanText(text)
-  if (t) remember(talk, { text: t, at: now })
-  return !!t
+  if (!t) return false
+  const id = `m${now.toString(36)}${Math.random().toString(36).slice(2, 6)}`
+  remember(talk, { id, text: t, at: now })
+  addToThread(talk, { from: "you", id, text: t, at: now })
+  return true
 }
 
 /** The person's reply to question `id`: an option's index, typed text, or neither (skipped). → the task's body, or null. */
@@ -55,13 +74,19 @@ export function answer(talk, id, { index, text } = {}, now) {
   if (given && !reply) return null
   talk.asks = talk.asks.filter((x) => x !== a)
   if (reply) remember(talk, { text: reply, at: now, to: a.text })
+  addToThread(talk, reply ? { from: "you", text: reply, at: now, answers: id } : { from: "you", text: null, at: now, answers: id, skipped: true })
   return reply ? { answer: reply } : { answer: null, skipped: true }
 }
 
 /** The person's messages to send along with a reply now. */
 export function riding(talk, now) {
   const ms = talk.messages.filter((m) => !m.to && (m.sent == null || now - m.sent < RIDE_MS))
-  for (const m of ms) m.sent ??= now
+  for (const m of ms) {
+    m.sent ??= now
+    // The thread shows when it reached the AI.
+    const e = m.id && talk.thread?.find((x) => x.id === m.id)
+    if (e) e.sent ??= m.sent
+  }
   return ms.map((m) => ({ text: m.text, at: new Date(m.at).toISOString() }))
 }
 
