@@ -479,6 +479,19 @@ try {
     for (const r of [any, locked, off]) if (!r.main || r.sub) throw new Error(`a quick action opened a page: ${JSON.stringify(r)}`)
   })
 
+  await step("notifications: off until the person turns them on in Settings; /notify says so and shows nothing", async () => {
+    const r = await fetch(linkA.replace(/agents\.md$/, "notify"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "Done", by: "Claude" }) })
+    const body = await r.json()
+    if (r.status !== 409 || body.error?.code !== "notifications_off" || !/Settings/.test(body.error.message)) throw new Error(`${r.status} ${JSON.stringify(body)}`)
+    await tabA.bringToFront()
+    const p = await openPopup(env)
+    if (await p.page.evaluate(() => document.querySelector("#talk-text")?.textContent) === "Done") throw new Error("shown in the bar while notifications are off")
+    await openSub(p, "#open-settings", "#view-settings")
+    const sw = await p.page.evaluate(() => { const i = document.querySelector("#notify-on"); return { shown: !!i?.getClientRects().length, checked: i?.checked, label: i?.closest("label")?.textContent.trim() } })
+    if (!sw.shown || sw.checked !== false || !/Let the AI send notifications/.test(sw.label)) throw new Error(JSON.stringify(sw))
+    await p.close()
+  })
+
   await step("messages: what you send shows in full, then the whole conversation on the Messages page, with who said what and whether the AI has it", async () => {
     const call = (path, body) => fetch(linkA.replace(/agents\.md$/, path.slice(1)), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).then((r) => r.json())
     await call("/say", { text: "Found three trains. Which day?", by: "Claude" })

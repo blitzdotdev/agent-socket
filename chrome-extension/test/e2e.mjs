@@ -267,7 +267,7 @@ async function main() {
     await waitForRelay()
     console.log("[setup] relay ready")
 
-    const launch = await launchChrome(extDir = testExtensionDir())
+    const launch = await launchChrome(extDir = testExtensionDir(undefined, undefined, { grant: ["notifications"] }))
     browser = launch.browser; userDataDir = launch.userDataDir
     const extId = await waitForExtensionId(browser)
     console.log(`[setup] extension id: ${extId}`)
@@ -357,7 +357,7 @@ async function main() {
       if (!/registry_search[\s\S]*save_site_profile[\s\S]*Keep[\s\S]*registry_submit/.test(t)) throw new Error("missing workflow")
     })
 
-    const BASE_PATHS = ["/say", "/eval", "/page_info", "/dom_query", "/click", "/fill", "/set_files", "/wait_for", "/navigate", "/scroll",
+    const BASE_PATHS = ["/say", "/notify", "/eval", "/page_info", "/dom_query", "/click", "/fill", "/set_files", "/wait_for", "/navigate", "/scroll",
       "/get_text", "/get_html", "/screenshot", "/save_site_profile", "/registry_search", "/registry_get", "/registry_submit"]
     const toolPaths = async (base) => (await (await fetch(`${base}/tools.json`)).json()).tools.map((t) => t.path)
     const sameSet = (a, b) => [...a].sort().join(",") === [...b].sort().join(",")
@@ -1519,7 +1519,13 @@ async function main() {
         await waitFor(async () => (await popupState()).soon)
         await shotPill("pill-last-minute")
         await shotPopup("popup-last-minute")
+        const tabOf = (await swState()).boundTab.id
+        const n = await fetch(`${base}/notify`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "Still on it" }) })
+        if (n.status !== 200) throw new Error(`notify: ${n.status} ${await n.text()}`)
+        const notesOfTab = async () => Object.keys(await popupPage.evaluate(() => chrome.notifications.getAll())).filter((n) => n.startsWith(`as|${tabOf}|`))
+        await waitFor(async () => (await notesOfTab()).length > 0)
         await waitFor(async () => (await swState()).status.status === "closed", 20000)
+        await waitFor(async () => (await notesOfTab()).length === 0, 3000)
         const snap = await swState()
         if (!/timer/.test(snap.status.reason) || snap.boundTab || snap.endsAt !== null) throw new Error(JSON.stringify(snap.status))
         if (!snap.events.some((e) => e.type === "expired")) throw new Error("no expired event")
@@ -2047,6 +2053,24 @@ async function main() {
       if (!(await sendToSW(popupPage, { type: "answer", tabId: tabA, id, index: 1 })).ok) throw new Error("answer refused")
       await waitFor(async () => { const r = await taskAt(base, q.json.taskId); return r.status === 200 && r.json.answer === "Aisle" })
       if ((await callAt(base, "/say", { text: "x", options: ["one"] })).status !== 400) throw new Error("one option taken")
+    })
+
+    await step("/notify: a system notification for a message and for a question; the answer clears it", async () => {
+      const base = baseOf((await snapOf(tabA)).url)
+      const notes = async () => Object.keys(await popupPage.evaluate(() => chrome.notifications.getAll()))
+      const done = await callAt(base, "/notify", { text: "All done", by: "Claude" })
+      if (done.status !== 200 || done.json?.notified !== true) throw new Error(JSON.stringify(done))
+      await waitFor(async () => (await notes()).some((n) => n.startsWith(`as|${tabA}|-|`)))
+      await waitFor(async () => (await barSays(testPage)) === "Claude: All done")
+      const q = await callAt(base, "/notify", { text: "Ship it?", options: ["Yes", "No"], by: "Claude" })
+      if (q.status !== 202) throw new Error(JSON.stringify(q))
+      const id = (await snapOf(tabA)).talk.ask.id
+      await waitFor(async () => (await notes()).some((n) => n.startsWith(`as|${tabA}|${id}|`)))
+      if (!(await sendToSW(popupPage, { type: "answer", tabId: tabA, id, index: 0 })).ok) throw new Error("answer refused")
+      await waitFor(async () => { const r = await taskAt(base, q.json.taskId); return r.status === 200 && r.json.answer === "Yes" })
+      await waitFor(async () => !(await notes()).some((n) => n.includes(`|${id}|`)))
+      if (!(await notes()).some((n) => n.startsWith(`as|${tabA}|-|`))) throw new Error("the message's notification went with the answer")
+      if ((await callAt(base, "/notify", {})).status !== 400) throw new Error("no text taken")
     })
 
     await step("a click on an option the page has hidden doesn't answer; one the person sees does", async () => {
