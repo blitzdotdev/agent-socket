@@ -24,6 +24,7 @@ import { closedFrames, frameList, takeFrame, withFrame } from "./lib/frames.js"
 import { noteShows, takeNote, withNote } from "./lib/notes.js"
 import { ANSWERS_KEPT, ASKS_MAX, aiAsks, aiSays, answer, canCarry, newTalk, openTasks, personSays, riding, withMessages } from "./lib/talk.js"
 import { pageForbidsCode } from "./lib/page-code.js"
+import { notificationId, parseNotificationId, sessionKey, sessionOfNotification } from "./lib/notify-ids.js"
 import { STORE } from "./lib/target.js"
 import { IOS, NO_ACCESS, PRODUCT, SAFARI, canReach } from "./lib/platform.js"
 
@@ -429,19 +430,12 @@ const sayOn = (ts) => async (text, by, question, { notify = false } = {}) => {
 }
 
 // ── system notifications (/notify; Chrome only, an optional permission) ──
-// A notification's id carries its tab and question ("as|<tab>|<question id or ->|<n>"),
-// so a click still finds them after the worker restarts.
 const notificationsOn = () => chrome.notifications ? chrome.permissions.contains({ permissions: ["notifications"] }).catch(() => false) : Promise.resolve(false)
-const notificationId = (tabId, askId) => `as|${tabId}|${askId ?? "-"}|${Date.now().toString(36)}`
-function parseNotificationId(nid) {
-  const [tag, tab, ask] = nid.split("|")
-  return tag === "as" ? { tabId: Number(tab), askId: ask === "-" ? null : ask } : null
-}
 async function showNotification(ts, tab, text, by, ask = null) {
   // One or two answers fit as buttons; more need the page (a click opens it).
   const buttons = ask?.options?.length && ask.options.length <= 2 ? ask.options.map((title) => ({ title })) : undefined
   const site = originLabel(originOf(tab.url) ?? "") || "this tab"
-  await chrome.notifications.create(notificationId(ts.tabId, ask?.id), {
+  await chrome.notifications.create(notificationId(sessionKey(ts), ask?.id), {
     type: "basic", iconUrl: "icons/icon-128.png",
     title: `${by || "AI"} · ${site}`, message: text,
     contextMessage: !ask ? "Agent Socket" : buttons ? "Agent Socket · answer here or in the tab" : "Agent Socket · click to answer in the tab",
@@ -449,13 +443,16 @@ async function showNotification(ts, tab, text, by, ask = null) {
     requireInteraction: !!ask, priority: ask ? 2 : 1,
   }).catch(() => {})
 }
-// Clears a tab's notifications: all of them, or one question's once it's answered.
-async function clearNotifications(tabId, askId) {
+// Clears a session's notifications: one question's once it's answered; with no
+// session, every one whose session has ended.
+async function clearNotifications(ts, askId) {
   if (!chrome.notifications) return
   const all = await chrome.notifications.getAll().catch(() => ({}))
   for (const nid of Object.keys(all ?? {})) {
     const n = parseNotificationId(nid)
-    if (n?.tabId === tabId && (askId === undefined || n.askId === askId)) void chrome.notifications.clear(nid).catch(() => {})
+    if (!n) continue
+    const gone = ts ? sessionKey(ts) === n.key && n.askId === askId : !sessionOfNotification(nid, sessions.values())
+    if (gone) void chrome.notifications.clear(nid).catch(() => {})
   }
 }
 async function focusTab(tabId) {
@@ -463,20 +460,21 @@ async function focusTab(tabId) {
   if (tab) await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {})
 }
 if (chrome.notifications) {
-  chrome.notifications.onClicked.addListener((nid) => {
-    const n = parseNotificationId(nid)
-    if (!n) return
+  chrome.notifications.onClicked.addListener(async (nid) => {
+    if (!parseNotificationId(nid)) return
     void chrome.notifications.clear(nid).catch(() => {})
-    void focusTab(n.tabId)
+    await restored
+    const ts = sessionOfNotification(nid, sessions.values())
+    if (ts) void focusTab(ts.tabId)
   })
   chrome.notifications.onButtonClicked.addListener(async (nid, index) => {
     const n = parseNotificationId(nid)
     if (!n?.askId) return
     void chrome.notifications.clear(nid).catch(() => {})
     await restored
-    const ts = sessions.get(n.tabId)
-    // Answered already, or the session ended: show the tab instead.
-    if (!ts || !finishAsk(ts, n.askId, { index })) void focusTab(n.tabId)
+    const ts = sessionOfNotification(nid, sessions.values())
+    // Answered already: show the tab instead.
+    if (ts && !finishAsk(ts, n.askId, { index })) void focusTab(ts.tabId)
   })
 }
 
@@ -484,7 +482,7 @@ if (chrome.notifications) {
 function finishAsk(ts, id, reply) {
   const body = answer(ts.talk, id, reply, Date.now())
   if (!body) return false
-  void clearNotifications(ts.tabId, id)
+  void clearNotifications(ts, id)
   ts.talk.done = [...ts.talk.done, { id, body }].slice(-ANSWERS_KEPT)
   sendAnswers(ts, [ts.talk.done.at(-1)])
   void logPersonSaid(ts, body.answer)
@@ -666,7 +664,8 @@ function showIndicator(ts) {
 
 function hideIndicator(tabId) {
   void chrome.tabs.sendMessage(tabId, { type: "as_pill_remove" }).catch(() => {})
-  void clearNotifications(tabId)
+  // The session is out of the map by now: clear what no live session owns.
+  void clearNotifications(null)
   return queueBadge(tabId, async () => {
     if (sessions.has(tabId)) return  // a new session on the tab took over
     await chrome.action.setIcon({ tabId, path: ICON_OFF }).catch(() => {})

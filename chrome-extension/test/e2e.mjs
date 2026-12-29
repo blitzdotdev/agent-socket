@@ -1522,10 +1522,10 @@ async function main() {
         await waitFor(async () => (await popupState()).soon)
         await shotPill("pill-last-minute")
         await shotPopup("popup-last-minute")
-        const tabOf = (await swState()).boundTab.id
+        const keyOf = (await swState()).sessionIds[0]
         const n = await fetch(`${base}/notify`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "Still on it" }) })
         if (n.status !== 200) throw new Error(`notify: ${n.status} ${await n.text()}`)
-        const notesOfTab = async () => Object.keys(await popupPage.evaluate(() => chrome.notifications.getAll())).filter((n) => n.startsWith(`as|${tabOf}|`))
+        const notesOfTab = async () => Object.keys(await popupPage.evaluate(() => chrome.notifications.getAll())).filter((n) => n.startsWith(`as|${keyOf}|`))
         await waitFor(async () => (await notesOfTab()).length > 0)
         await waitFor(async () => (await swState()).status.status === "closed", 20000)
         await waitFor(async () => (await notesOfTab()).length === 0, 3000)
@@ -2062,18 +2062,19 @@ async function main() {
     await step("/notify: a system notification for a message and for a question; the answer clears it", async () => {
       const base = baseOf((await snapOf(tabA)).url)
       const notes = async () => Object.keys(await popupPage.evaluate(() => chrome.notifications.getAll()))
+      const key = (await snapOf(tabA)).sessionIds[0]  // a notification names its session, not its tab (tabs get replaced)
       const done = await callAt(base, "/notify", { text: "All done", by: "Claude" })
       if (done.status !== 200 || done.json?.notified !== true) throw new Error(JSON.stringify(done))
-      await waitFor(async () => (await notes()).some((n) => n.startsWith(`as|${tabA}|-|`)))
+      await waitFor(async () => (await notes()).some((n) => n.startsWith(`as|${key}|-|`)))
       await waitFor(async () => (await barSays(testPage)) === "Claude: All done")
       const q = await callAt(base, "/notify", { text: "Ship it?", options: ["Yes", "No"], by: "Claude" })
       if (q.status !== 202) throw new Error(JSON.stringify(q))
       const id = (await snapOf(tabA)).talk.ask.id
-      await waitFor(async () => (await notes()).some((n) => n.startsWith(`as|${tabA}|${id}|`)))
+      await waitFor(async () => (await notes()).some((n) => n.startsWith(`as|${key}|${id}|`)))
       if (!(await sendToSW(popupPage, { type: "answer", tabId: tabA, id, index: 0 })).ok) throw new Error("answer refused")
       await waitFor(async () => { const r = await taskAt(base, q.json.taskId); return r.status === 200 && r.json.answer === "Yes" })
       await waitFor(async () => !(await notes()).some((n) => n.includes(`|${id}|`)))
-      if (!(await notes()).some((n) => n.startsWith(`as|${tabA}|-|`))) throw new Error("the message's notification went with the answer")
+      if (!(await notes()).some((n) => n.startsWith(`as|${key}|-|`))) throw new Error("the message's notification went with the answer")
       if ((await callAt(base, "/notify", {})).status !== 400) throw new Error("no text taken")
     })
 
