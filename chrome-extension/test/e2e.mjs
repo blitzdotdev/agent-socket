@@ -357,7 +357,7 @@ async function main() {
       if (!/registry_search[\s\S]*save_site_profile[\s\S]*Keep[\s\S]*registry_submit/.test(t)) throw new Error("missing workflow")
     })
 
-    const BASE_PATHS = ["/say", "/notify", "/eval", "/page_info", "/dom_query", "/click", "/fill", "/set_files", "/wait_for", "/navigate", "/scroll",
+    const BASE_PATHS = ["/say", "/notify", "/pop_out", "/eval", "/page_info", "/dom_query", "/click", "/fill", "/set_files", "/wait_for", "/navigate", "/scroll",
       "/get_text", "/get_html", "/screenshot", "/save_site_profile", "/registry_search", "/registry_get", "/registry_submit"]
     const toolPaths = async (base) => (await (await fetch(`${base}/tools.json`)).json()).tools.map((t) => t.path)
     const sameSet = (a, b) => [...a].sort().join(",") === [...b].sort().join(",")
@@ -2063,6 +2063,51 @@ async function main() {
       if (!(await sendToSW(popupPage, { type: "answer", tabId: tabA, id, index: 1 })).ok) throw new Error("answer refused")
       await waitFor(async () => { const r = await taskAt(base, q.json.taskId); return r.status === 200 && r.json.answer === "Aisle" })
       if ((await callAt(base, "/say", { text: "x", options: ["one"] })).status !== 400) throw new Error("one option taken")
+    })
+
+    await step("/pop_out: the tab moves into its own window without reloading, resizes, and goes back", async () => {
+      const base = baseOf((await snapOf(tabA)).url)
+      await testPage.evaluate(() => { window.__notReloaded = true })
+      const win = () => popupPage.evaluate(async (id) => { const t = await chrome.tabs.get(id); const w = await chrome.windows.get(t.windowId); return { windowId: t.windowId, inWindow: (await chrome.tabs.query({ windowId: t.windowId })).length, width: w.width, height: w.height } }, tabA)
+      const before = await win()
+      if (before.inWindow < 2) throw new Error(`the test needs another tab in the window: ${JSON.stringify(before)}`)
+      const out = await callAt(base, "/pop_out", { note: "Keeping the page running", by: "Claude" })
+      if (out.status !== 200 || out.json.popped !== true || !out.json.window?.width) throw new Error(JSON.stringify(out))
+      const now = await win()
+      if (now.windowId === before.windowId || now.inWindow !== 1) throw new Error(JSON.stringify(now))
+      if (await testPage.evaluate(() => window.__notReloaded) !== true) throw new Error("the tab reloaded")
+      if ((await callAt(base, "/page_info")).status !== 200) throw new Error("tools stopped in the new window")
+      if ((await snapOf(tabA)).popped !== true) throw new Error("the popup doesn't know it popped out")
+      // Smaller first, then bigger: a window can grow back past its current size. (Chrome keeps a window at least 500 px wide.)
+      const smaller = await callAt(base, "/pop_out", { width: 540, height: 340 })
+      const small = await win()
+      if (smaller.json?.popped !== true || small.width !== 540 || small.height !== 340) throw new Error(`shrink: ${JSON.stringify({ reply: smaller.json, small })}`)
+      const bigger = await callAt(base, "/pop_out", { width: 760, height: 520 })
+      const grown = await win()
+      if (bigger.json?.popped !== true || grown.windowId !== now.windowId) throw new Error(JSON.stringify(bigger))
+      // It grows past its current size (the size the agent asked for, to render bigger).
+      if (grown.width !== 760 || grown.height !== 520 || bigger.json.window.width !== 760 || bigger.json.window.height !== 520) throw new Error(`resize: ${JSON.stringify({ grown, reply: bigger.json.window })}`)
+      if ((await callAt(base, "/pop_out", { width: 10.5 })).status !== 400) throw new Error("a fractional width taken")
+      const back = await callAt(base, "/pop_out", { back: true })
+      if (back.status !== 200 || back.json.popped !== false) throw new Error(JSON.stringify(back))
+      if ((await win()).windowId !== before.windowId) throw new Error("not back in its window")
+      if (await testPage.evaluate(() => window.__notReloaded) !== true) throw new Error("the tab reloaded on the way back")
+      if ((await snapOf(tabA)).popped !== false) throw new Error("still marked popped")
+      // Popped, then dragged by hand into a window with another tab: not popped any more, and /pop_out moves it again.
+      if ((await callAt(base, "/pop_out", {})).json?.popped !== true) throw new Error("second pop out")
+      const third = await popupPage.evaluate(async () => (await chrome.windows.create({ url: "about:blank", focused: false })).id)
+      await popupPage.evaluate(async ([id, w]) => { await chrome.tabs.move(id, { windowId: w, index: -1 }) }, [tabA, third])
+      const dragged = await win()
+      if (dragged.windowId !== third || dragged.inWindow !== 2) throw new Error(`drag: ${JSON.stringify(dragged)}`)
+      if ((await snapOf(tabA)).popped !== false) throw new Error("dragged into a shared window, still shown as popped")
+      const again = await callAt(base, "/pop_out", {})
+      const alone = await win()
+      if (again.json?.popped !== true || alone.windowId === third || alone.inWindow !== 1) throw new Error(`pop out from the shared window: ${JSON.stringify({ again: again.json, alone })}`)
+      if ((await callAt(base, "/pop_out", { back: true })).json?.popped !== false || (await win()).windowId !== third) throw new Error("Put back didn't return it to the window it was popped from")
+      await popupPage.evaluate(async ([id, w, t]) => { await chrome.tabs.move(id, { windowId: w, index: -1 }); await chrome.windows.remove(t) }, [tabA, before.windowId, third])
+      if ((await win()).windowId !== before.windowId) throw new Error("not tidied back")
+      if (await testPage.evaluate(() => window.__notReloaded) !== true) throw new Error("the tab reloaded")
+      await testPage.bringToFront()
     })
 
     await step("/notify: a system notification for a message and for a question; the answer clears it", async () => {
