@@ -1525,7 +1525,7 @@ async function main() {
         if (!snap.events.some((e) => e.type === "expired")) throw new Error("no expired event")
         await waitFor(async () => eventsOf(await actEntries(), "expired").some((e) => e.session === sid(r.url)))
         await waitFor(async () => !(await hasPill(testPage)))
-        if (await badge(boundTabId) !== "") throw new Error("badge still set")
+        if (!(await waitFor(async () => (await badge(boundTabId)) === "", 3000).then(() => true, () => false))) throw new Error("badge still set")
         if (await agentStatus(base) === 200) throw new Error("agent URL still works after expiry")
         // Ended, not held: a held session still serves its agents.md.
         await waitFor(async () => (await fetch(`${base}/agents.md`)).status === 503)
@@ -1647,7 +1647,8 @@ async function main() {
       await clickInPopup(`#others-list li[data-tab="${tabA}"] [data-action="stop"]`)
       await waitFor(async () => (await agentStatus(baseA)) !== 200)
       await waitFor(async () => !(await hasPill(testPage)))
-      if (await badge(tabA) !== "") throw new Error("badge left on A")
+      // Stop sets the toolbar icon, then clears the badge (queued per tab): wait for it, don't read it at once.
+      if (!(await waitFor(async () => (await badge(tabA)) === "", 3000).then(() => true, () => false))) throw new Error("badge left on A")
       if ((await callAt(baseB, "/page_info")).status !== 200 || !(await hasPill(other)) || await badge(tabB) !== "AI") throw new Error("B affected by stopping A")
       await third.bringToFront()
       await waitFor(async () => { const u = await popupOthers(); return u.label === "AI is connected to another tab:" && u.tabs.join() === String(tabB) })

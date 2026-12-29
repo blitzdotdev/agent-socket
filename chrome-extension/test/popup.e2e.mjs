@@ -479,6 +479,34 @@ try {
     for (const r of [any, locked, off]) if (!r.main || r.sub) throw new Error(`a quick action opened a page: ${JSON.stringify(r)}`)
   })
 
+  await step("messages: what you send shows in full, then the whole conversation on the Messages page, with who said what and whether the AI has it", async () => {
+    const call = (path, body) => fetch(linkA.replace(/agents\.md$/, path.slice(1)), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).then((r) => r.json())
+    await call("/say", { text: "Found three trains. Which day?", by: "Claude" })
+    await tabA.bringToFront()
+    const p = await openPopup(env)
+    await waitFor(async () => (await p.page.evaluate(() => document.querySelector("#talk-text")?.textContent)) === "Found three trains. Which day?", 4000, "the AI's message")
+    const typed = "Friday, and please use my work email for the booking"
+    await p.page.type("#talk-input", typed)
+    await p.page.keyboard.press("Enter")
+    const mine = await waitFor(async () => p.page.evaluate(() => { const s = document.querySelector("#talk-state"); return s && !s.hidden && s.getClientRects().length ? { text: document.querySelector("#talk-mine").textContent, state: document.querySelector("#talk-mine-state").textContent } : null }), 4000, "your message in the card")
+    if (mine.text !== typed || !/Goes to the AI with its next step/.test(mine.state)) throw new Error(JSON.stringify(mine))
+    await openSub(p, "#row-messages", "#view-messages")
+    const thread = () => p.page.evaluate(() => [...document.querySelectorAll("#thread-list li")].filter((li) => li.getClientRects().length).map((li) => ({ cls: li.className, text: li.querySelector(".bubble")?.textContent, meta: [...li.querySelectorAll(".meta")].map((m) => m.textContent).join(" | ") })))
+    const t1 = await thread()
+    if (t1.length !== 2 || t1[0].cls !== "ai" || !/^Claude/.test(t1[0].meta) || t1[1].cls !== "you" || t1[1].text !== typed) throw new Error(JSON.stringify(t1))
+    // The agent's next call carries the message: the thread says the AI has it.
+    const r = await call("/page_info", {})
+    if (r.person_says?.[0]?.text !== typed) throw new Error(`the call didn't carry it: ${JSON.stringify(r.person_says)}`)
+    await waitFor(async () => /The AI has it/.test((await thread())[1]?.meta ?? ""), 4000, "the AI has it")
+    // Writing on the Messages page adds to the thread.
+    await p.page.type("#thread-input", "Thanks!")
+    await p.page.keyboard.press("Enter")
+    await waitFor(async () => { const t = await thread(); return t.length === 3 && t[2].text === "Thanks!" && t[2].cls === "you" }, 4000, "the third message")
+    await backToMain(p)
+    await p.close()
+    noErrors(p)
+  })
+
   // 5: Connect feels fast.
   slowRelay.ms = 2500
   await env.worker.evaluate((base) => chrome.storage.local.set({ relay_base: base }), SLOW_RELAY_BASE)

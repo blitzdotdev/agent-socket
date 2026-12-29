@@ -348,6 +348,7 @@ async function render() {
   toolsSource.title = snap.source?.registry?.error ? `Registry: ${snap.source.registry.error}` : ""
   renderLimits(bound ? snap : null)
   renderTalk(bound && !connecting && (active || snap.talk?.ask || snap.talk?.note) ? snap.talk : null)
+  renderThread(bound && !connecting ? snap.talk : null)
   await renderProfiles()
   // Something needs you (a question, an approval, a changed link): the scene steps back to make room.
   const approving = [changedCard, pausedCard, navCard].some((c) => !c.hidden)
@@ -456,10 +457,65 @@ function renderTalk(talk) {
   $("#talk-by").textContent = `${said?.by || "AI"}:`
   $("#talk-text").textContent = said?.text ?? ""
   talkInput.placeholder = !q ? "Message agent…" : q.options.length ? "Or type an answer…" : "Type an answer…"
+  // What you sent last, in full, and whether it reached the AI; the whole conversation is a tap away.
   const last = talk.last
   talkState.hidden = !last || !!q
-  if (last) talkState.textContent = `You: ${last.text.slice(0, 80)}${last.text.length > 80 ? "…" : ""} · ${last.sent ? "the AI has it" : "the AI gets it with its next action; if it has stopped, write in your chat"}`
+  if (last) {
+    $("#talk-mine").textContent = last.text
+    const about = last.to ? ` to “${last.to.length > 40 ? `${last.to.slice(0, 39)}…` : last.to}”` : ""
+    $("#talk-mine-state").textContent = last.to ? `${clockOf(last.at)} · Your answer${about} · sent`
+      : last.sent ? `${clockOf(last.at)} · The AI has it` : `${clockOf(last.at)} · Goes to the AI with its next step. If it has stopped, write in your chat.`
+  }
+  const n = talk.thread?.length ?? 0
+  $("#open-thread").hidden = n < 2
+  $("#open-thread").textContent = `All messages (${n})`
 }
+const clockOf = (at) => new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+
+// ── the Messages page: the whole conversation of this tab's link ─────
+
+const threadList = $("#thread-list"), threadInput = $("#thread-input")
+let lastThreadJson = ""
+function renderThread(talk) {
+  const thread = talk?.thread ?? []
+  $("#row-messages").hidden = !talk
+  $("#row-messages-value").textContent = thread.length ? String(thread.length) : "None yet"
+  const openAsk = talk?.ask?.id ?? null
+  const json = JSON.stringify([thread, openAsk])
+  if (json === lastThreadJson) return
+  lastThreadJson = json
+  const answered = new Map(thread.filter((e) => e.answers).map((e) => [e.answers, e]))
+  const items = thread.map((e) => {
+    if (e.from === "ai") {
+      const parts = [el("div", { class: "meta" }, el("span", { class: "who", text: e.by || "AI" }), ` · ${clockOf(e.at)}${e.ask ? " · asks" : ""}`), el("div", { class: "bubble", text: e.text })]
+      if (e.ask && e.options?.length) {
+        const open = e.ask === openAsk
+        parts.push(el("div", { class: "options" }, ...e.options.map((label, index) => open
+          ? el("button", { type: "button", text: label, onclick: () => reply({ index }) })
+          : el("span", { text: label }))))
+      }
+      const a = e.ask && answered.get(e.ask)
+      if (a) parts.push(el("div", { class: "meta", text: a.skipped ? "You skipped it" : `You answered: ${a.text}` }))
+      else if (e.ask && e.ask !== openAsk) parts.push(el("div", { class: "meta", text: "No longer waiting for an answer" }))
+      return el("li", { class: "ai" }, ...parts)
+    }
+    // An answer names its question: it can come after other messages.
+    const q = e.answers && thread.find((x) => x.ask === e.answers)
+    const about = q ? ` to “${q.text.length > 40 ? `${q.text.slice(0, 39)}…` : q.text}”` : ""
+    const state = e.answers ? (e.skipped ? `Skipped the question${about}` : `Your answer${about} · sent`) : e.sent ? "The AI has it" : "Goes to the AI with its next step"
+    return el("li", { class: `you${e.skipped ? " skipped" : ""}` }, el("div", { class: "bubble", text: e.skipped ? "Skipped" : e.text }), el("div", { class: "meta", text: `${clockOf(e.at)} · ${state}` }))
+  })
+  threadList.replaceChildren(...(items.length ? items : [el("li", { class: "thread-empty", text: "No messages yet. What the AI says to you, and what you write back, shows here." })]))
+  threadInput.placeholder = openAsk ? "Type an answer…" : "Message agent…"
+  threadList.scrollTop = threadList.scrollHeight
+}
+$("#thread-form").addEventListener("submit", async (e) => {
+  e.preventDefault()
+  const text = threadInput.value.trim()
+  if (!text) return
+  await reply({ text })
+  threadInput.value = ""
+})
 function showQuestion(q) {
   askShown = q?.id ?? null
   talkOptions.hidden = !q
@@ -498,7 +554,7 @@ function renderLimits(snap) {
     navAllow.dataset.origin = ask.origin
   }
   rowTimer.hidden = rowSites.hidden = !snap
-  if (!snap) { timerChoices.hidden = true; if (viewNow === "timer" || viewNow === "sites") void openView("main"); return }
+  if (!snap) { timerChoices.hidden = true; if (["timer", "sites", "messages"].includes(viewNow)) void openView("main"); return }
   const left = timeLeft(snap.endsAt, Date.now())
   if (left == null) timerText.textContent = "No auto-stop for this session"
   else timerText.replaceChildren("Auto-stop in ", el("span", { class: "num", text: clock(left) }))
