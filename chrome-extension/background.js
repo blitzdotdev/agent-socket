@@ -424,6 +424,46 @@ const sayOn = (ts) => async (text, by, question) => {
   return { status: 202, taskId: id }
 }
 
+// /pop_out (and the popup's Pop out / Put back): the tab moves into its own small
+// window at the bottom right of the one it was in, without reloading, so it stays
+// on screen (and keeps running) behind the person's other windows. `ts.popped`
+// remembers where it came from.
+const POP_SIZE = { width: 520, height: 420 }
+const popOutOn = (ts) => async ({ width, height, back = false } = {}) => {
+  const tab = await chrome.tabs.get(ts.tabId).catch(() => null)
+  if (!tab) return { status: 409, body: { error: { code: "tab_gone", message: "The tab is closed." } } }
+  if (back) {
+    const from = ts.popped && await chrome.windows.get(ts.popped.fromWindow).catch(() => null)
+    if (!from || tab.windowId === from.id) {
+      ts.popped = null
+      await saveSession(ts)
+      return { popped: false, ...(from ? {} : { note: "the window it came from is closed; it stays where it is" }) }
+    }
+    await chrome.tabs.move(ts.tabId, { windowId: from.id, index: -1 })
+    await chrome.tabs.update(ts.tabId, { active: true }).catch(() => {})
+    ts.popped = null
+    await saveSession(ts)
+    void logSession(ts, "put_back", {})
+    return { popped: false }
+  }
+  const win = await chrome.windows.get(tab.windowId).catch(() => null)
+  const w = Math.max(320, Math.min(width ?? POP_SIZE.width, win?.width ?? 4000))
+  const h = Math.max(240, Math.min(height ?? POP_SIZE.height, win?.height ?? 4000))
+  const alone = (await chrome.tabs.query({ windowId: tab.windowId })).length === 1
+  if (alone || (ts.popped && tab.windowId !== ts.popped.fromWindow)) {
+    // Already in a window of its own: only the size changes.
+    if (width != null || height != null) await chrome.windows.update(tab.windowId, { width: w, height: h, state: "normal" }).catch(() => {})
+    const now = await chrome.windows.get(tab.windowId).catch(() => null)
+    return { popped: true, window: { width: now?.width ?? w, height: now?.height ?? h }, ...(alone && !ts.popped ? { note: "it was already the only tab in its window" } : {}) }
+  }
+  const at = win && win.left != null ? { left: Math.max(0, win.left + win.width - w - 16), top: Math.max(0, win.top + win.height - h - 16) } : {}
+  const made = await chrome.windows.create({ tabId: ts.tabId, focused: false, type: "normal", width: w, height: h, ...at })
+  ts.popped = { fromWindow: tab.windowId, at: Date.now() }
+  await saveSession(ts)
+  void logSession(ts, "popped_out", {})
+  return { popped: true, window: { width: made?.width ?? w, height: made?.height ?? h } }
+}
+
 // The person's reply, sent as the question's result: now, or once the session is back.
 function finishAsk(ts, id, reply) {
   const body = answer(ts.talk, id, reply, Date.now())
@@ -450,7 +490,7 @@ function sendAnswers(ts, answers = ts.talk.done) {
   }
 }
 
-const builtIns = (ts, pin, sessionInfo) => buildBaseTools({ getTabId: tabIdOf(ts), savePendingProfile: savePendingProfile(ts), pinTab: pin, navRefusal: navRefusal(ts), sessionInfo, say: sayOn(ts) })
+const builtIns = (ts, pin, sessionInfo) => buildBaseTools({ getTabId: tabIdOf(ts), savePendingProfile: savePendingProfile(ts), pinTab: pin, navRefusal: navRefusal(ts), sessionInfo, say: sayOn(ts), popOut: popOutOn(ts) })
 
 function baseTools(ts) {
   const getTabId = tabIdOf(ts)
@@ -733,7 +773,7 @@ const savedKey = (tabId) => `${SAVED_PREFIX}${tabId}`
 
 async function saveSession(ts) {
   if (!live(ts)) return
-  const limits = { endsAt: ts.endsAt, allowedOrigins: ts.allowedOrigins, anyOrigin: ts.anyOrigin, navAsk: ts.navAsk, toolsHost: ts.toolsHost, talk: ts.talk }
+  const limits = { endsAt: ts.endsAt, allowedOrigins: ts.allowedOrigins, anyOrigin: ts.anyOrigin, navAsk: ts.navAsk, toolsHost: ts.toolsHost, talk: ts.talk, popped: ts.popped ?? null }
   if (!ts.session) {
     // Still waiting to resume: keep the saved session, with the user's latest
     // timer and sites, and whether they have copied a changed link since.
@@ -793,6 +833,7 @@ async function restoreSession(saved) {
   ts.anyOrigin = !!saved.anyOrigin
   ts.navAsk = saved.navAsk ?? null
   ts.toolsHost = saved.toolsHost ?? null
+  ts.popped = saved.popped ?? null
   ts.talk = { ...newTalk(), ...saved.talk }
   // While it resumes, its link (and any unacknowledged change) stays on show:
   // the relay is holding it.
@@ -1132,6 +1173,8 @@ async function snapshot(tabId) {
     siteLock: ts ? { origins: ts.allowedOrigins, any: ts.anyOrigin } : null,
     paused: tab ? pauseInfo(ts, tab.url) : null,
     navAsk: navAskOf(ts),
+    // In a window of its own (Pop out), and not since moved back by hand.
+    popped: !!(ts?.popped && tab && tab.windowId !== ts.popped.fromWindow),
     talk: ts ? { note: noteOf(ts), ask: askOf(ts), last: ts.talk.messages.at(-1) ?? null, openAsks: ts.talk.asks.map((a) => a.id), thread: (ts.talk.thread ?? []).slice(-60) } : null,
     others,
     max: MAX_SESSIONS,
@@ -1250,6 +1293,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const text = fromPopup(sender) ? msg.text : undefined
         if (!finishAsk(ts, msg.id, { index: msg.index, text })) throw new Error("that question is no longer open")
         sendResponse({ ok: true })
+      } else if (msg?.type === "pop_out") {
+        const ts = await sessionFor(msg, sender)
+        const r = await popOutOn(ts)({ back: msg.back === true })
+        if (r.status) throw new Error(r.body.error.message)
+        sendResponse({ ok: true, ...r })
       } else if (msg?.type === "person_say") {
         const ts = await sessionFor(msg, sender)
         if (!personSays(ts.talk, msg.text, Date.now())) throw new Error("nothing to send")

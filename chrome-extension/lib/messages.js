@@ -32,6 +32,7 @@ export const MESSAGE_SENDERS = {
   dismiss_nav: "either",
   answer: "either",
   person_say: "popup",
+  pop_out: "popup",
   remove_origin: "popup",
   set_any_origin: "popup",
   pill_link: "pill",

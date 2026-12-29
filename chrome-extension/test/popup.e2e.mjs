@@ -479,6 +479,30 @@ try {
     for (const r of [any, locked, off]) if (!r.main || r.sub) throw new Error(`a quick action opened a page: ${JSON.stringify(r)}`)
   })
 
+  await step("pop out: the popup moves the tab into its own window without reloading; Put back returns it", async () => {
+    await tabA.bringToFront()
+    await tabA.evaluate(() => { window.__notReloaded = true })
+    const info = () => env.worker.evaluate(async (url) => { const t = (await chrome.tabs.query({})).find((x) => x.url === url); return { id: t.id, windowId: t.windowId, inWindow: (await chrome.tabs.query({ windowId: t.windowId })).length } }, tabA.url())
+    const before = await info()
+    let p = await openPopup(env)
+    const row = () => p.page.evaluate(() => { const r = document.querySelector("#row-window"); return { shown: !!r?.getClientRects().length, label: document.querySelector("#row-window-label")?.textContent, value: document.querySelector("#row-window-value")?.textContent } })
+    const r1 = await row()
+    if (!r1.shown || r1.label !== "Pop out") throw new Error(JSON.stringify(r1))
+    await p.page.click("#row-window").catch(() => {})  // the popup may close as the tab leaves its window
+    const out = await waitFor(async () => { const i = await info(); return i.windowId !== before.windowId && i.inWindow === 1 && i }, 5000, "the tab in its own window")
+    if (await tabA.evaluate(() => window.__notReloaded) !== true) throw new Error("the tab reloaded")
+    await p.close()
+    // The popup over the popped tab offers Put back.
+    await env.worker.evaluate((id) => chrome.windows.update(id, { focused: true }), out.windowId)
+    p = await openPopup(env)
+    const r2 = await row()
+    if (r2.label !== "Put back" || r2.value !== "In its own window") throw new Error(JSON.stringify(r2))
+    await p.page.click("#row-window").catch(() => {})
+    await waitFor(async () => (await info()).windowId === before.windowId, 5000, "back in its window")
+    if (await tabA.evaluate(() => window.__notReloaded) !== true) throw new Error("the tab reloaded on the way back")
+    await p.close()
+  })
+
   await step("messages: what you send shows in full, then the whole conversation on the Messages page, with who said what and whether the AI has it", async () => {
     const call = (path, body) => fetch(linkA.replace(/agents\.md$/, path.slice(1)), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).then((r) => r.json())
     await call("/say", { text: "Found three trains. Which day?", by: "Claude" })

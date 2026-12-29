@@ -209,7 +209,7 @@ async function execInPage(getTarget, fn, args) {
 // profiles can't reuse these; registry/src/rules.ts BASE_TOOL_PATHS mirrors
 // this list (test/profiles.unit.mjs checks both).
 export const BASE_TOOL_PATHS = new Set([
-  "/say",
+  "/say", "/pop_out",
   "/eval", "/page_info", "/dom_query", "/click", "/fill", "/set_files", "/wait_for", "/navigate", "/scroll",
   "/get_text", "/get_html", "/screenshot", "/save_site_profile",
   "/registry_search", "/registry_get", "/registry_submit",
@@ -222,7 +222,7 @@ export const BASE_TOOL_PATHS = new Set([
 // an error with the 403 `response`; navRefusal(url) → that response for a
 // /navigate target outside the allowed sites, or null. sessionInfo() → extra
 // /page_info fields. say(text, name | null, { options } | null) shows a message or question in the bar → the reply.
-export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusal, sessionInfo, say }) {
+export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusal, sessionInfo, say, popOut }) {
   const target = pageTarget(getTabId, pinTab)
   return [
     // ── 1. The escape hatch: raw eval ────────────────────────────────
@@ -841,6 +841,25 @@ export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusa
         return say(text, cleanName(args.by), options.length || args.wait === true ? { options } : null)
       },
     },
+
+    // Safari has no windows to move a tab into.
+    ...(SAFARI ? [] : [{
+      path: "/pop_out",
+      description: "Move this tab into its own small window at the edge of the screen, without reloading, so the page keeps running (rendering, timers, video) while the person uses other tabs. For long work in the page; you may do it on your own when `on_screen` is false and the person is away. `width` and `height` size the window (the page's viewport changes with it). `{\"back\": true}` puts the tab back where it was. The person can do both from the extension. Result: { popped, window: { width, height } }.",
+      input_schema: {
+        type: "object",
+        properties: {
+          width: { type: "integer", minimum: 320, description: "Window width in px (default 520)." },
+          height: { type: "integer", minimum: 240, description: "Window height in px (default 420)." },
+          back: { type: "boolean", default: false, description: "Put the tab back in the window it came from." },
+        },
+      },
+      handler: async ({ body }) => {
+        const args = parseBody(body) ?? {}
+        for (const k of ["width", "height"]) if (args[k] != null && !Number.isInteger(args[k])) return bad(`${k} must be a whole number of px`)
+        return popOut({ width: args.width, height: args.height, back: args.back === true })
+      },
+    }]),
 
     // ── 12. Save profile (pending until the user keeps it) ──────────
     {

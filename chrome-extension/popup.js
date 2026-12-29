@@ -82,6 +82,7 @@ const pendingElsewhere = $("#pending-elsewhere")
 const rowTimer = $("#row-timer"), rowTimerValue = $("#row-timer-value")
 const rowSites = $("#row-sites"), rowSitesValue = $("#row-sites-value")
 const rowOthers = $("#row-others"), rowOthersValue = $("#row-others-value")
+const rowWindow = $("#row-window"), rowWindowLabel = $("#row-window-label"), rowWindowValue = $("#row-window-value")
 const rowActivityValue = $("#row-activity-value")
 const quickTimer = $("#quick-timer"), quickSites = $("#quick-sites")
 const pendingOtherHead = $("#pending-other-head")
@@ -335,6 +336,11 @@ async function render() {
   copyLabel.dataset.text = active ? "Copy link" : "Copy connection link"
   if (!copyBtn.classList.contains("copied")) copyLabel.textContent = copyLabel.dataset.text
   void setHero(active ? "connected" : bound || connecting ? "waiting" : "idle")
+  // Pop out: the tab in its own small window keeps running behind the others (Chrome only).
+  rowWindow.hidden = SAFARI || !bound || connecting
+  rowWindowLabel.textContent = snap.popped ? "Put back" : "Pop out"
+  rowWindowValue.textContent = snap.popped ? "In its own window" : "Keeps running in its own window"
+  rowWindow.dataset.popped = snap.popped ? "1" : ""
   rowOthers.hidden = !snap.others.length
   rowOthersValue.textContent = String(snap.others.length)
   renderEvents(snap.events)
@@ -948,6 +954,15 @@ saveRegistry.addEventListener("click", async () => {
 
 // A render that throws must not leave a half-drawn popup without saying so.
 const refresh = () => render().catch((e) => setError(`Couldn't show this tab: ${e?.message ?? e}`))
+
+rowWindow.addEventListener("click", async () => {
+  rowWindow.disabled = true
+  try {
+    const res = await send({ type: "pop_out", back: rowWindow.dataset.popped === "1" })
+    if (!res?.ok) setError(res?.error ?? "Couldn't move the tab")
+    await refresh()
+  } finally { rowWindow.disabled = false }
+})
 refresh()
 loadSettings()
 setInterval(refresh, 1000)
