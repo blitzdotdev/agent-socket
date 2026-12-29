@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Extension bar**: its status light is now the Agent Socket mark (the socket with its two holes), still in the state's colour.
+
 - **Privacy policy**: a section on the iPhone and iPad app's "This iPhone" (what it can send and when, that results of calls waiting for the user's Allow are kept like other long calls' results, what stays on the device, the Lock Screen Live Activity).
 
 ## 0.8.0

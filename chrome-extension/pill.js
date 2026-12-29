@@ -25,12 +25,13 @@
       font: 12px/1.2 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-variant-numeric: tabular-nums; box-shadow: 0 2px 10px rgba(0,0,0,.35);
       cursor: grab; user-select: none; touch-action: none; }
     .pill.dragging { cursor: grabbing; }
-    .dot { width: 8px; height: 8px; border-radius: 50%; background: #f06; flex: none; }
+    /* The status light is the Agent Socket mark: the socket with its two holes, in the state's colour. */
+    .dot { width: 14px; height: 14px; flex: none; color: #f06; display: block; }
     button { font: inherit; font-weight: 600; color: #fff; background: #f06; border: 0; border-radius: 999px; padding: 4px 10px; cursor: pointer; }
     button[hidden] { display: none; }
     button:disabled { opacity: .6; cursor: default; }
     .pill.changed { border-color: #fb4; box-shadow: 0 0 0 3px rgba(255,187,68,.35), 0 2px 10px rgba(0,0,0,.35); }
-    .pill.changed .dot { background: #fb4; }
+    .pill.changed .dot { color: #fb4; }
     .pill.changed .text { font-weight: 600; }
     button.copy { color: #16161a; background: #fb4; }
     .left[hidden] { display: none; }
@@ -48,10 +49,10 @@
     .pill.touch.saying .left { display: none; }
     .left.soon { color: #ff5c5c; font-weight: 700; }
     .pill.paused { border-color: #8c9cff; }
-    .pill.paused .dot { background: #8c9cff; }
+    .pill.paused .dot { color: #8c9cff; }
     button.allow { color: #16161a; background: #8c9cff; }
     .pill.asking { border-color: #8c9cff; }
-    .pill.asking .dot { background: #8c9cff; }
+    .pill.asking .dot { color: #8c9cff; }
     /* One width whatever the text, so Stop stays where it is. */
     .pill.touch { width: min(calc(100vw - 24px), 420px); box-sizing: border-box; font-size: 14px; padding: 6px 6px 6px 12px; bottom: calc(12px + env(safe-area-inset-bottom, 0px)); }
     .pill.touch button { padding: 9px 14px; flex: none; max-width: 45vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -62,7 +63,7 @@
     .pill.touch:is(.paused, .asking, .changed) .text { flex: 1 1 calc(100% - 24px); overflow-wrap: anywhere; }
     .pill.touch :is(button.allow, button.copy) { flex: 1 1 auto; max-width: none; min-width: 0; }
     button.no { color: #f2f2f5; background: transparent; box-shadow: inset 0 0 0 1px #4a4a55; }
-  </style><div class="pill" role="status"><span class="say" hidden><b>AI</b><b>:</b> <span></span></span><span class="opts" hidden></span><span class="dot"></span><span class="text">AI has access to this tab</span><span class="left" hidden></span><button type="button" class="copy" data-action="copy" hidden>Copy link</button><button type="button" class="allow" data-action="allow" hidden>Allow</button><button type="button" class="no" data-action="no" hidden>No</button><button type="button" class="no" data-action="reply" hidden>Reply</button><button type="button" data-action="stop">Stop</button></div>`
+  </style><div class="pill" role="status"><span class="say" hidden><b>AI</b><b>:</b> <span></span></span><span class="opts" hidden></span><svg class="dot" viewBox="0 0 24 24" aria-hidden="true"><title>Agent Socket</title><rect width="24" height="24" rx="7" fill="currentColor"/><circle cx="7.3" cy="12" r="2.88" fill="#16161a"/><circle cx="16.7" cy="12" r="2.88" fill="#16161a"/></svg><span class="text">AI has access to this tab</span><span class="left" hidden></span><button type="button" class="copy" data-action="copy" hidden>Copy link</button><button type="button" class="allow" data-action="allow" hidden>Allow</button><button type="button" class="no" data-action="no" hidden>No</button><button type="button" class="no" data-action="reply" hidden>Reply</button><button type="button" data-action="stop">Stop</button></div>`
   const pill = root.querySelector(".pill")
   const text = root.querySelector(".text")
   const say = root.querySelector(".say")
