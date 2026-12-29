@@ -24,7 +24,7 @@ import { closedFrames, frameList, takeFrame, withFrame } from "./lib/frames.js"
 import { noteShows, takeNote, withNote } from "./lib/notes.js"
 import { ANSWERS_KEPT, ASKS_MAX, aiAsks, aiSays, answer, canCarry, newTalk, openTasks, personSays, riding, withMessages } from "./lib/talk.js"
 import { pageForbidsCode } from "./lib/page-code.js"
-import { notificationId, parseNotificationId, sessionKey, sessionOfNotification } from "./lib/notify-ids.js"
+import { notificationId, notificationLive, parseNotificationId, sessionKey, sessionOfNotification } from "./lib/notify-ids.js"
 import { STORE } from "./lib/target.js"
 import { IOS, NO_ACCESS, PRODUCT, SAFARI, canReach } from "./lib/platform.js"
 
@@ -444,14 +444,14 @@ async function showNotification(ts, tab, text, by, ask = null) {
   }).catch(() => {})
 }
 // Clears a session's notifications: one question's once it's answered; with no
-// session, every one whose session has ended.
+// session, every one whose session has ended or whose question is gone.
 async function clearNotifications(ts, askId) {
   if (!chrome.notifications) return
   const all = await chrome.notifications.getAll().catch(() => ({}))
   for (const nid of Object.keys(all ?? {})) {
     const n = parseNotificationId(nid)
     if (!n) continue
-    const gone = ts ? sessionKey(ts) === n.key && n.askId === askId : !sessionOfNotification(nid, sessions.values())
+    const gone = ts ? sessionKey(ts) === n.key && n.askId === askId : !notificationLive(nid, [...sessions.values()])
     if (gone) void chrome.notifications.clear(nid).catch(() => {})
   }
 }
@@ -1032,6 +1032,7 @@ async function doConnect(ts, saved) {
         if (s !== ts.session) return
         if (sessionId !== priorSessionId) {
           ts.talk = newTalk()  // its questions went with the old session
+          void clearNotifications(null)  // and their notifications
           logEvent(reason === "replaced" ? "replaced" : reason === "no_resume_secret" ? "no_resume" : "resume_refused", { code: closeCode, sessionId: priorSessionId, offlineMs, tab: ts.tabId })
           logEvent("new_session", { sessionId, tab: ts.tabId })
         } else {
@@ -1069,6 +1070,7 @@ async function doConnect(ts, saved) {
       logEvent("resume_refused", { code: 4401, sessionId: resume.sessionId, afterRestart: true, tab: ts.tabId })
       logEvent("new_session", { sessionId: s.sessionId, tab: ts.tabId })
       ts.talk = newTalk()
+      void clearNotifications(null)  // and their notifications
     } else {
       logEvent("connected", { sessionId: s.sessionId, tab: ts.tabId })
       void logSession(ts, "connected", { session: s.sessionId, host })

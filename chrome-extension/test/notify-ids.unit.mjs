@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { notificationId, parseNotificationId, sessionKey, sessionOfNotification } from "../lib/notify-ids.js"
+import { notificationId, notificationLive, parseNotificationId, sessionKey, sessionOfNotification } from "../lib/notify-ids.js"
 
 const ts = { tabId: 7, sessionIds: ["s1"], session: { sessionId: "s1" } }
 const other = { tabId: 9, sessionIds: ["s2"] }
@@ -20,5 +20,14 @@ assert.equal(sessionOfNotification(ask, [other, ts]), ts)
 assert.equal(sessionOfNotification(msg, [other, ts]).tabId, 12)
 // The session ended: no one.
 assert.equal(sessionOfNotification(ask, [other]), null)
+
+// Live: the session is there and, for a question, the question is still open.
+ts.talk = { asks: [{ id: "say_abc" }] }
+assert.equal(notificationLive(ask, [ts]), true)
+assert.equal(notificationLive(msg, [ts]), true)
+ts.talk = { asks: [] }  // answered, or a refused resume started the talk afresh
+assert.equal(notificationLive(ask, [ts]), false)
+assert.equal(notificationLive(msg, [ts]), true)
+assert.equal(notificationLive(msg, []), false)
 
 console.log("notify-ids: ok")

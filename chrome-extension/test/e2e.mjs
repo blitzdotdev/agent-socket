@@ -890,8 +890,14 @@ async function main() {
     await step("refused resume: pill, NEW badge and popup banner show the new link", async () => {
       await testPage.bringToFront()
       const before = (await swState()).url
+      // A question's notification goes with the question when the relay refuses the resume.
+      const nq = await fetch(`${before.replace(/\/agents\.md.*$/, "")}/notify`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "Still there?", options: ["Yes", "No"] }) })
+      if (nq.status !== 202) throw new Error(`notify: ${nq.status} ${await nq.text()}`)
+      const askNotes = async () => Object.keys(await popupPage.evaluate(() => chrome.notifications.getAll())).filter((n) => /^as\|[^|]+\|say_/.test(n))
+      await waitFor(async () => (await askNotes()).length > 0)
       changedUrl = await endSession(before)
       await assertChangedUi(changedUrl)
+      await waitFor(async () => (await askNotes()).length === 0, 3000)
       const r = await fetch(`${before.replace(/\/agents\.md.*$/, "")}/page_info`, { method: "POST", body: "{}" })
       const j = await r.json()
       if (r.status !== 503 || j.error?.code !== "app_offline" || !/ask the user to reconnect/.test(j.error.message)) throw new Error(`old link: ${r.status} ${JSON.stringify(j)}`)

@@ -23,3 +23,11 @@ export function sessionOfNotification(nid, sessions) {
   for (const ts of sessions) if (sessionKey(ts) === n.key) return ts
   return null
 }
+
+/** Whether a notification still means something: its session is live and, for a
+ *  question, the question is still open (a refused resume starts the talk afresh). */
+export function notificationLive(nid, sessions) {
+  const ts = sessionOfNotification(nid, sessions)
+  const askId = parseNotificationId(nid)?.askId
+  return !!ts && (!askId || !!ts.talk?.asks?.some((a) => a.id === askId))
+}
