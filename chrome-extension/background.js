@@ -24,6 +24,7 @@ import { closedFrames, frameList, takeFrame, withFrame } from "./lib/frames.js"
 import { noteShows, takeNote, withNote } from "./lib/notes.js"
 import { ANSWERS_KEPT, ASKS_MAX, aiAsks, aiSays, answer, canCarry, newTalk, openTasks, personSays, riding, withMessages } from "./lib/talk.js"
 import { pageForbidsCode } from "./lib/page-code.js"
+import { notificationId, notificationLive, parseNotificationId, sessionKey, sessionOfNotification } from "./lib/notify-ids.js"
 import { STORE } from "./lib/target.js"
 import { IOS, NO_ACCESS, PRODUCT, SAFARI, canReach } from "./lib/platform.js"
 
@@ -406,14 +407,17 @@ async function guarded(ts, t, ctx, call) {
 // /say: a message by itself, or a question (with options, or a typed reply)
 // whose answer comes as the task's result. On a site the user hasn't allowed,
 // the bar only says that the AI is paused.
-const sayOn = (ts) => async (text, by, question) => {
+// /notify is the same, and it also shows a system notification.
+const sayOn = (ts) => async (text, by, question, { notify = false } = {}) => {
   const tab = await chrome.tabs.get(ts.tabId).catch(() => null)
   if (!tab || pauseInfo(ts, tab.url)) return { shown: false, reason: "the tab is on a site the user hasn't allowed" }
+  if (notify && !(await notificationsOn())) return { status: 409, body: { error: { code: "notifications_off", message: "The person hasn't turned on notifications in the extension (Settings → Let the AI send notifications). Use /say, or write in the chat." } } }
   if (!question) {
     showNote(ts, text, by, true)
     aiSays(ts.talk, text, by, Date.now())
     await saveSession(ts)
-    return { shown: true, text }
+    if (notify) await showNotification(ts, tab, text, by)
+    return { shown: true, text, ...(notify ? { notified: true } : {}) }
   }
   if (ts.talk.asks.length >= ASKS_MAX) return { status: 429, body: { error: { code: "too_many_questions", message: `${ASKS_MAX} questions are already waiting for the person.` } } }
   const id = `say_${crypto.randomUUID()}`
@@ -421,6 +425,7 @@ const sayOn = (ts) => async (text, by, question) => {
   aiAsks(ts.talk, id, text, by, question.options, Date.now())
   await saveSession(ts)
   redrawPill(ts)
+  if (notify) await showNotification(ts, tab, text, by, { id, options: question.options })
   return { status: 202, taskId: id }
 }
 
@@ -464,10 +469,73 @@ const popOutOn = (ts) => async ({ width, height, back = false } = {}) => {
   return { popped: true, window: { width: made?.width ?? w, height: made?.height ?? h } }
 }
 
+// ── system notifications (/notify; Chrome only, an optional permission) ──
+const notificationsOn = () => chrome.notifications ? chrome.permissions.contains({ permissions: ["notifications"] }).catch(() => false) : Promise.resolve(false)
+async function showNotification(ts, tab, text, by, ask = null) {
+  // One or two answers fit as buttons; more need the page (a click opens it).
+  const buttons = ask?.options?.length && ask.options.length <= 2 ? ask.options.map((title) => ({ title })) : undefined
+  const site = originLabel(originOf(tab.url) ?? "") || "this tab"
+  const nid = notificationId(sessionKey(ts), ask?.id)
+  // Answered (or the session ended) while the question was being saved: nothing to show.
+  const live = () => notificationLive(nid, [...sessions.values()])
+  if (!live()) return
+  await chrome.notifications.create(nid, {
+    type: "basic", iconUrl: "icons/icon-128.png",
+    title: `${by || "AI"} · ${site}`, message: text,
+    contextMessage: !ask ? "Agent Socket" : buttons ? "Agent Socket · answer here or in the tab" : "Agent Socket · click to answer in the tab",
+    ...(buttons ? { buttons } : {}),
+    requireInteraction: !!ask, priority: ask ? 2 : 1,
+  }).catch(() => {})
+  // …or while it was being created: the clean-up ran before it existed.
+  if (!live()) void chrome.notifications.clear(nid).catch(() => {})
+}
+// Clears a session's notifications: one question's once it's answered; with no
+// session, every one whose session has ended or whose question is gone.
+async function clearNotifications(ts, askId) {
+  if (!chrome.notifications) return
+  const all = await chrome.notifications.getAll().catch(() => ({}))
+  for (const nid of Object.keys(all ?? {})) {
+    const n = parseNotificationId(nid)
+    if (!n) continue
+    const gone = ts ? sessionKey(ts) === n.key && n.askId === askId : !notificationLive(nid, [...sessions.values()])
+    if (gone) void chrome.notifications.clear(nid).catch(() => {})
+  }
+}
+async function focusTab(tabId) {
+  const tab = await chrome.tabs.update(tabId, { active: true }).catch(() => null)
+  if (tab) await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {})
+}
+// Chrome gives the worker chrome.notifications only once the permission is
+// granted: the handlers go on at startup if it is, and when it is granted.
+let notificationHandlers = false
+function addNotificationHandlers() {
+  if (notificationHandlers || !chrome.notifications) return
+  notificationHandlers = true
+  chrome.notifications.onClicked.addListener(async (nid) => {
+    if (!parseNotificationId(nid)) return
+    void chrome.notifications.clear(nid).catch(() => {})
+    await restored
+    const ts = sessionOfNotification(nid, sessions.values())
+    if (ts) void focusTab(ts.tabId)
+  })
+  chrome.notifications.onButtonClicked.addListener(async (nid, index) => {
+    const n = parseNotificationId(nid)
+    if (!n?.askId) return
+    void chrome.notifications.clear(nid).catch(() => {})
+    await restored
+    const ts = sessionOfNotification(nid, sessions.values())
+    // Answered already: show the tab instead.
+    if (ts && !finishAsk(ts, n.askId, { index })) void focusTab(ts.tabId)
+  })
+}
+addNotificationHandlers()
+chrome.permissions.onAdded.addListener(() => addNotificationHandlers())
+
 // The person's reply, sent as the question's result: now, or once the session is back.
 function finishAsk(ts, id, reply) {
   const body = answer(ts.talk, id, reply, Date.now())
   if (!body) return false
+  void clearNotifications(ts, id)
   ts.talk.done = [...ts.talk.done, { id, body }].slice(-ANSWERS_KEPT)
   sendAnswers(ts, [ts.talk.done.at(-1)])
   void logPersonSaid(ts, body.answer)
@@ -614,6 +682,8 @@ async function updateBadge(ts) {
   await chrome.action.setBadgeBackgroundColor?.({ tabId, color: changed ? "#fb4" : "#f06" })?.catch(() => {})
   await chrome.action.setBadgeTextColor?.({ tabId, color: changed ? "#000" : "#fff" })?.catch(() => {})
   await chrome.action.setTitle({ tabId, title: changed ? "Agent Socket: your link changed. Click to copy the new one." : "Agent Socket" }).catch(() => {})
+  // Chrome unloads background tabs to save memory: never the one the AI is working in.
+  await chrome.tabs.update(tabId, { autoDiscardable: false }).catch(() => {})
 }
 
 // Badge updates for a tab run one at a time, and each re-checks the session
@@ -647,11 +717,14 @@ function showIndicator(ts) {
 
 function hideIndicator(tabId) {
   void chrome.tabs.sendMessage(tabId, { type: "as_pill_remove" }).catch(() => {})
+  // The session is out of the map by now: clear what no live session owns.
+  void clearNotifications(null)
   return queueBadge(tabId, async () => {
     if (sessions.has(tabId)) return  // a new session on the tab took over
     await chrome.action.setIcon({ tabId, path: ICON_OFF }).catch(() => {})
     await chrome.action.setBadgeText({ tabId, text: "" }).catch(() => {})
     await chrome.action.setTitle({ tabId, title: "Agent Socket" }).catch(() => {})
+    await chrome.tabs.update(tabId, { autoDiscardable: true }).catch(() => {})
   })
 }
 
@@ -806,6 +879,8 @@ const restored = (async () => {
   const all = await chrome.storage.session.get(null).catch(() => ({}))
   const saved = Object.entries(all).filter(([k]) => k.startsWith(SAVED_PREFIX)).map(([, v]) => v)
   await Promise.all(saved.map((v) => restoreSession(v).catch(() => endHeld(v))))
+  // A tab that closed while the worker was stopped leaves no session to clear its notifications.
+  await clearNotifications(null)
 })().catch(() => {})
 
 // A saved session we won't resume: the relay is holding it, so end it there
@@ -1011,6 +1086,7 @@ async function doConnect(ts, saved) {
         if (s !== ts.session) return
         if (sessionId !== priorSessionId) {
           ts.talk = newTalk()  // its questions went with the old session
+          void clearNotifications(null)  // and their notifications
           logEvent(reason === "replaced" ? "replaced" : reason === "no_resume_secret" ? "no_resume" : "resume_refused", { code: closeCode, sessionId: priorSessionId, offlineMs, tab: ts.tabId })
           logEvent("new_session", { sessionId, tab: ts.tabId })
         } else {
@@ -1048,6 +1124,7 @@ async function doConnect(ts, saved) {
       logEvent("resume_refused", { code: 4401, sessionId: resume.sessionId, afterRestart: true, tab: ts.tabId })
       logEvent("new_session", { sessionId: s.sessionId, tab: ts.tabId })
       ts.talk = newTalk()
+      void clearNotifications(null)  // and their notifications
     } else {
       logEvent("connected", { sessionId: s.sessionId, tab: ts.tabId })
       void logSession(ts, "connected", { session: s.sessionId, host })

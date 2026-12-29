@@ -66,6 +66,7 @@ const sitesList = $("#sites-list")
 const anySite = $("#any-site")
 const lengthSelect = $("#length-select")
 const anyDefault = $("#any-default")
+const notifyOn = $("#notify-on")
 const activityList = $("#activity-list")
 const activityLabel = $("#activity-label")
 const openActivity = $("#open-activity")
@@ -764,6 +765,9 @@ async function loadSettings() {
   lengthSelect.replaceChildren(...[...TIMER_CHOICES, 0].map((m) => el("option", { value: String(m), text: lengthLabel(m) + (m === DEFAULT_SESSION_MINUTES ? " (default)" : "") })))
   lengthSelect.value = String(sessionMinutes(stored.session_minutes))
   anyDefault.checked = stored.default_any_site === true
+  // An optional permission, asked for when it's turned on (Safari has no notifications for extensions).
+  $("#notify-row").hidden = SAFARI || !chrome.permissions
+  notifyOn.checked = !SAFARI && await chrome.permissions.contains({ permissions: ["notifications"] }).catch(() => false)
   activityLevel.replaceChildren(...Object.entries(LEVELS).map(([v, label]) => el("option", { value: v, text: label })))
   activityLevel.value = levelOf(stored.activity_level)
 }
@@ -776,6 +780,13 @@ showAppearance()
 
 lengthSelect.addEventListener("change", () => chrome.storage.local.set({ session_minutes: Number(lengthSelect.value) }))
 anyDefault.addEventListener("change", () => chrome.storage.local.set({ default_any_site: anyDefault.checked }))
+notifyOn.addEventListener("change", async () => {
+  const want = notifyOn.checked
+  const ok = want
+    ? await chrome.permissions.request({ permissions: ["notifications"] }).catch(() => false)
+    : await chrome.permissions.remove({ permissions: ["notifications"] }).catch(() => false)
+  notifyOn.checked = want ? ok : !ok
+})
 activityLevel.addEventListener("change", () => chrome.storage.local.set({ activity_level: activityLevel.value }))
 saveCopyPrefixBtn.addEventListener("click", async () => {
   copyPrefixInput.value = copyPrefixInput.value.replace(/\s+/g, " ").trim().slice(0, COPY_PREFIX_MAX)

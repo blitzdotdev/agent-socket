@@ -132,6 +132,8 @@ jobs:
         with:
           chrome-version: stable
       - run: npm ci
+      # Chrome's permission prompt (the notifications switch) is answered from the keyboard.
+      - run: sudo apt-get install -y xdotool
       - name: Set up .dev.vars
         run: cp relay/.dev.vars.example relay/.dev.vars
       # The toolbar popup only opens in a headed browser, so this runs under xvfb.

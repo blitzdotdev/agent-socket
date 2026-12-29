@@ -209,7 +209,7 @@ async function execInPage(getTarget, fn, args) {
 // profiles can't reuse these; registry/src/rules.ts BASE_TOOL_PATHS mirrors
 // this list (test/profiles.unit.mjs checks both).
 export const BASE_TOOL_PATHS = new Set([
-  "/say", "/pop_out",
+  "/say", "/notify", "/pop_out",
   "/eval", "/page_info", "/dom_query", "/click", "/fill", "/set_files", "/wait_for", "/navigate", "/scroll",
   "/get_text", "/get_html", "/screenshot", "/save_site_profile",
   "/registry_search", "/registry_get", "/registry_submit",
@@ -221,7 +221,7 @@ export const BASE_TOOL_PATHS = new Set([
 // pinTab(tabId) → injection target for the tab's current document, or throws
 // an error with the 403 `response`; navRefusal(url) → that response for a
 // /navigate target outside the allowed sites, or null. sessionInfo() → extra
-// /page_info fields. say(text, name | null, { options } | null) shows a message or question in the bar → the reply.
+// /page_info fields. say(text, name | null, { options } | null, { notify }?) shows a message or question in the bar (and, with notify, as a system notification) → the reply.
 export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusal, sessionInfo, say, popOut }) {
   const target = pageTarget(getTabId, pinTab)
   return [
@@ -841,6 +841,28 @@ export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusa
         return say(text, cleanName(args.by), options.length || args.wait === true ? { options } : null)
       },
     },
+    // Safari web extensions have no notifications API.
+    ...(SAFARI ? [] : [{
+      path: "/notify",
+      description: `Like /say, and it also shows a system notification, so the person sees it when they're away from the tab or in another app: that you're done, stuck, or need them. Clicking it brings the tab forward; with \`options\` (one or two fit as buttons) they can answer from the notification. Off until the person turns on notifications in the extension: then it answers 409 \`notifications_off\` and shows nothing, so use /say or write in the chat. At most ${NOTE_MAX} characters, no secrets.`,
+      input_schema: {
+        type: "object", required: ["text"],
+        properties: {
+          text: { type: "string", maxLength: NOTE_MAX },
+          options: { type: "array", minItems: 2, maxItems: OPTIONS_MAX, items: { type: "string", maxLength: OPTION_MAX }, description: "Makes it a question with these buttons. They can still type something else." },
+          wait: { type: "boolean", default: false, description: "Wait for a typed answer (options wait by themselves)." },
+          by: NAME_SCHEMA,
+        },
+      },
+      handler: async ({ body }) => {
+        const args = parseBody(body)
+        const text = cleanNote(args?.text)
+        if (!text) return bad("expected { text: string }")
+        const { options, error } = cleanOptions(args.options)
+        if (error) return bad(error)
+        return say(text, cleanName(args.by), options.length || args.wait === true ? { options } : null, { notify: true })
+      },
+    }]),
 
     // Safari has no windows to move a tab into.
     ...(SAFARI ? [] : [{

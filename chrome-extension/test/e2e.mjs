@@ -267,7 +267,7 @@ async function main() {
     await waitForRelay()
     console.log("[setup] relay ready")
 
-    const launch = await launchChrome(extDir = testExtensionDir())
+    const launch = await launchChrome(extDir = testExtensionDir(undefined, undefined, { grant: ["notifications"] }))
     browser = launch.browser; userDataDir = launch.userDataDir
     const extId = await waitForExtensionId(browser)
     console.log(`[setup] extension id: ${extId}`)
@@ -357,7 +357,7 @@ async function main() {
       if (!/registry_search[\s\S]*save_site_profile[\s\S]*Keep[\s\S]*registry_submit/.test(t)) throw new Error("missing workflow")
     })
 
-    const BASE_PATHS = ["/say", "/pop_out", "/eval", "/page_info", "/dom_query", "/click", "/fill", "/set_files", "/wait_for", "/navigate", "/scroll",
+    const BASE_PATHS = ["/say", "/notify", "/pop_out", "/eval", "/page_info", "/dom_query", "/click", "/fill", "/set_files", "/wait_for", "/navigate", "/scroll",
       "/get_text", "/get_html", "/screenshot", "/save_site_profile", "/registry_search", "/registry_get", "/registry_submit"]
     const toolPaths = async (base) => (await (await fetch(`${base}/tools.json`)).json()).tools.map((t) => t.path)
     const sameSet = (a, b) => [...a].sort().join(",") === [...b].sort().join(",")
@@ -787,6 +787,9 @@ async function main() {
       await other.goto(`${staticSrv.url}/test-page.html?other`, { waitUntil: "load" })
       const otherId = await popupPage.evaluate(async () => (await chrome.tabs.query({})).find((t) => t.url?.endsWith("?other"))?.id)
       if (await badge(otherId) !== "") throw new Error("badge on unbound tab")
+      const discardable = (id) => popupPage.evaluate(async (id) => (await chrome.tabs.get(id)).autoDiscardable, id)
+      if (await discardable(boundTabId) !== false) throw new Error("connected tab can still be discarded")
+      if (await discardable(otherId) !== true) throw new Error("unbound tab made undiscardable")
       if (!(await hasPill(testPage))) throw new Error("no pill on bound tab")
       if (await hasPill(other)) throw new Error("pill on unbound tab")
       await waitFor(async () => {
@@ -887,8 +890,14 @@ async function main() {
     await step("refused resume: pill, NEW badge and popup banner show the new link", async () => {
       await testPage.bringToFront()
       const before = (await swState()).url
+      // A question's notification goes with the question when the relay refuses the resume.
+      const nq = await fetch(`${before.replace(/\/agents\.md.*$/, "")}/notify`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "Still there?", options: ["Yes", "No"] }) })
+      if (nq.status !== 202) throw new Error(`notify: ${nq.status} ${await nq.text()}`)
+      const askNotes = async () => Object.keys(await popupPage.evaluate(() => chrome.notifications.getAll())).filter((n) => /^as\|[^|]+\|say_/.test(n))
+      await waitFor(async () => (await askNotes()).length > 0)
       changedUrl = await endSession(before)
       await assertChangedUi(changedUrl)
+      await waitFor(async () => (await askNotes()).length === 0, 3000)
       const r = await fetch(`${before.replace(/\/agents\.md.*$/, "")}/page_info`, { method: "POST", body: "{}" })
       const j = await r.json()
       if (r.status !== 503 || j.error?.code !== "app_offline" || !/ask the user to reconnect/.test(j.error.message)) throw new Error(`old link: ${r.status} ${JSON.stringify(j)}`)
@@ -1519,13 +1528,20 @@ async function main() {
         await waitFor(async () => (await popupState()).soon)
         await shotPill("pill-last-minute")
         await shotPopup("popup-last-minute")
+        const keyOf = (await swState()).sessionIds[0]
+        const n = await fetch(`${base}/notify`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "Still on it" }) })
+        if (n.status !== 200) throw new Error(`notify: ${n.status} ${await n.text()}`)
+        const notesOfTab = async () => Object.keys(await popupPage.evaluate(() => chrome.notifications.getAll())).filter((n) => n.startsWith(`as|${keyOf}|`))
+        await waitFor(async () => (await notesOfTab()).length > 0)
         await waitFor(async () => (await swState()).status.status === "closed", 20000)
+        await waitFor(async () => (await notesOfTab()).length === 0, 3000)
         const snap = await swState()
         if (!/timer/.test(snap.status.reason) || snap.boundTab || snap.endsAt !== null) throw new Error(JSON.stringify(snap.status))
         if (!snap.events.some((e) => e.type === "expired")) throw new Error("no expired event")
         await waitFor(async () => eventsOf(await actEntries(), "expired").some((e) => e.session === sid(r.url)))
         await waitFor(async () => !(await hasPill(testPage)))
         if (!(await waitFor(async () => (await badge(boundTabId)) === "", 3000).then(() => true, () => false))) throw new Error("badge still set")
+        if (!(await waitFor(async () => (await popupPage.evaluate(async (id) => (await chrome.tabs.get(id)).autoDiscardable, boundTabId)) === true, 3000).then(() => true, () => false))) throw new Error("ended tab still undiscardable")
         if (await agentStatus(base) === 200) throw new Error("agent URL still works after expiry")
         // Ended, not held: a held session still serves its agents.md.
         await waitFor(async () => (await fetch(`${base}/agents.md`)).status === 503)
@@ -2071,6 +2087,47 @@ async function main() {
       if (await testPage.evaluate(() => window.__notReloaded) !== true) throw new Error("the tab reloaded on the way back")
       if ((await snapOf(tabA)).popped !== false) throw new Error("still marked popped")
       await testPage.bringToFront()
+    })
+
+    await step("/notify: a system notification for a message and for a question; the answer clears it", async () => {
+      const base = baseOf((await snapOf(tabA)).url)
+      const notes = async () => Object.keys(await popupPage.evaluate(() => chrome.notifications.getAll()))
+      const key = (await snapOf(tabA)).sessionIds[0]  // a notification names its session, not its tab (tabs get replaced)
+      const done = await callAt(base, "/notify", { text: "All done", by: "Claude" })
+      if (done.status !== 200 || done.json?.notified !== true) throw new Error(JSON.stringify(done))
+      await waitFor(async () => (await notes()).some((n) => n.startsWith(`as|${key}|-|`)))
+      await waitFor(async () => (await barSays(testPage)) === "Claude: All done")
+      const q = await callAt(base, "/notify", { text: "Ship it?", options: ["Yes", "No"], by: "Claude" })
+      if (q.status !== 202) throw new Error(JSON.stringify(q))
+      const id = (await snapOf(tabA)).talk.ask.id
+      await waitFor(async () => (await notes()).some((n) => n.startsWith(`as|${key}|${id}|`)))
+      if (!(await sendToSW(popupPage, { type: "answer", tabId: tabA, id, index: 0 })).ok) throw new Error("answer refused")
+      await waitFor(async () => { const r = await taskAt(base, q.json.taskId); return r.status === 200 && r.json.answer === "Yes" })
+      await waitFor(async () => !(await notes()).some((n) => n.includes(`|${id}|`)))
+      if (!(await notes()).some((n) => n.startsWith(`as|${key}|-|`))) throw new Error("the message's notification went with the answer")
+      if ((await callAt(base, "/notify", {})).status !== 400) throw new Error("no text taken")
+    })
+
+    await step("/notify: a tab closed while the worker was stopped takes its notifications with it", async () => {
+      const page = await browser.newPage()
+      await page.goto(`${staticSrv.url}/test-page.html?notify-gone`, { waitUntil: "load" })
+      const id = await popupPage.evaluate(async () => (await chrome.tabs.query({})).find((t) => t.url?.endsWith("?notify-gone"))?.id)
+      const base = baseOf((await sendToSW(popupPage, { type: "connect", tabId: id })).url)
+      await waitFor(async () => (await callAt(base, "/page_info")).status === 200, 10000)
+      const q = await callAt(base, "/notify", { text: "Keep going?", options: ["Yes", "No"] })
+      if (q.status !== 202) throw new Error(JSON.stringify(q))
+      const key = (await snapOf(id)).sessionIds[0]
+      const mine = async () => Object.keys(await popupPage.evaluate(() => chrome.notifications.getAll())).filter((n) => n.startsWith(`as|${key}|`))
+      await waitFor(async () => (await mine()).length === 1)
+      const sw = swTarget()
+      await (await sw.worker()).close()
+      await waitFor(async () => !browser.targets().includes(sw), 10000)
+      await page.close()
+      await waitFor(async () => (await sendToSW(popupPage, { type: "snapshot" }).catch(() => null))?.ok === true, 10000)
+      await waitFor(async () => (await mine()).length === 0, 5000)
+      // The worker restarted: tab A's session is back before the next step uses it.
+      await waitFor(async () => (await callAt(baseOf((await snapOf(tabA)).url), "/page_info")).status === 200, 15000)
+      await waitFor(async () => !!(await pillHtml(testPage)), 10000)
     })
 
     await step("a click on an option the page has hidden doesn't answer; one the person sees does", async () => {
