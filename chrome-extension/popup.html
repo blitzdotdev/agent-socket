@@ -94,7 +94,8 @@
         <input id="talk-input" maxlength="2000" autocomplete="off" enterkeyhint="send" placeholder="Message agent…" aria-label="Message the AI" />
         <button id="talk-send" class="send" aria-label="Send"><svg aria-hidden="true"><use href="icons/ui.svg#send"/></svg></button>
       </form>
-      <div class="note" id="talk-state" hidden></div>
+      <div id="talk-state" class="mine" hidden><div class="mine-text"><b>You:</b> <span id="talk-mine"></span></div><div class="mine-state" id="talk-mine-state"></div></div>
+      <button id="open-thread" class="text-link" type="button" data-open="messages" hidden></button>
     </section>
 
     <div class="actions">
@@ -117,6 +118,7 @@
       <div class="row" id="row-timer" data-open="timer" hidden><button class="row-main" type="button"><svg aria-hidden="true"><use href="icons/ui.svg#timer"/></svg><span>Auto-stop</span><span class="value" id="row-timer-value"></span></button><button class="quick" id="quick-timer" type="button" title="No auto-stop for this session">No timer</button><svg class="chev" aria-hidden="true"><use href="icons/ui.svg#next"/></svg></div>
       <div class="row" id="row-sites" data-open="sites" hidden><button class="row-main" type="button"><svg aria-hidden="true"><use href="icons/ui.svg#globe"/></svg><span>Site access</span><span class="value" id="row-sites-value"></span></button><button class="quick" id="quick-sites" type="button" aria-pressed="false" title="Let the AI use other sites in this tab">All sites</button><svg class="chev" aria-hidden="true"><use href="icons/ui.svg#next"/></svg></div>
       <button class="row" id="row-others" type="button" data-open="others" hidden><svg aria-hidden="true"><use href="icons/ui.svg#tabs"/></svg><span>Other tabs</span><span class="value" id="row-others-value"></span><svg class="chev" aria-hidden="true"><use href="icons/ui.svg#next"/></svg></button>
+      <button class="row" id="row-messages" type="button" data-open="messages" hidden><svg aria-hidden="true"><use href="icons/ui.svg#send-right"/></svg><span>Messages</span><span class="value" id="row-messages-value"></span><svg class="chev" aria-hidden="true"><use href="icons/ui.svg#next"/></svg></button>
       <button class="row" id="row-activity" type="button" data-open="activity"><svg aria-hidden="true"><use href="icons/ui.svg#open"/></svg><span>Activity</span><span class="value" id="row-activity-value"></span><svg class="chev" aria-hidden="true"><use href="icons/ui.svg#next"/></svg></button>
     </nav>
 
@@ -155,6 +157,16 @@
       <ul id="others-list" class="list"></ul>
       <button id="stop-all" class="ghost danger" hidden>Stop all</button>
     </section>
+  </section>
+
+  <section id="view-messages" class="view sub" aria-labelledby="h-messages" hidden>
+    <header class="bar"><button class="icon-btn back" type="button" aria-label="Back"><svg aria-hidden="true"><use href="icons/ui.svg#back"/></svg></button><h1 id="h-messages">Messages</h1></header>
+    <ol id="thread-list" class="thread" aria-live="polite"></ol>
+    <form id="thread-form" class="message">
+      <input id="thread-input" maxlength="2000" autocomplete="off" enterkeyhint="send" placeholder="Message agent…" aria-label="Message the AI" />
+      <button class="send" aria-label="Send"><svg aria-hidden="true"><use href="icons/ui.svg#send"/></svg></button>
+    </form>
+    <div class="note">Your message goes to the AI with its next step. If several agents use this tab's link, each of them gets it.</div>
   </section>
 
   <section id="view-activity" class="view sub" aria-labelledby="h-activity" hidden>

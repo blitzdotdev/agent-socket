@@ -40,7 +40,15 @@ await popup.click("#row-timer"); await sleep(900); await popup.click(".view.sub:
 await rec.stop()
 await shot("3-active"); await ios("ios-active")
 const asked = call("/say", { text: "The 14:00 is the cheapest, €44 each. Book that one?", options: ["Yes, book it", "Not yet"] }); await sleep(1500); await shot("4-question")
-await popup.evaluate(() => [...document.querySelectorAll("#talk-options button")].find((b) => /Not yet/.test(b.textContent))?.click()); await asked; await sleep(800)
+{ const [b] = await popup.$$("xpath/.//div[@id='talk-options']//button[contains(., 'Not yet')]"); if (b) await b.click() } await asked; await sleep(1200)
+// A short conversation: the AI's message, yours, and the Messages page.
+// The extension holds an agent's call on a hidden tab until it is visible: the page in front while it calls.
+const asAgent = async (p, body) => { await tab.bringToFront(); const r = await call(p, body); await sleep(400); await popup.bringToFront(); return r }
+await asAgent("/say", { text: "Booked the 14:00. Want a hotel near the station too?" }); await sleep(900)
+await popup.type("#talk-input", "Yes, under €100, and walking distance please"); await popup.keyboard.press("Enter"); await sleep(900)
+await shot("4b-sent")
+await asAgent("/page_info"); await sleep(1300)
+await sub("#row-messages", "11-messages")
 await sub("#row-timer", "6-timer"); await sub("#row-sites", "7-sites"); await sub("#row-others", "8-others"); await sub("#row-activity", "9-activity"); await sub("#open-settings", "10-settings")
 void call("/navigate", { url: "http://hotels.example/porto" }); await sleep(2500); await open(tab); await shot("5-nav-ask")
 await b.close(); site.close()

@@ -3,7 +3,7 @@
 
 import test from "node:test"
 import assert from "node:assert/strict"
-import { RIDE_MS, answer, canCarry, cleanOptions, cleanText, newTalk, openTasks, personSays, riding, withMessages } from "../lib/talk.js"
+import { RIDE_MS, THREAD_KEEP, aiAsks, aiSays, answer, canCarry, cleanOptions, cleanText, newTalk, openTasks, personSays, riding, withMessages } from "../lib/talk.js"
 
 test("questions: options, typed answers, skipping", () => {
   const t = newTalk()
@@ -44,4 +44,43 @@ test("what the person writes goes with the next replies, however late, and for a
 test("cleanText keeps line breaks and the letters languages need", () => {
   assert.equal(cleanText(`a\r\nb${String.fromCodePoint(0x202e)}c\n\n\n\nd`), "a\nb c\n\nd")
   assert.equal([...cleanText("x".repeat(50), 10)].length, 10)
+})
+
+test("thread: both sides in order, who said it, and when each message reached the AI", () => {
+  const t = newTalk()
+  aiSays(t, "Found 3 trains.", "Claude", 1)
+  aiAsks(t, "q1", "Book the 10:30?", "Claude", ["Yes", "No"], 2)
+  t.asks.push({ id: "q1", text: "Book the 10:30?", options: ["Yes", "No"], by: "Claude", at: 2 })
+  personSays(t, "Use my work email", 3)
+  assert.deepEqual(answer(t, "q1", { index: 0 }, 4), { answer: "Yes" })
+  aiSays(t, "Booked.", "Codex", 5)
+  const shape = t.thread.map((e) => [e.from, e.by ?? null, e.text, e.ask ?? e.answers ?? null])
+  assert.deepEqual(shape, [
+    ["ai", "Claude", "Found 3 trains.", null],
+    ["ai", "Claude", "Book the 10:30?", "q1"],
+    ["you", null, "Use my work email", null],
+    ["you", null, "Yes", "q1"],
+    ["ai", "Codex", "Booked.", null],
+  ])
+  const mine = t.thread[2]
+  assert.equal(mine.sent, undefined)  // not sent yet
+  riding(t, 10)
+  assert.equal(mine.sent, 10)  // it went with the next reply
+  riding(t, 20)
+  assert.equal(mine.sent, 10)  // the first time counts
+  // a skipped question shows as skipped
+  t.asks.push({ id: "q2", text: "Anything else?", options: [], by: null, at: 30 })
+  aiAsks(t, "q2", "Anything else?", null, [], 30)
+  answer(t, "q2", {}, 31)
+  assert.deepEqual([t.thread.at(-1).skipped, t.thread.at(-1).answers], [true, "q2"])
+})
+
+test("thread: keeps the newest THREAD_KEEP entries; an older saved talk without a thread still works", () => {
+  const t = newTalk()
+  for (let i = 0; i < THREAD_KEEP + 5; i++) aiSays(t, `m${i}`, null, i)
+  assert.equal(t.thread.length, THREAD_KEEP)
+  assert.equal(t.thread[0].text, "m5")
+  const old = { messages: [], asks: [], done: [] }  // saved by a version before the thread
+  assert.equal(personSays(old, "hi", 1), true)
+  assert.equal(old.thread.length, 1)
 })

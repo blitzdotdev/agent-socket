@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Extension**: a **Messages** page in the popup: the conversation of the tab's link, the AI's messages and questions (with the agent's name, since several can share a link) and yours, each of yours saying whether the AI has it yet, and each answer naming its question; reply from the page. On the main view, what you sent last now shows in full, answers too, with its state and a link to all messages.
 - **Privacy policy**: a section on the iPhone and iPad app's "This iPhone" (what it can send and when, that results of calls waiting for the user's Allow are kept like other long calls' results, what stays on the device, the Lock Screen Live Activity).
 
 ## 0.8.0
