@@ -434,6 +434,7 @@ const sayOn = (ts) => async (text, by, question, { notify = false } = {}) => {
 // on screen (and keeps running) behind the person's other windows. `ts.popped`
 // remembers where it came from.
 const POP_SIZE = { width: 520, height: 420 }
+const aloneInWindow = async (tab) => (await chrome.tabs.query({ windowId: tab.windowId })).length === 1
 const popOutOn = (ts) => async ({ width, height, back = false } = {}) => {
   const tab = await chrome.tabs.get(ts.tabId).catch(() => null)
   if (!tab) return { status: 409, body: { error: { code: "tab_gone", message: "The tab is closed." } } }
@@ -454,8 +455,10 @@ const popOutOn = (ts) => async ({ width, height, back = false } = {}) => {
   const win = await chrome.windows.get(tab.windowId).catch(() => null)
   const w = Math.max(320, Math.min(width ?? POP_SIZE.width, win?.width ?? 4000))
   const h = Math.max(240, Math.min(height ?? POP_SIZE.height, win?.height ?? 4000))
-  const alone = (await chrome.tabs.query({ windowId: tab.windowId })).length === 1
-  if (alone || (ts.popped && tab.windowId !== ts.popped.fromWindow)) {
+  const alone = await aloneInWindow(tab)
+  // Popped out means alone in its window: a popped tab dragged into a window with
+  // other tabs is popped out again from there (and Put back returns it there).
+  if (alone) {
     // Already in a window of its own: only the size changes.
     if (width != null || height != null) await chrome.windows.update(tab.windowId, { width: w, height: h, state: "normal" }).catch(() => {})
     const now = await chrome.windows.get(tab.windowId).catch(() => null)
@@ -1250,8 +1253,8 @@ async function snapshot(tabId) {
     siteLock: ts ? { origins: ts.allowedOrigins, any: ts.anyOrigin } : null,
     paused: tab ? pauseInfo(ts, tab.url) : null,
     navAsk: navAskOf(ts),
-    // In a window of its own (Pop out), and not since moved back by hand.
-    popped: !!(ts?.popped && tab && tab.windowId !== ts.popped.fromWindow),
+    // In a window of its own (Pop out), and not since moved back, or into another window with tabs, by hand.
+    popped: !!(ts?.popped && tab && tab.windowId !== ts.popped.fromWindow && await aloneInWindow(tab)),
     talk: ts ? { note: noteOf(ts), ask: askOf(ts), last: ts.talk.messages.at(-1) ?? null, openAsks: ts.talk.asks.map((a) => a.id), thread: (ts.talk.thread ?? []).slice(-60) } : null,
     others,
     max: MAX_SESSIONS,
