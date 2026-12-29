@@ -435,13 +435,19 @@ async function showNotification(ts, tab, text, by, ask = null) {
   // One or two answers fit as buttons; more need the page (a click opens it).
   const buttons = ask?.options?.length && ask.options.length <= 2 ? ask.options.map((title) => ({ title })) : undefined
   const site = originLabel(originOf(tab.url) ?? "") || "this tab"
-  await chrome.notifications.create(notificationId(sessionKey(ts), ask?.id), {
+  const nid = notificationId(sessionKey(ts), ask?.id)
+  // Answered (or the session ended) while the question was being saved: nothing to show.
+  const live = () => notificationLive(nid, [...sessions.values()])
+  if (!live()) return
+  await chrome.notifications.create(nid, {
     type: "basic", iconUrl: "icons/icon-128.png",
     title: `${by || "AI"} · ${site}`, message: text,
     contextMessage: !ask ? "Agent Socket" : buttons ? "Agent Socket · answer here or in the tab" : "Agent Socket · click to answer in the tab",
     ...(buttons ? { buttons } : {}),
     requireInteraction: !!ask, priority: ask ? 2 : 1,
   }).catch(() => {})
+  // …or while it was being created: the clean-up ran before it existed.
+  if (!live()) void chrome.notifications.clear(nid).catch(() => {})
 }
 // Clears a session's notifications: one question's once it's answered; with no
 // session, every one whose session has ended or whose question is gone.
