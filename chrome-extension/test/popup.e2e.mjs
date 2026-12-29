@@ -502,6 +502,13 @@ try {
     await p.page.type("#thread-input", "Thanks!")
     await p.page.keyboard.press("Enter")
     await waitFor(async () => { const t = await thread(); return t.length === 3 && t[2].text === "Thanks!" && t[2].cls === "you" }, 4000, "the third message")
+    // Two agents ask at once: both wait for an answer, and either can be answered from the thread.
+    void call("/say", { text: "Window or aisle?", options: ["Window", "Aisle"], by: "Claude" })
+    void call("/say", { text: "Breakfast included?", options: ["Yes", "No"], by: "Codex" })
+    await waitFor(async () => (await thread()).filter((x) => /Waiting for your answer/.test(x.meta)).length === 2, 6000, "two open questions")
+    const [second] = await p.page.$$("xpath/.//ol[@id='thread-list']/li[contains(., 'Breakfast included?')]//button[contains(., 'Yes')]")
+    await second.click()
+    await waitFor(async () => { const t = await thread(); const q1 = t.find((x) => x.text === "Window or aisle?"), q2 = t.find((x) => x.text === "Breakfast included?"); return /Waiting for your answer/.test(q1?.meta ?? "") && /You answered: Yes/.test(q2?.meta ?? "") }, 4000, "the second answered, the first still waiting")
     await backToMain(p)
     await p.close()
     noErrors(p)

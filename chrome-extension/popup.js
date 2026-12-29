@@ -481,22 +481,25 @@ function renderThread(talk) {
   $("#row-messages").hidden = !talk
   $("#row-messages-value").textContent = thread.length ? String(thread.length) : "None yet"
   const openAsk = talk?.ask?.id ?? null
-  const json = JSON.stringify([thread, openAsk])
+  // Every question still waiting (several agents can each ask one), not only the first the main view shows.
+  const open = new Set(talk?.openAsks ?? (openAsk ? [openAsk] : []))
+  const json = JSON.stringify([thread, openAsk, [...open]])
   if (json === lastThreadJson) return
   lastThreadJson = json
   const answered = new Map(thread.filter((e) => e.answers).map((e) => [e.answers, e]))
   const items = thread.map((e) => {
     if (e.from === "ai") {
       const parts = [el("div", { class: "meta" }, el("span", { class: "who", text: e.by || "AI" }), ` · ${clockOf(e.at)}${e.ask ? " · asks" : ""}`), el("div", { class: "bubble", text: e.text })]
+      const waiting = e.ask && open.has(e.ask)
       if (e.ask && e.options?.length) {
-        const open = e.ask === openAsk
-        parts.push(el("div", { class: "options" }, ...e.options.map((label, index) => open
-          ? el("button", { type: "button", text: label, onclick: () => reply({ index }) })
+        parts.push(el("div", { class: "options" }, ...e.options.map((label, index) => waiting
+          ? el("button", { type: "button", text: label, onclick: () => reply({ index }, e.ask) })
           : el("span", { text: label }))))
       }
       const a = e.ask && answered.get(e.ask)
       if (a) parts.push(el("div", { class: "meta", text: a.skipped ? "You skipped it" : `You answered: ${a.text}` }))
-      else if (e.ask && e.ask !== openAsk) parts.push(el("div", { class: "meta", text: "No longer waiting for an answer" }))
+      else if (waiting) parts.push(el("div", { class: "meta", text: e.ask === openAsk ? "Waiting for your answer: tap one, or type below" : "Waiting for your answer: tap one" }))
+      else if (e.ask) parts.push(el("div", { class: "meta", text: "No longer waiting for an answer" }))
       return el("li", { class: "ai" }, ...parts)
     }
     // An answer names its question: it can come after other messages.
@@ -513,8 +516,7 @@ $("#thread-form").addEventListener("submit", async (e) => {
   e.preventDefault()
   const text = threadInput.value.trim()
   if (!text) return
-  await reply({ text })
-  threadInput.value = ""
+  if (await reply({ text })) threadInput.value = ""  // a failed send keeps the draft
 })
 function showQuestion(q) {
   askShown = q?.id ?? null
@@ -525,12 +527,14 @@ function showQuestion(q) {
   ] : []))
 }
 
-async function reply(what) {
+// An answer to question `ask` (by default the one the main view shows), or a message. → whether it was sent.
+async function reply(what, ask = askShown) {
   setError("")
-  const res = await send(askShown ? { type: "answer", id: askShown, ...what } : { type: "person_say", ...what })
+  const res = await send(ask ? { type: "answer", id: ask, ...what } : { type: "person_say", ...what })
   if (!res?.ok) setError(res?.error ?? "could not send it")
   else if (what.text) talkInput.value = ""
   await render()
+  return !!res?.ok
 }
 $("#talk-form").addEventListener("submit", (e) => {
   e.preventDefault()

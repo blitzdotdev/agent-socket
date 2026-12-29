@@ -1132,7 +1132,7 @@ async function snapshot(tabId) {
     siteLock: ts ? { origins: ts.allowedOrigins, any: ts.anyOrigin } : null,
     paused: tab ? pauseInfo(ts, tab.url) : null,
     navAsk: navAskOf(ts),
-    talk: ts ? { note: noteOf(ts), ask: askOf(ts), last: ts.talk.messages.at(-1) ?? null, thread: (ts.talk.thread ?? []).slice(-60) } : null,
+    talk: ts ? { note: noteOf(ts), ask: askOf(ts), last: ts.talk.messages.at(-1) ?? null, openAsks: ts.talk.asks.map((a) => a.id), thread: (ts.talk.thread ?? []).slice(-60) } : null,
     others,
     max: MAX_SESSIONS,
     // This tab's connection events (and the worker's own).
