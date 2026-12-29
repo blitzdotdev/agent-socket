@@ -2078,11 +2078,15 @@ async function main() {
       if (await testPage.evaluate(() => window.__notReloaded) !== true) throw new Error("the tab reloaded")
       if ((await callAt(base, "/page_info")).status !== 200) throw new Error("tools stopped in the new window")
       if ((await snapOf(tabA)).popped !== true) throw new Error("the popup doesn't know it popped out")
-      const bigger = await callAt(base, "/pop_out", { width: 700, height: 500 })
+      // Smaller first, then bigger: a window can grow back past its current size. (Chrome keeps a window at least 500 px wide.)
+      const smaller = await callAt(base, "/pop_out", { width: 540, height: 340 })
+      const small = await win()
+      if (smaller.json?.popped !== true || small.width !== 540 || small.height !== 340) throw new Error(`shrink: ${JSON.stringify({ reply: smaller.json, small })}`)
+      const bigger = await callAt(base, "/pop_out", { width: 760, height: 520 })
       const grown = await win()
       if (bigger.json?.popped !== true || grown.windowId !== now.windowId) throw new Error(JSON.stringify(bigger))
-      // It grows past the 520×420 it opened at (the size the agent asked for, to render bigger).
-      if (grown.width !== 700 || grown.height !== 500 || bigger.json.window.width !== 700 || bigger.json.window.height !== 500) throw new Error(`resize: ${JSON.stringify({ grown, reply: bigger.json.window })}`)
+      // It grows past its current size (the size the agent asked for, to render bigger).
+      if (grown.width !== 760 || grown.height !== 520 || bigger.json.window.width !== 760 || bigger.json.window.height !== 520) throw new Error(`resize: ${JSON.stringify({ grown, reply: bigger.json.window })}`)
       if ((await callAt(base, "/pop_out", { width: 10.5 })).status !== 400) throw new Error("a fractional width taken")
       const back = await callAt(base, "/pop_out", { back: true })
       if (back.status !== 200 || back.json.popped !== false) throw new Error(JSON.stringify(back))
