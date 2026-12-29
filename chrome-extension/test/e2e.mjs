@@ -787,6 +787,9 @@ async function main() {
       await other.goto(`${staticSrv.url}/test-page.html?other`, { waitUntil: "load" })
       const otherId = await popupPage.evaluate(async () => (await chrome.tabs.query({})).find((t) => t.url?.endsWith("?other"))?.id)
       if (await badge(otherId) !== "") throw new Error("badge on unbound tab")
+      const discardable = (id) => popupPage.evaluate(async (id) => (await chrome.tabs.get(id)).autoDiscardable, id)
+      if (await discardable(boundTabId) !== false) throw new Error("connected tab can still be discarded")
+      if (await discardable(otherId) !== true) throw new Error("unbound tab made undiscardable")
       if (!(await hasPill(testPage))) throw new Error("no pill on bound tab")
       if (await hasPill(other)) throw new Error("pill on unbound tab")
       await waitFor(async () => {
@@ -1532,6 +1535,7 @@ async function main() {
         await waitFor(async () => eventsOf(await actEntries(), "expired").some((e) => e.session === sid(r.url)))
         await waitFor(async () => !(await hasPill(testPage)))
         if (!(await waitFor(async () => (await badge(boundTabId)) === "", 3000).then(() => true, () => false))) throw new Error("badge still set")
+        if (!(await waitFor(async () => (await popupPage.evaluate(async (id) => (await chrome.tabs.get(id)).autoDiscardable, boundTabId)) === true, 3000).then(() => true, () => false))) throw new Error("ended tab still undiscardable")
         if (await agentStatus(base) === 200) throw new Error("agent URL still works after expiry")
         // Ended, not held: a held session still serves its agents.md.
         await waitFor(async () => (await fetch(`${base}/agents.md`)).status === 503)

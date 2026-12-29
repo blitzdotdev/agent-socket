@@ -631,6 +631,8 @@ async function updateBadge(ts) {
   await chrome.action.setBadgeBackgroundColor?.({ tabId, color: changed ? "#fb4" : "#f06" })?.catch(() => {})
   await chrome.action.setBadgeTextColor?.({ tabId, color: changed ? "#000" : "#fff" })?.catch(() => {})
   await chrome.action.setTitle({ tabId, title: changed ? "Agent Socket: your link changed. Click to copy the new one." : "Agent Socket" }).catch(() => {})
+  // Chrome unloads background tabs to save memory: never the one the AI is working in.
+  await chrome.tabs.update(tabId, { autoDiscardable: false }).catch(() => {})
 }
 
 // Badge updates for a tab run one at a time, and each re-checks the session
@@ -670,6 +672,7 @@ function hideIndicator(tabId) {
     await chrome.action.setIcon({ tabId, path: ICON_OFF }).catch(() => {})
     await chrome.action.setBadgeText({ tabId, text: "" }).catch(() => {})
     await chrome.action.setTitle({ tabId, title: "Agent Socket" }).catch(() => {})
+    await chrome.tabs.update(tabId, { autoDiscardable: true }).catch(() => {})
   })
 }
 

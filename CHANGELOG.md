@@ -3,6 +3,8 @@
 ## Unreleased
 
 - **Extension (Chrome)**: `/notify`, like `/say` plus a system notification (click: the tab comes forward; one or two options: buttons that answer). Off until the person turns on "Let the AI send notifications" in Settings (an optional permission); until then it answers 409 `notifications_off`.
+- **Extension**: Chrome no longer unloads (discards) the tab the AI is working in to save memory; the tab is back to normal when the session ends. The tab's agents.md tells the AI to ask the person to bring the tab forward when the work needs the page on screen and `on_screen` is false.
+- **Extension bar**: its status light is now the Agent Socket mark (the socket with its two holes), still in the state's colour.
 - **Extension**: a **Messages** page in the popup: the conversation of the tab's link, the AI's messages and questions (with the agent's name, since several can share a link) and yours, each of yours saying whether the AI has it yet, and each answer naming its question; reply from the page. On the main view, what you sent last now shows in full, answers too, with its state and a link to all messages.
 - **Privacy policy**: a section on the iPhone and iPad app's "This iPhone" (what it can send and when, that results of calls waiting for the user's Allow are kept like other long calls' results, what stays on the device, the Lock Screen Live Activity).
 
