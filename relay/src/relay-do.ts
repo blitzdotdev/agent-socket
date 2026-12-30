@@ -290,6 +290,9 @@ interface SocketState {
   seenAt?: number
   /** The session's token-sealing key, once registered or resumed. */
   key?: string
+  /** The app asked for the session's messages (messages_read, send): live ones go to it from then on, not before, so
+   *  none overtakes what came while it was away. */
+  hears?: boolean
   /** Before register: the address key from the worker (limits.ts). */
   limitKey?: string
 }
@@ -718,7 +721,7 @@ export class SessionServer extends Server<Env> {
     this.rearm()
     this.keepLink(true)
     this.wakeReaders(linkId)
-    if (this.reg!.messages) this.sendMessage(r.n, plain, Date.now())
+    if (this.reg!.messages && this.appWs && stateOf(this.appWs)?.hears) this.sendMessage(r.n, plain, Date.now())
     if (plain.ask) {
       this.results().exec("INSERT INTO results (id, task, via, expires, link_id) VALUES (?, 1, ?, ?, ?)", plain.ask.id, ASK_VIA, Date.now() + this.resultKeepMs(), linkId)
       return taskPending(plain.ask.id, { "x-as-task": plain.ask.id }, this.awayMs())
@@ -1391,7 +1394,10 @@ export class SessionServer extends Server<Env> {
       case "messages_read":
         if (!this.reg?.messages || !this.messages) return
         if (Number.isSafeInteger(msg.n)) this.messages.readUpTo(APP_READER, msg.n)
-        if (msg.send === true) this.sendMessages()
+        if (msg.send === true) {
+          c.setState({ ...stateOf(c)!, hears: true })
+          this.sendMessages()
+        }
         return
       case "say":
         this.handleAppSay(msg)

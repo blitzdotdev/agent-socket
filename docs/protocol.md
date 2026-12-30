@@ -470,7 +470,7 @@ An app that registers (and resumes) with `messages: true` takes part in the sess
 { "type": "message", "n": 5, "by": "Claude", "text": "Book it?", "at": "2026-12-30T13:20:00.000Z", "ask": { "id": "<task id>", "options": ["Yes", "No"] } }
 ```
 
-The app confirms with `{"type": "messages_read", "n": 5}`; until then the message counts as unread, and may come again. `ask` marks a question (`options: []`: a typed answer): the app answers it with `task_complete` on `ask.id`, `{"status": 200, "body": {"answer": "Yes"}}`. A resume doesn't end open questions, whatever its `tasks` says.
+Nothing is sent before the app asks, so nothing overtakes what came while it was away. The app confirms with `{"type": "messages_read", "n": 5}`; until then the message counts as unread, and may come again. `ask` marks a question (`options: []`: a typed answer): the app answers it with `task_complete` on `ask.id`, `{"status": 200, "body": {"answer": "Yes"}}`. A resume doesn't end open questions, whatever its `tasks` says.
 
 What the person says goes to every agent:
 

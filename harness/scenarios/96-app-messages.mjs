@@ -37,7 +37,7 @@ export default async function () {
   const skip = await needsDebug()
   if (skip) return skip
   const a = new Assert("96-app-messages")
-  await Promise.all([talking(a), questions(a), refused(a)])
+  await Promise.all([talking(a), questions(a), refused(a), order(a)])
   await away(a)
 }
 
@@ -130,6 +130,35 @@ async function away(a) {
   await sleep(200)
   a.ok((await debugState(session.sessionId)).messages.every((m) => m.unread === 0), "the relay knows the app has them all")
   session.close()
+}
+
+// An agent writes after the app resumed and before it asks for what came meanwhile: nothing overtakes the backlog.
+async function order(a) {
+  const reg = { appId: "as_app_anon", agentsMd: "", messages: true, tools: [] }
+  let c = openRawWs()
+  await c.waitOpen()
+  c.send({ type: "register", ...reg })
+  const { sessionId, resumeSecret } = await c.waitFor((m) => m.type === "register_reply" && m.ok)
+  c.send({ type: "mint_agent_token", id: "m", label: "a" })
+  const { token } = await c.waitFor((m) => m.type === "mint_agent_token_reply")
+  const A = agent(`${RELAY_HTTP}/v1/t/${token}`)
+  await killWs(sessionId, { holdMs: 60_000 })
+  await A.say("one, while away")
+  c = openRawWs({ resumeSession: sessionId })
+  await c.waitOpen()
+  const heard = []
+  c.ws.on("message", (d) => { const m = JSON.parse(d.toString()); if (m.type === "message") heard.push(m.text) })
+  c.send({ type: "resume", sessionId, secret: resumeSecret, ...reg })
+  await c.waitFor((m) => m.type === "register_reply" && m.ok)
+  await A.say("two, before the app is ready")
+  await sleep(300)
+  a.equal(heard, [], "nothing is sent before the app asks for it")
+  c.send({ type: "messages_read", n: 0, send: true })
+  await until(() => heard.length === 2, "the backlog")
+  await A.say("three")
+  await until(() => heard.length === 3, "a live message")
+  a.equal(heard, ["one, while away", "two, before the app is ready", "three"], "then all of it, in order, and live ones after it")
+  c.close()
 }
 
 async function refused(a) {
