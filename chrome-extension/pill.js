@@ -82,19 +82,23 @@
   function place(x, y) {
     const r = pill.getBoundingClientRect()
     x = Math.min(Math.max(0, x), innerWidth - r.width)
-    y = Math.min(Math.max(0, y), innerHeight - covered() - r.height)
+    // Inside what can be seen: below what is scrolled off the top, above what covers the bottom.
+    y = Math.max(hiddenTop(), Math.min(y, innerHeight - covered() - r.height))
     Object.assign(pill.style, { left: `${x}px`, top: `${y}px`, bottom: "auto" })
     return { x, y }
   }
-  // iPhone: how much of the page's bottom is out of sight (the keyboard, which the AI filling a field can open, or
-  // Safari's bottom toolbar as it grows). The bar, with Stop on it, stays above whatever covers it, by any amount.
+  // iPhone and iPad: how much of the page's bottom is out of sight (the keyboard, which the AI filling a field can open,
+  // or Safari's bottom toolbar as it grows). The bar, with Stop on it, stays above whatever covers it, by any amount.
   const vv = window.visualViewport
   const covered = () => (ios && vv && vv.scale === 1 ? Math.max(0, Math.round(innerHeight - vv.offsetTop - vv.height)) : 0)
-  let lifted = 0
+  // …and how much of its top: with the keyboard open iOS scrolls the visible part down, so a bar the person placed at
+  // the top would sit above it, its first line (what the AI says) out of sight.
+  const hiddenTop = () => (ios && vv && vv.scale === 1 ? Math.max(0, Math.round(vv.offsetTop)) : 0)
+  let lifted = "0 0"
   function lift() {
-    const h = covered()
-    if (drag || h === lifted) return
-    lifted = h
+    const h = covered(), seen = `${h} ${hiddenTop()}`  // a change at either edge moves it
+    if (drag || seen === lifted) return
+    lifted = seen
     if (pill.style.top) return restore()  // the user placed it: back to that place, or as near as fits
     pill.style.bottom = h ? `${h + 12}px` : ""
   }
@@ -143,11 +147,11 @@
     }).catch(() => {})
   }
   addEventListener("resize", restore)
-  // The text changes length ("last: page_info 3s ago"); keep a placed pill on screen.
+  // The text changes length ("last: page_info 3s ago", a message above it); keep a placed pill in sight.
   const fit = new ResizeObserver(() => {
     if (!pill.style.top || drag) return
     const r = pill.getBoundingClientRect()
-    if (r.right > innerWidth || r.bottom > innerHeight) place(r.left, r.top)
+    if (r.right > innerWidth || r.top < hiddenTop() || r.bottom > innerHeight - covered()) place(r.left, r.top)
   })
   fit.observe(pill)
 

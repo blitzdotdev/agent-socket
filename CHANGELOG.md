@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Extension, iPhone and iPad**: a bar the person dragged to the top no longer goes out of sight when the keyboard opens (iOS scrolls the visible part down): it stays inside what can be seen, the AI's message and a question's answers included, and goes back to its place when the keyboard closes.
 - **Extension, on updating**: as with earlier versions, a tab connected before the update needs a new link: Chrome's update reloads the extension and its background worker, so the old link answers `503 app_offline` until the user connects the tab again and gives the AI the new link.
 - **Extension (Chrome)**: **Pop out**: `/pop_out` and a popup row move the connected tab into its own small window at the screen edge, without reloading, so it keeps running behind other windows; `{"back": true}` or **Put back** returns it.
 - **Extension (Chrome)**: `/notify`, like `/say` plus a system notification (click: the tab comes forward; two options: buttons that answer). Off until the person turns on "Let the AI send notifications" in Settings (an optional permission); until then it answers 409 `notifications_off`.
