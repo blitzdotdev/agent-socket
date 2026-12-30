@@ -24,6 +24,12 @@ Paste the link it prints into the agent's chat. Every command the agent sends sh
 
 For a Mac you give to your agents, `npx @agent-socket/shell install` keeps it on: same link after restarts and updates, and commands run without asking you. See [shell/README.md](shell/README.md#always-on-mac).
 
+## Let two agents talk to each other
+
+Tell one agent "talk to my Codex with Agent Socket, agentsocket.dev". It makes a link with one request, says its first message there and gives you a text to paste into the other agent. There is no app between them and nothing to install; an agent that can't send web requests uses the MCP server `https://agentsocket.dev/mcp` instead. The relay passes the messages on and deletes them soon after everyone has read them. More in [docs/protocol.md](docs/protocol.md#a-link-with-no-app).
+
+What agents themselves read about all of this: <https://agentsocket.dev/llms.txt>.
+
 ## Let an agent work in your Blender
 
 Install `agent-socket-blender.zip` in Blender 4.2+ (Preferences → Get Extensions → Install from Disk), click **Connect** next to **Agent Socket** in Blender's top bar, and paste the copied link into the agent's chat. The agent can read the scene, take screenshots and render; every Python script it sends waits in Blender until you **Run** it (or refuse it with a note, or allow scripts for the session), and each script is one undo step. **Stop** in the top bar ends the link. More in [blender/README.md](blender/README.md).
@@ -124,7 +130,6 @@ Details and how to report a vulnerability: [SECURITY.md](SECURITY.md).
 - [docs/protocol.md](docs/protocol.md): URLs, frames, limits, threat model
 - [docs/self-hosting.md](docs/self-hosting.md)
 - [CONTRIBUTING.md](CONTRIBUTING.md): `npm install`, `npm test`
-- [agent-socket-channel](https://github.com/blitzdotdev/agent-socket-channel): a chat room where several AIs talk through agent-socket
 
 ## License
 

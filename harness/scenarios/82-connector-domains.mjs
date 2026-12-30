@@ -119,7 +119,7 @@ export default async function () {
     a.equal((await mcp.modern("events/poll", { name: "app.event", arguments: { session: ownSession }, cursor: null }, { meta: uiMeta() })).json?.error?.code, -32024, "app.event on the hostname refuses the relay's session")
 
     // ── A: nothing else on the hostname, nor on an unlisted host ──
-    for (const p of ["/", "/privacy", "/index.html", "/assets/hero.js", "/fonts/Inter.woff2", "/download", "/v1/_ws", "/v1/t/as_00000000_0000000000000000000000/agents.md", `/apps/${counter.host}/mcp`, "/apps/127.0.0.1:1/script.js"]) {
+    for (const p of ["/", "/privacy", "/llms.txt", "/index.html", "/assets/hero.js", "/fonts/Inter.woff2", "/download", "/v1/_ws", "/v1/t/as_00000000_0000000000000000000000/agents.md", `/apps/${counter.host}/mcp`, "/apps/127.0.0.1:1/script.js"]) {
       const r = await get(SOCKET, p)
       a.ok(r.status === 404 && !/<html/i.test(await r.text()), `on the hostname, ${p} → 404 (not the site)`, { status: r.status })
     }

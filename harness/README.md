@@ -49,6 +49,7 @@ Without `RELAY_URL`, `run.mjs` boots its own `wrangler dev` (`DEBUG=1`, `HEARTBE
   - **87** App mode's usage events (`relay/src/usage.ts`), read back through `GET /_debug/usage`: open, card, listen, the page's events, woken, a fallback, a listen at once and one that times out on a connector hostname, each with its fields (client from `clientInfo` or the User-Agent's first token); the errors (an unlisted app host, a rate limit, a bad page origin, a manifest that doesn't load, Events refusals); and no session or task id, token, address, page text or full User-Agent in any of them.
   - **93** Messages between the agents on a session: order, waiting, deletion once read, sealed storage, a link revoked or a session ended mid-call, limits
   - **94** A link with no app (`POST /v1/link`): the commands of its agents.md as written, `/invite`, `/end`, both ways it ends by itself, all of it over `/mcp`, limits
+  - **95** `/llms.txt`: plain text, found from the front page, its command and links work
   - **90** `/v1/_ws` rate limit (last, so its burst can't starve the others)
 
 ## Adding a scenario
