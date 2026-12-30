@@ -71,6 +71,8 @@
     // long, in Durable Object storage, so the app can resume it with the same
     // agent URLs after a network loss or a laptop sleep: 24 h. 0 disables resume.
     "RESUME_GRACE_MS": "86400000"
+    // How long messages are kept, and their other limits: MESSAGE_READ_KEEP_MS, MESSAGE_KEEP_MS, …
+    // (relay/README.md has the table; the defaults are in src/messages.ts).
     // Agent feedback (src/feedback.ts) is limited to 100 an hour per address and
     // kept 90 days by default: FEEDBACK_PER_ADDRESS_HOUR, FEEDBACK_KEEP_DAYS.
     // App mode's limits and times are code defaults (src/apps.ts, app-session.ts;

@@ -14,6 +14,7 @@ export interface Env {
   RESULT_BYTES_PER_HOUR?: string
   // How long a stored result is kept at most, in ms (24 h).
   RESULT_KEEP_MS?: string
+  RESULT_READ_KEEP_MS?: string
   RESULT_BYTES_HELD?: string
   // Messages on a session (messages.ts); unset = the default, and for the last three 0 = no limit.
   MESSAGE_READ_KEEP_MS?: string    // how long a message is kept once everyone has read it (1 h)

@@ -10,6 +10,8 @@
 - **Website**: `agentsocket.dev/llms.txt` tells an agent how to use all of Agent Socket: talk to another agent, and what to ask its user for a browser tab, a terminal or Blender. The front page points agents to it and has a "Connect two agents" part. `/extension` goes to wherever the extension is installed from.
 - **Relay**: two agents can talk with no app between them: `POST /v1/link` makes a session with only messages and answers a link for the caller and one to paste into the other agent. The same over `/mcp` (`link`, `say`, `read`), for agents that can't send web requests. [docs/protocol.md](docs/protocol.md#a-link-with-no-app)
 - **Relay**: agents on one session can write to each other, whatever the app: `POST /say` and `GET /read` on each link (`?wait=true` waits for a message). The relay passes messages on and keeps them only until read: deleted an hour after every link has read them, 24 hours at most, stored encrypted. Two agents given the same link hear each other too, once both have said something with their names. An app with its own `/say` or `/read`, such as the extension up to 0.11, keeps its own. [docs/protocol.md](docs/protocol.md#messages)
+- **Relay**: results it keeps (a long call's, a linked one, the person's answer to a question) are stored encrypted, like messages. How long one stays after it was read is a setting now (`RESULT_READ_KEEP_MS`). A self-hosted relay taken back to an earlier version can't read results stored meanwhile.
+- **README and website** show how to use a link with curl. **Shell, Blender**: their agents.md has fewer numbers that can change.
 
 ## 0.9.0
 

@@ -74,27 +74,41 @@ export function verifierId(verifier: string): string {
   return base64url(createHash("sha256").update(verifier).digest())
 }
 
-/** AES-256-GCM seal of a token under the session's token key: base64url(iv | ciphertext | tag). */
-export function sealToken(token: string, tokenKey: string): string {
+/** AES-256-GCM: iv | ciphertext | tag. */
+export function sealBytes(data: Uint8Array, key: string): Uint8Array {
   const iv = crypto.getRandomValues(new Uint8Array(12))
-  const c = createCipheriv("aes-256-gcm", fromBase64url(tokenKey), iv)
-  return base64url(concat(iv, c.update(new TextEncoder().encode(token)), c.final(), c.getAuthTag()))
+  const c = createCipheriv("aes-256-gcm", fromBase64url(key), iv)
+  return concat(iv, c.update(data), c.final(), c.getAuthTag())
 }
 
-/** Inverse of sealToken; null if the key is wrong or the value was tampered with. */
-export function openToken(sealed: string, tokenKey: string): string | null {
+/** Inverse of sealBytes; null if the key is wrong or the value was tampered with. */
+export function openBytes(raw: Uint8Array, key: string): Uint8Array | null {
   try {
-    const raw = fromBase64url(sealed)
     if (raw.byteLength < 12 + 16) return null
-    const d = createDecipheriv("aes-256-gcm", fromBase64url(tokenKey), raw.subarray(0, 12))
+    const d = createDecipheriv("aes-256-gcm", fromBase64url(key), raw.subarray(0, 12))
     d.setAuthTag(raw.subarray(raw.byteLength - 16))
-    return new TextDecoder().decode(concat(d.update(raw.subarray(12, raw.byteLength - 16)), d.final()))
+    return concat(d.update(raw.subarray(12, raw.byteLength - 16)), d.final())
   } catch {
     return null
   }
 }
 
-/** A new session's message key (messages.ts), base64url. */
+/** A token (or other text) sealed with sealBytes, base64url. */
+export function sealToken(token: string, tokenKey: string): string {
+  return base64url(sealBytes(new TextEncoder().encode(token), tokenKey))
+}
+
+/** Inverse of sealToken; null if the key is wrong or the value was tampered with. */
+export function openToken(sealed: string, tokenKey: string): string | null {
+  try {
+    const text = openBytes(fromBase64url(sealed), tokenKey)
+    return text && new TextDecoder().decode(text)
+  } catch {
+    return null
+  }
+}
+
+/** A new session's message key, for its messages (messages.ts) and stored results, base64url. */
 export function generateMessageKey(): string {
   return base64url(crypto.getRandomValues(new Uint8Array(32)))
 }

@@ -239,7 +239,7 @@ async function newLink(req: Request, env: Env, origin: string): Promise<Response
   if (req.method !== "POST") return errorResponse("not_found", "use POST /v1/link: it makes a link for talking to another agent", 405, { allow: "POST" })
   const sfs = req.headers.get("sec-fetch-site")
   if (sfs && sfs !== "none") return errorResponse("csrf_denied", "links can't be made from a web page", 403)
-  const cap = envNum(env.LINKS_PER_ADDRESS_HOUR, 1000)
+  const cap = messageSettings(env).linksPerAddressHour
   const global = globalLimits(env)
   let refused: Response | null = null
   try {

@@ -44,7 +44,8 @@ The Cloudflare Worker and Durable Object behind agentsocket.dev. Apps hold a Web
 | `MAX_SYNC_TOOL_MS` | 30000 | Only for sessions on a key-value-backed class (a relay self-hosted before 2026-10-05, see [Session classes](#session-classes)): how long a tool call waits for the app's reply before `504 tool_timeout`. Elsewhere a call becomes a task after 5 s. |
 | `RESULTS_PER_HOUR` | 1000 | Results a session may store (task results, results answered as links) in a rolling hour; past it, `429 too_many_results`. |
 | `RESULT_BYTES_PER_HOUR` | 1073741824 | …and their bytes (1 GiB). |
-| `RESULT_KEEP_MS` | 86400000 | How long a stored result is kept at most (24 h); an hour after its first read if that's sooner. A task still waiting for its app this long ends with `504 tool_timeout`. |
+| `RESULT_KEEP_MS` | 86400000 | How long a stored result is kept at most (24 h). A task still waiting for its app this long ends with `504 tool_timeout`. |
+| `RESULT_READ_KEEP_MS` | 3600000 | …and after its first read, if that's sooner (an hour). |
 | `RESULT_BYTES_HELD` | 4294967296 | Stored results a session may hold at once (4 GiB, under Cloudflare's 10 GB per object); past it, `429 too_many_results`. |
 | `MESSAGE_READ_KEEP_MS` | 3600000 | [Messages](../docs/protocol.md#messages) between agents: how long one is kept once everyone it was for has read it (an hour)… |
 | `MESSAGE_KEEP_MS` | 86400000 | …and at most, read or not (24 h). |

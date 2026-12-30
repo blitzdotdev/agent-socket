@@ -72,11 +72,14 @@ import {
   matchResumeSecret,
   generateMessageKey,
   messageWrapKey,
+  openBytes,
   openToken,
   parseAgentToken,
+  sealBytes,
   sealToken,
   verifierId,
 } from "./tokens"
+import { envNum } from "./app-manifest"
 import { saveFeedback } from "./feedback"
 import { errorResponse, type ErrorCode } from "./errors"
 import { CallCounter, LIMIT_KEY_HEADER, busySeconds } from "./limits"
@@ -104,6 +107,7 @@ const MAX_TASKS_PER_SESSION = 100
 // client that repeats a poll (a lost reply, an MCP tasks/get) still gets it.
 // Read results don't count toward MAX_TASKS_PER_SESSION (on a SQLite-backed
 // object, no finished one does); at most that many are kept, oldest read first out.
+// The default of RESULT_READ_KEEP_MS.
 const READ_KEEP_MS = 3_600_000
 // Prefer: images=link: images linked per result at most; later ones stay inline.
 const MAX_LINKED_IMAGES = 50
@@ -209,6 +213,7 @@ type ResultRow = {
   at: number | null
   read_at: number | null
   expires: number | null
+  sealed: number | null
 }
 
 interface Registration {
@@ -535,6 +540,11 @@ export class SessionServer extends Server<Env> {
     return key && this.meta?.messageKey ? openToken(this.meta.messageKey, messageWrapKey(key)) : null
   }
 
+  // …and for an agent: with its link's verifier. Null: a link older than the key, until the app attaches again.
+  private linkMessageKey(link: StoredToken, verifier: string): string | null {
+    return link.messageKey ? openToken(link.messageKey, messageWrapKey(verifier)) : null
+  }
+
   // Whose messages are the link's own: its, or nobody's when several agents share it.
   private ownOf(link: string): string | null { return this.tokens.get(link)?.shared ? null : link }
   // The links a message from `sender` is for.
@@ -698,7 +708,7 @@ export class SessionServer extends Server<Env> {
 
   // The name the creator of a link with no app gave, for an invite's agents.md.
   private inviter(verifier: string, link: StoredToken): string | null {
-    const key = link.messageKey ? openToken(link.messageKey, messageWrapKey(verifier)) : null
+    const key = this.linkMessageKey(link, verifier)
     const by = [...this.tokens.values()].find((t) => t.creator)?.by
     return key && by ? openToken(by, key) : null
   }
@@ -720,7 +730,7 @@ export class SessionServer extends Server<Env> {
   private handleMessages(req: Request, url: URL, body: string, verifier: string, linkId: string, link: StoredToken): Response {
     const json = (v: unknown, headers?: Record<string, string>) => new Response(JSON.stringify(v), { headers: { "content-type": "application/json; charset=utf-8", "x-content-type-options": "nosniff", "cache-control": "no-store", ...headers } })
     const messages = this.messages!
-    const key = link.messageKey ? openToken(link.messageKey, messageWrapKey(verifier)) : null
+    const key = this.linkMessageKey(link, verifier)
     if (!key) return errorResponse("app_offline", "This session has no messages yet: they start once its app has reconnected.", 503)
     if (url.pathname.endsWith(READ_PATH)) {
       if (req.method !== "GET") return errorResponse("not_found", `use GET ${READ_PATH}`, 405, { allow: "GET" })
@@ -946,12 +956,13 @@ export class SessionServer extends Server<Env> {
         at INTEGER,                       -- when the result was stored
         read_at INTEGER,
         expires INTEGER,
-        link_id TEXT                      -- a task: the link whose call it is (task.completed goes to that link)
+        link_id TEXT,                     -- a task: the link whose call it is (task.completed goes to that link)
+        sealed INTEGER                    -- 1: the body is encrypted with the session's message key
       )`)
-      // A table made before link_id: add it (its tasks have none, so they make no task.completed).
-      if (!/\blink_id\b/.test(sql.exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'results'").one().sql)) {
-        sql.exec("ALTER TABLE results ADD COLUMN link_id TEXT")
-      }
+      // A table made before one of these columns: add it (tasks without a link make no task.completed).
+      const made = sql.exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'results'").one().sql
+      if (!/\blink_id\b/.test(made)) sql.exec("ALTER TABLE results ADD COLUMN link_id TEXT")
+      if (!/\bsealed\b/.test(made)) sql.exec("ALTER TABLE results ADD COLUMN sealed INTEGER")
       // task.completed: each finished task of a link, in order. The newest row is never purged, so
       // max(seq) is always the head and AUTOINCREMENT never hands out a position twice.
       sql.exec("CREATE TABLE IF NOT EXISTS task_done (seq INTEGER PRIMARY KEY AUTOINCREMENT, link TEXT NOT NULL, task TEXT NOT NULL, status INTEGER NOT NULL, at INTEGER NOT NULL)")
@@ -965,22 +976,27 @@ export class SessionServer extends Server<Env> {
     return sql
   }
 
-  private putBody(id: string, body: ArrayBuffer): void {
+  // The body of result `id` (its row is there), encrypted like the messages: a result can hold what the person answered.
+  // No key only for the relay's own errors while the app is away, and in a session older than the key.
+  private putBody(id: string, body: ArrayBuffer, key: string | null): void {
     const sql = this.results()
+    const data = key ? sealBytes(new Uint8Array(body), key) : new Uint8Array(body)
+    sql.exec("UPDATE results SET sealed = ? WHERE id = ?", key ? 1 : 0, id)
     sql.exec("DELETE FROM result_parts WHERE id = ?", id)
-    for (let n = 0; n * PART_BYTES < body.byteLength; n++) {
-      sql.exec("INSERT INTO result_parts (id, n, data) VALUES (?, ?, ?)", id, n, body.slice(n * PART_BYTES, (n + 1) * PART_BYTES))
+    for (let n = 0; n * PART_BYTES < data.byteLength; n++) {
+      sql.exec("INSERT INTO result_parts (id, n, data) VALUES (?, ?, ?)", id, n, data.slice(n * PART_BYTES, (n + 1) * PART_BYTES).buffer as ArrayBuffer)
     }
   }
 
-  private getBody(id: string, bytes: number): ArrayBuffer {
-    const out = new Uint8Array(bytes)
+  private getBody(id: string): Uint8Array {
+    const parts = this.results().exec<{ data: ArrayBuffer }>("SELECT data FROM result_parts WHERE id = ? ORDER BY n", id).toArray()
+    const out = new Uint8Array(parts.reduce((n, p) => n + p.data.byteLength, 0))
     let at = 0
-    for (const { data } of this.results().exec<{ data: ArrayBuffer }>("SELECT data FROM result_parts WHERE id = ? ORDER BY n", id)) {
+    for (const { data } of parts) {
       out.set(new Uint8Array(data), at)
       at += data.byteLength
     }
-    return out.buffer
+    return out
   }
 
   private resultKeepMs(): number {
@@ -995,7 +1011,7 @@ export class SessionServer extends Server<Env> {
       "UPDATE results SET call = NULL, via = NULL, status = ?, content_type = ?, bytes = ?, at = ?, expires = ? WHERE id = ?",
       r.status, r.contentType, r.body.byteLength, now, now + this.resultKeepMs(), id,
     )
-    this.putBody(id, r.body)
+    this.putBody(id, r.body, this.appMessageKey())
     if (link === null) return
     const sql = this.results()
     const seq = sql.exec<{ seq: number }>("INSERT INTO task_done (link, task, status, at) VALUES (?, ?, ?, ?) RETURNING seq", link, id, r.status, now).one().seq
@@ -1143,10 +1159,10 @@ export class SessionServer extends Server<Env> {
   // automatic link off: a chat that can't download gets the body.
   // `images` (Prefer: images=link) applies before the automatic link: once
   // its images are links, a screenshot's JSON is small enough to come inline.
-  private answer(r: StoredResult, base: string, wantLink: boolean, inline: boolean, images = false): Response {
+  private answer(r: StoredResult, base: string, key: string | null, wantLink: boolean, inline: boolean, images = false): Response {
     let headers: Record<string, string> = {}
     if (images && this.db && !wantLink) {
-      const linked = this.linkImages(r, base)
+      const linked = this.linkImages(r, base, key)
       if (linked) {
         r = linked.r
         headers = { ...headers, ...linked.headers }
@@ -1159,16 +1175,16 @@ export class SessionServer extends Server<Env> {
     // the call's result isn't lost (a retry could repeat the action).
     if (kept !== r) return resultResponse(wantLink ? kept : r, headers)
     const id = generateVerifier()
-    const expires = this.keep(id, r)
+    const expires = this.keep(id, r, key)
     return linkResponse(base, id, r.status, r.contentType, r.body.byteLength, expires, { ...headers, ...(wantLink ? { "preference-applied": "return=link" } : {}) })
   }
 
   // Stores `r` as result `id` (not a task); returns when it expires.
-  private keep(id: string, r: StoredResult): number {
+  private keep(id: string, r: StoredResult, key: string | null): number {
     const now = Date.now()
     const expires = now + this.resultKeepMs()
     this.results().exec("INSERT INTO results (id, task, status, content_type, bytes, at, expires) VALUES (?, 0, ?, ?, ?, ?, ?)", id, r.status, r.contentType, r.body.byteLength, now, expires)
-    this.putBody(id, r.body)
+    this.putBody(id, r.body, key)
     return expires
   }
 
@@ -1186,7 +1202,7 @@ export class SessionServer extends Server<Env> {
   // no task or result id can be, and a task id the app uses again after the
   // first expired gets new ones), so a repeated poll stores nothing twice.
   // null: not JSON, or no image in it was linked.
-  private linkImages(r: StoredResult, base: string, idPrefix?: string): { r: StoredResult; headers: Record<string, string> } | null {
+  private linkImages(r: StoredResult, base: string, key: string | null, idPrefix?: string): { r: StoredResult; headers: Record<string, string> } | null {
     if (!isJsonType(r.contentType)) return null
     let json: Json
     try { json = parseExact(new TextDecoder().decode(r.body)) } catch { return null }
@@ -1210,7 +1226,7 @@ export class SessionServer extends Server<Env> {
         inline++
         return original
       }
-      this.keep(id, img)
+      this.keep(id, img, key)
       linked++
       return url
     })
@@ -1219,20 +1235,20 @@ export class SessionServer extends Server<Env> {
   }
 
   // GET /_as_tasks/<id> (task: true) or /_as_results/<id> on a SQLite-backed object.
-  private serveStored(id: string, task: boolean, base: string, wantLink: boolean, inline = false, images = false): Response {
+  private serveStored(id: string, task: boolean, base: string, key: string | null, wantLink: boolean, inline = false, images = false): Response {
     this.purgeResults()
-    const row = this.results().exec<ResultRow>("SELECT task, status, content_type, bytes, link, at, read_at, expires FROM results WHERE id = ?", id).toArray()[0]
+    const row = this.results().exec<ResultRow>("SELECT task, status, content_type, bytes, link, at, read_at, expires, sealed FROM results WHERE id = ?", id).toArray()[0]
     if (!task) {
       if (!row || row.status === null) return errorResponse("not_found", "result unknown or expired", 404)
       this.markRead(id, row)
-      return resultResponse(this.storedOf(id, row))
+      return resultResponse(this.storedOf(id, row, key))
     }
     if (!row?.task) return errorResponse("not_found", "task unknown", 404, { "x-as-task-state": "unknown" })
     if (row.status === null) return taskPending(id, undefined, this.awayMs())
     // Prefer: images=link on the poll: the result inline with its images as
     // links, decided before the automatic link, as for a call.
-    const result = images && !wantLink && !row.link && isJsonType(row.content_type!) ? this.storedOf(id, row) : null
-    const linked = result && this.linkImages(result, base, `${id}.${row.at}`)
+    const result = images && !wantLink && !row.link && isJsonType(row.content_type!) ? this.storedOf(id, row, key) : null
+    const linked = result && this.linkImages(result, base, key, `${id}.${row.at}`)
     // Handing out the link is the read: the download window is READ_KEEP_MS from now.
     if (!linked && (wantLink || row.link || (!inline && row.bytes! > LINK_OVER_BYTES))) {
       this.markRead(id, row)
@@ -1250,13 +1266,16 @@ export class SessionServer extends Server<Env> {
       const have = this.results().exec<{ expires: number }>("SELECT expires FROM results WHERE id = ?", copy).toArray()[0]
       if (have) return linkResponse(base, copy, r.status, r.contentType, r.body.byteLength, have.expires, headers)
       if (this.storable(r) !== r) return resultResponse(r, headers)
-      return linkResponse(base, copy, r.status, r.contentType, r.body.byteLength, this.keep(copy, r), headers)
+      return linkResponse(base, copy, r.status, r.contentType, r.body.byteLength, this.keep(copy, r, key), headers)
     }
-    return resultResponse(result ?? this.storedOf(id, row), { "x-as-task-state": "done" })
+    return resultResponse(result ?? this.storedOf(id, row, key), { "x-as-task-state": "done" })
   }
 
-  private storedOf(id: string, row: ResultRow): StoredResult {
-    return { status: row.status!, contentType: row.content_type!, body: this.getBody(id, row.bytes!) }
+  private storedOf(id: string, row: ResultRow, key: string | null): StoredResult {
+    const kept = this.getBody(id)
+    const body = !row.sealed ? kept : key ? openBytes(kept, key) : null
+    if (!body) return errorResult("internal_error", "The relay couldn't open this result.", 500)
+    return { status: row.status!, contentType: row.content_type!, body: body.buffer as ArrayBuffer }
   }
 
   // Delivered: the result stays READ_KEEP_MS more, and a task's slot is freed
@@ -1264,7 +1283,7 @@ export class SessionServer extends Server<Env> {
   private markRead(id: string, row: ResultRow): void {
     if (row.read_at !== null) return
     const now = Date.now()
-    this.results().exec("UPDATE results SET read_at = ?, expires = min(expires, ?) WHERE id = ?", now, now + READ_KEEP_MS, id)
+    this.results().exec("UPDATE results SET read_at = ?, expires = min(expires, ?) WHERE id = ?", now, now + envNum(this.env.RESULT_READ_KEEP_MS, READ_KEEP_MS), id)
     // While the app is away the alarm waits for the hold's end: bring it forward.
     if (this.meta!.heldUntil !== null) this.setAlarm(this.holdAlarm())
   }
@@ -1975,7 +1994,7 @@ export class SessionServer extends Server<Env> {
     const images = prefer.has("images=link")
     if (userPath.startsWith("/_as_tasks/")) {
       const taskId = userPath.slice("/_as_tasks/".length)
-      if (this.db) return this.serveStored(taskId, true, base, wantLink || url.searchParams.get("as") === "link", inline, images)
+      if (this.db) return this.serveStored(taskId, true, base, this.linkMessageKey(link, parsed.verifier), wantLink || url.searchParams.get("as") === "link", inline, images)
       this.purgeResults()
       const task = this.tasks.get(taskId)
       // x-as-task-state tells the relay's own answers apart from the app's
@@ -1999,7 +2018,7 @@ export class SessionServer extends Server<Env> {
       }
       return resp
     }
-    if (this.db && userPath.startsWith("/_as_results/")) return this.serveStored(userPath.slice("/_as_results/".length), false, base, false)
+    if (this.db && userPath.startsWith("/_as_results/")) return this.serveStored(userPath.slice("/_as_results/".length), false, base, this.linkMessageKey(link, parsed.verifier), false)
     if (userPath === "/_as_feedback") return saveFeedback(req, this.env, body, { app: this.reg.appId, linkLabel: link.label })
     if (userPath.startsWith("/_as_") && !userPath.startsWith("/_as_events/") && userPath !== SEAL_KEY_PATH) {
       return errorResponse("not_found", "unknown internal path", 404)
@@ -2104,7 +2123,7 @@ export class SessionServer extends Server<Env> {
     }
 
     const out = await promise
-    return out instanceof Response ? out : this.answer(out, base, wantLink, inline, images)
+    return out instanceof Response ? out : this.answer(out, base, this.linkMessageKey(link, parsed.verifier), wantLink, inline, images)
   }
 
   // ── Debug (DEBUG=1 only; worker.ts forwards /_debug/<op>/<sessionId>) ──

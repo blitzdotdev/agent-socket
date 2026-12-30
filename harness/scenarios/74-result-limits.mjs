@@ -1,6 +1,7 @@
 // 74-result-limits — the per-session caps on stored results and their expiry,
 // on a second relay booted with small ones (RESULTS_PER_HOUR=3,
-// RESULT_BYTES_PER_HOUR=2000, RESULT_BYTES_HELD=1800, RESULT_KEEP_MS=3000):
+// RESULT_BYTES_PER_HOUR=2000, RESULT_BYTES_HELD=1800, RESULT_KEEP_MS=3000,
+// RESULT_READ_KEEP_MS=1200):
 //   - a 4th result in the hour → 429 too_many_results (a link asked for isn't
 //     made; an automatic one answers the body inline instead; a
 //     task gets it as its result);
@@ -10,6 +11,7 @@
 //     (and no Preference-Applied), and so does every image after it, even one
 //     that would fit;
 //   - a task whose app never answers ends with 504 tool_timeout after RESULT_KEEP_MS;
+//   - a result that was read is gone after RESULT_READ_KEEP_MS, one that wasn't stays;
 //   - while the app is away, the alarm deletes a result when it expires
 //     (nothing read it), and its URL answers 404.
 
@@ -20,7 +22,7 @@ import { bootRelay } from "../lib/boot.mjs"
 const VARS = {
   // Raw sockets send no heartbeat: a long timeout keeps them alive throughout.
   DEBUG: "1", HEARTBEAT_TIMEOUT_MS: "300000", RESUME_GRACE_MS: "60000",
-  RESULTS_PER_HOUR: "3", RESULT_BYTES_PER_HOUR: "2000", RESULT_BYTES_HELD: "1800", RESULT_KEEP_MS: "3000",
+  RESULTS_PER_HOUR: "3", RESULT_BYTES_PER_HOUR: "2000", RESULT_BYTES_HELD: "1800", RESULT_KEEP_MS: "3000", RESULT_READ_KEEP_MS: "1200",
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 // Two tiny images in one JSON result.
@@ -56,6 +58,13 @@ export default async function () {
       }
       return { c, sessionId, token, link }
     }
+
+    // Read: gone soon after.
+    const s0 = await session()
+    const [readOne, unread] = [(await s0.link("read")).json.result_url, (await s0.link("not read")).json.result_url]
+    const reads = [(await fetch(readOne)).status, (await fetch(readOne)).status]
+    await sleep(1500)
+    a.equal([...reads, (await fetch(readOne)).status, (await fetch(unread)).status], [200, 200, 404, 200], "a read result: again for a while, then gone; one not read stays")
 
     // Count: 3 results an hour.
     const s1 = await session()
