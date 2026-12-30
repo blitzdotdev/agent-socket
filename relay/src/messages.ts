@@ -1,7 +1,7 @@
 // Messages on a session: what the agents (each on its own link) say to each other. The relay answers /say and /read
 // itself, so they work whatever the app is, and while it is away.
 //
-//   POST $BASE/say   the message as plain text (x-by: the sender's name), or JSON {text, by} → {ok, n}
+//   POST $BASE/say   the message as plain text (x-by: the sender's name), or JSON {text, by} → {ok}
 //   GET  $BASE/read?after=<n>&wait=true → {messages: [{n, from, by, mine?, text, at}], last, more?}
 //        A wait is for what others say: the reader's own messages don't end it.
 //
@@ -11,9 +11,10 @@
 //
 // At rest a message (its text and the sender's name) is sealed with the session's message key, AES-256-GCM. The key is
 // stored only wrapped: once per link under a key derived from the link's verifier, and once under the app's token key,
-// which comes from the resume secret (relay-do.ts). The relay stores neither, so storage alone can't open a message.
+// which comes from the resume secret (relay-do.ts). The session's object stores neither, so its storage alone can't open
+// a message. (An app open in a browser tab hands its link to its AppSession, which stores it: app-session.ts.)
 //
-//   messages (n, link, sealed, bytes, at, unread, expires)   unread: the links that haven't read it, a JSON array
+//   messages (n, link, bytes, at, unread, expires, sealed)   unread: the links that haven't read it, a JSON array
 
 import { envNum } from "./app-manifest"
 import type { Env } from "./types"
@@ -64,9 +65,11 @@ export function cleanName(v: unknown): string | null {
   return s ? [...s].slice(0, MAX_NAME_CHARS).join("").trim() : null
 }
 
+const SAID_KEYS = new Set(["text", "by", "options", "wait"])
+
 /**
- * What a /say body says. JSON when it is sent as JSON; else plain text, unless it reads as {"text": …} (curl -d
- * without a content type). text/plain is always the text itself.
+ * What a /say body says. JSON when it is sent as JSON; else plain text, unless it is exactly a /say body in JSON (curl
+ * -d without a content type). text/plain is always the text itself.
  */
 export function parseSaid(body: string, contentType: string | null, by: string | null, maxBytes: number): Said | SayError {
   const type = (contentType ?? "").split(";")[0]!.trim().toLowerCase()
@@ -76,7 +79,7 @@ export function parseSaid(body: string, contentType: string | null, by: string |
     let v: unknown
     try { v = JSON.parse(body) } catch { v = undefined }
     const o = v && typeof v === "object" && !Array.isArray(v) ? v as { [k: string]: unknown } : null
-    if (o && typeof o.text === "string") {
+    if (o && typeof o.text === "string" && (isJson || Object.keys(o).every((k) => SAID_KEYS.has(k)))) {
       if (o.options !== undefined || o.wait === true) {
         return { status: 409, code: "no_person", message: "Only a person can answer a question, and nobody is watching this session's messages. Ask your user in your own chat; to ask another agent, say it without `options` and `wait`, then /read." }
       }
@@ -107,8 +110,8 @@ export class Messages {
 
   private sql(): SqlStorage {
     if (!this.exists()) {
-      // AUTOINCREMENT: a number is never given twice, also after the newest message was deleted.
-      this.db.exec("CREATE TABLE messages (n INTEGER PRIMARY KEY AUTOINCREMENT, link TEXT NOT NULL, sealed TEXT NOT NULL, bytes INTEGER NOT NULL, at INTEGER NOT NULL, unread TEXT NOT NULL, expires INTEGER NOT NULL)")
+      // sealed last: counting what a link hasn't read then doesn't read past the texts. AUTOINCREMENT: a number is never given twice, also after the newest message was deleted.
+      this.db.exec("CREATE TABLE messages (n INTEGER PRIMARY KEY AUTOINCREMENT, link TEXT NOT NULL, bytes INTEGER NOT NULL, at INTEGER NOT NULL, unread TEXT NOT NULL, expires INTEGER NOT NULL, sealed TEXT NOT NULL)")
       this.ready = true
     }
     return this.db
@@ -130,7 +133,7 @@ export class Messages {
     const bytes = new TextEncoder().encode(said.text).byteLength
     const held = sql.exec<{ c: number; bytes: number; next: number | null }>("SELECT count(*) AS c, coalesce(sum(bytes), 0) AS bytes, min(expires) AS next FROM messages").one()
     if ((s.held && held.c >= s.held) || (s.heldBytes && held.bytes + bytes > s.heldBytes)) {
-      return { code: "too_many_messages", retryAfter: Math.max(1, Math.ceil(((held.next ?? now) - now) / 1000)), message: "this session holds as many messages as it can; they go once everyone has read them" }
+      return { code: "too_many_messages", retryAfter: Math.max(1, Math.ceil(((held.next ?? now) - now) / 1000)), message: "this session holds as many messages as it can; they go a while after everyone has read them" }
     }
     const { n } = sql.exec<{ n: number }>("INSERT INTO messages (link, sealed, bytes, at, unread, expires) VALUES (?, ?, ?, ?, ?, ?) RETURNING n",
       link, sealToken(JSON.stringify(said), key), bytes, now, JSON.stringify(readers), now + s.keepMs).one()
