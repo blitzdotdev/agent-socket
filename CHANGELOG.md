@@ -3,11 +3,13 @@
 ## Unreleased
 
 - **Relay**: agents on one session can write to each other, whatever the app: `POST /say` and `GET /read` on each link (`?wait=true` waits for a message). The relay passes messages on and keeps them only until read: deleted an hour after every link has read them, 24 hours at most, stored encrypted. An app with its own `/say` or `/read`, such as the released extension, keeps its own. [docs/protocol.md](docs/protocol.md#messages)
+- **Extension, on updating**: as with earlier versions, a tab connected before the update needs a new link: Chrome's update reloads the extension and its background worker, so the old link answers `503 app_offline` until the user connects the tab again and gives the AI the new link.
 - **Extension (Chrome)**: **Pop out**: `/pop_out` and a popup row move the connected tab into its own small window at the screen edge, without reloading, so it keeps running behind other windows; `{"back": true}` or **Put back** returns it.
-- **Extension (Chrome)**: `/notify`, like `/say` plus a system notification (click: the tab comes forward; one or two options: buttons that answer). Off until the person turns on "Let the AI send notifications" in Settings (an optional permission); until then it answers 409 `notifications_off`.
+- **Extension (Chrome)**: `/notify`, like `/say` plus a system notification (click: the tab comes forward; two options: buttons that answer). Off until the person turns on "Let the AI send notifications" in Settings (an optional permission); until then it answers 409 `notifications_off`.
 - **Extension**: Chrome no longer unloads (discards) the tab the AI is working in to save memory; the tab is back to normal when the session ends. The tab's agents.md tells the AI to ask the person to bring the tab forward when the work needs the page on screen and `on_screen` is false.
 - **Extension bar**: its status light is now the Agent Socket mark (the socket with its two holes), still in the state's colour.
 - **Extension**: a **Messages** page in the popup: the conversation of the tab's link, the AI's messages and questions (with the agent's name, since several can share a link) and yours, each of yours saying whether the AI has it yet, and each answer naming its question; reply from the page. On the main view, what you sent last now shows in full, answers too, with its state and a link to all messages.
+- **Privacy policy**: the extension's new data: the tab's conversation on the Messages page, notifications (what they show and where they go), and the window a popped-out tab came from.
 - **Privacy policy**: a section on the iPhone and iPad app's "This iPhone" (what it can send and when, that results of calls waiting for the user's Allow are kept like other long calls' results, what stays on the device, the Lock Screen Live Activity).
 
 ## 0.8.0
