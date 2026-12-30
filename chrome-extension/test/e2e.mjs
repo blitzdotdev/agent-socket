@@ -2088,6 +2088,8 @@ async function main() {
       // It grows past its current size (the size the agent asked for, to render bigger).
       if (grown.width !== 760 || grown.height !== 520 || bigger.json.window.width !== 760 || bigger.json.window.height !== 520) throw new Error(`resize: ${JSON.stringify({ grown, reply: bigger.json.window })}`)
       if ((await callAt(base, "/pop_out", { width: 10.5 })).status !== 400) throw new Error("a fractional width taken")
+      if ((await callAt(base, "/pop_out", { width: 1e300 })).status !== 400) throw new Error("a huge width taken")
+      if ((await callAt(base, "/pop_out", { back: "true" })).status !== 400) throw new Error("a string back taken")
       const back = await callAt(base, "/pop_out", { back: true })
       if (back.status !== 200 || back.json.popped !== false) throw new Error(JSON.stringify(back))
       if ((await win()).windowId !== before.windowId) throw new Error("not back in its window")

@@ -844,7 +844,7 @@ export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusa
     // Safari web extensions have no notifications API.
     ...(SAFARI ? [] : [{
       path: "/notify",
-      description: `Like /say, and it also shows a system notification, so the person sees it when they're away from the tab or in another app: that you're done, stuck, or need them. Clicking it brings the tab forward; with \`options\` (one or two fit as buttons) they can answer from the notification. Off until the person turns on notifications in the extension: then it answers 409 \`notifications_off\` and shows nothing, so use /say or write in the chat. At most ${NOTE_MAX} characters, no secrets.`,
+      description: `Like /say, and it also shows a system notification, so the person sees it when they're away from the tab or in another app: that you're done, stuck, or need them. Clicking it brings the tab forward; with two \`options\` they can answer from the notification's buttons (with more, a click opens the tab to answer there). Off until the person turns on notifications in the extension: then it answers 409 \`notifications_off\` and shows nothing, so use /say or write in the chat. At most ${NOTE_MAX} characters, no secrets.`,
       input_schema: {
         type: "object", required: ["text"],
         properties: {
@@ -871,14 +871,15 @@ export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusa
       input_schema: {
         type: "object",
         properties: {
-          width: { type: "integer", minimum: 320, description: "Window width in px (default 520)." },
-          height: { type: "integer", minimum: 240, description: "Window height in px (default 420)." },
+          width: { type: "integer", minimum: 320, maximum: 10000, description: "Window width in px (default 520)." },
+          height: { type: "integer", minimum: 240, maximum: 10000, description: "Window height in px (default 420)." },
           back: { type: "boolean", default: false, description: "Put the tab back in the window it came from." },
         },
       },
       handler: async ({ body }) => {
         const args = parseBody(body) ?? {}
-        for (const k of ["width", "height"]) if (args[k] != null && !Number.isInteger(args[k])) return bad(`${k} must be a whole number of px`)
+        for (const k of ["width", "height"]) if (args[k] != null && (!Number.isInteger(args[k]) || args[k] < 1 || args[k] > 10000)) return bad(`${k} must be a whole number of px, up to 10000`)
+        if (args.back != null && typeof args.back !== "boolean") return bad("back must be true or false")
         return popOut({ width: args.width, height: args.height, back: args.back === true })
       },
     }]),
