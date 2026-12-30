@@ -1,7 +1,7 @@
 // 14-tools-json-shape — registered tools surface in tools.json with correct shape.
 
 import { Assert } from "../lib/assert.mjs"
-import { openRawWs, httpGet } from "../lib/relay.mjs"
+import { openRawWs, httpGet, RELAY_TOOLS } from "../lib/relay.mjs"
 
 export default async function () {
   const a = new Assert("14-tools-json-shape")
@@ -45,7 +45,7 @@ export default async function () {
   a.equal(json.version, "1.0", "schema version 1.0")
   a.equal(json.app.id, "as_app_anon", "app.id matches register")
   a.equal(json.app.description, "32x32 pixel canvas the AI can paint.", "appDescription round-trips into app.description")
-  a.ok(Array.isArray(json.tools) && json.tools.length === 2, "tools array has 2 entries", { tools: json.tools })
+  a.equal(json.tools?.slice(2).map((t) => `${t.method} ${t.path}`), RELAY_TOOLS, "tools: the app's 2, then the relay's own")
 
   const set_pixel = json.tools.find((t) => t.path === "/set_pixel")
   a.ok(set_pixel, "set_pixel tool present", { tools: json.tools })

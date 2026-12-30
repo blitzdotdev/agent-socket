@@ -46,6 +46,13 @@ The Cloudflare Worker and Durable Object behind agentsocket.dev. Apps hold a Web
 | `RESULT_BYTES_PER_HOUR` | 1073741824 | …and their bytes (1 GiB). |
 | `RESULT_KEEP_MS` | 86400000 | How long a stored result is kept at most (24 h); an hour after its first read if that's sooner. A task still waiting for its app this long ends with `504 tool_timeout`. |
 | `RESULT_BYTES_HELD` | 4294967296 | Stored results a session may hold at once (4 GiB, under Cloudflare's 10 GB per object); past it, `429 too_many_results`. |
+| `MESSAGE_READ_KEEP_MS` | 3600000 | [Messages](../docs/protocol.md#messages) between agents: how long one is kept once everyone it was for has read it (an hour)… |
+| `MESSAGE_KEEP_MS` | 86400000 | …and at most, read or not (24 h). |
+| `MESSAGE_WAIT_MS` | 25000 | How long `GET /read?wait=true` waits for a message. |
+| `MESSAGE_MAX_BYTES` | 65536 | One message's text. |
+| `MESSAGES_HELD` | 500 | Messages a session may hold at once; past it, `429 too_many_messages`. `0`: no limit. |
+| `MESSAGE_BYTES_HELD` | 4194304 | …and their text in all (4 MiB). `0`: no limit. |
+| `MESSAGES_PER_MIN` | 60 | Messages a minute on one link. `0`: no limit. |
 | `HEARTBEAT_TIMEOUT_MS` | 50000 | How long the app's socket may stay silent before the relay drops it and holds the session for resume. The SDK pings every 25 s. |
 | `RESUME_GRACE_MS` | 86400000 | How long a dropped app's session is held for resume (24 h), in Durable Object storage. A session registered with `keep` is held until the app ends it. `0` turns resume off. |
 | `APP_MANIFEST_TTL_MS` | 3600000 | How long an app's manifest is cached (an hour); a manifest that failed to load is retried after a minute at most. |

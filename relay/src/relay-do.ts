@@ -43,8 +43,11 @@
 // SQLite-backed objects also keep the Events extension's task.completed
 // (events.ts): `task_done`, a log of finished tasks by the link that started
 // them (a cursor is its seq), and the link's webhook subscriptions and stream
-// markers (event-hooks.ts), served to /mcp under /v1/t/<token>/_as_events/.
+// markers (event-hooks.ts), served to /mcp under /v1/t/<token>/_as_events/;
+// and what the agents say to each other (messages.ts: /say and /read, which
+// the relay answers itself).
 
+import { MESSAGES_NOTE, MESSAGE_TOOLS, Messages, READ_PATH, SAY_PATH, messageSettings, parseSaid } from "./messages"
 import { Server, type Connection } from "partyserver"
 import type {
   Env,
@@ -66,6 +69,8 @@ import {
   generateVerifier,
   makeAgentToken,
   matchResumeSecret,
+  generateMessageKey,
+  messageWrapKey,
   openToken,
   parseAgentToken,
   sealToken,
@@ -136,6 +141,7 @@ const DEFAULT_RESULT_BYTES_HELD = 4 * 1024 * 1024 * 1024
 // approval nobody gave), so it doesn't hold a place in the cap for good.
 const DEFAULT_RESULT_KEEP_MS = 24 * 3_600_000
 const HOUR_MS = 3_600_000
+const READ_WAIT_TAG = "read-wait"
 const DEFAULT_RESUME_GRACE_MS = 24 * 60 * 60 * 1000
 // The hold of a session registered with `keep`: until the app ends it. An alarm needs a date, so 100 years.
 const KEEP_MS = 36_500 * DEFAULT_RESUME_GRACE_MS
@@ -239,6 +245,8 @@ interface SessionMeta {
   keep?: true
   /** The address key this session counts against (limits.ts), told to the limits object when it ends. */
   limitKey?: string
+  /** The session's message key (messages.ts), wrapped under the app's token key. */
+  messageKey?: string
 }
 
 interface StoredToken {
@@ -246,6 +254,10 @@ interface StoredToken {
   mintedAt: number
   /** sealToken(token, tokenKey) */
   sealed: string
+  /** The session's message key, wrapped under a key from this link's verifier. */
+  messageKey?: string
+  /** The name this link's agent gave last with a message, sealed with the message key. */
+  by?: string
 }
 
 interface StoredTask {
@@ -274,6 +286,11 @@ interface SocketState {
 function stateOf(c: Connection): SocketState | null {
   try { return (c.state as SocketState | null) ?? null } catch { return null }
 }
+
+/** Worker → session object: a socket that hears when there is a message after `after` (readWait). */
+export const READ_WAIT_PATH = "/_as_read_wait"
+/** Session object → worker, never to the agent: nothing to read after this number yet, and the agent wants to wait. */
+export const READ_WAIT_HEADER = "x-as-read-wait"
 
 export class SessionServer extends Server<Env> {
   static options = { hibernate: true }
@@ -311,6 +328,8 @@ export class SessionServer extends Server<Env> {
   resultsReady = false
   // Events webhooks and stream markers (SQLite-backed objects only). One principal per link: its id.
   readonly subs: EventSubs | null
+  // What the agents say to each other (SQLite-backed objects only).
+  readonly messages: Messages | null
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
@@ -322,6 +341,7 @@ export class SessionServer extends Server<Env> {
     } catch {}
     this.db = db
     this.calls = new CallCounter(env)
+    this.messages = db ? new Messages(db, env) : null
     this.subs = db ? new EventSubs({
       sql: db, env, ctx, deliveries: new CallCounter(env, "deliveries"), name: TASK_EVENT,
       log: (link, task) => this.taskLog(link, task),
@@ -415,6 +435,7 @@ export class SessionServer extends Server<Env> {
     const url = new URL(request.url)
     if (request.headers.get("upgrade")?.toLowerCase() === "websocket") {
       await this.onStart()
+      if (url.pathname === READ_WAIT_PATH) return this.readWait(url)
       const refusal = this.upgradeRefusal(url)
       if (refusal) {
         const { 0: client, 1: server } = new WebSocketPair()
@@ -477,6 +498,82 @@ export class SessionServer extends Server<Env> {
     if (this.debug) console.log(`[DO] WS connected sessionId=${this.sessionId}, awaiting register`)
   }
 
+  // ── Messages (messages.ts) ────────────────────────────────────────
+
+  // Whether the relay answers /say and /read here: an app with either tool of its own keeps both (the extension
+  // before it showed the session's messages).
+  private hasMessages(): boolean {
+    return !!this.messages && !this.reg?.tools.some((t) => t.path === SAY_PATH || t.path === READ_PATH)
+  }
+
+  // The message key, made when the app attaches and wrapped for it and for every link (a link made before this
+  // relay had messages gets its copy here; only then can the relay see the links again, with the app's key).
+  private ensureMessageKey(tokenKey: string): void {
+    if (!this.messages || this.meta!.messageKey) return
+    const key = generateMessageKey()
+    this.meta = { ...this.meta!, messageKey: sealToken(key, messageWrapKey(tokenKey)) }
+    for (const [id, t] of this.tokens) {
+      const parsed = parseAgentToken(openToken(t.sealed, tokenKey) ?? "")
+      if (!parsed) continue
+      const stored = { ...t, messageKey: sealToken(key, messageWrapKey(parsed.verifier)) }
+      this.tokens.set(id, stored)
+      this.write(this.ctx.storage.put(`t:${id}`, stored))
+    }
+  }
+
+  // A read waiting for a message: the worker holds the agent's request and waits on this socket, which hibernates,
+  // so a waiting agent doesn't keep the object awake. It only hears that there is something; the worker reads again.
+  private readWait(url: URL): Response {
+    const { 0: client, 1: server } = new WebSocketPair()
+    const after = Number(url.searchParams.get("after")) || 0
+    this.ctx.acceptWebSocket(server, [READ_WAIT_TAG])
+    server.serializeAttachment({ after })
+    if (!this.meta || !this.messages || this.messages.hasAfter(after)) this.wakeReader(server)
+    return new Response(null, { status: 101, webSocket: client })
+  }
+
+  private wakeReader(ws: WebSocket): void {
+    try { ws.send("read"); ws.close(1000, "read") } catch { /* the worker already gave up */ }
+  }
+
+  private wakeReaders(): void {
+    for (const ws of this.ctx.getWebSockets(READ_WAIT_TAG)) this.wakeReader(ws)
+  }
+
+  private handleMessages(req: Request, url: URL, body: string, verifier: string, linkId: string, link: StoredToken): Response {
+    const json = (v: unknown, headers?: Record<string, string>) => new Response(JSON.stringify(v), { headers: { "content-type": "application/json; charset=utf-8", "x-content-type-options": "nosniff", "cache-control": "no-store", ...headers } })
+    const messages = this.messages!
+    const key = link.messageKey ? openToken(link.messageKey, messageWrapKey(verifier)) : null
+    if (!key) return errorResponse("app_offline", "This session has no messages yet: they start once its app has reconnected.", 503)
+    if (url.pathname.endsWith(READ_PATH)) {
+      if (req.method !== "GET") return errorResponse("not_found", `use GET ${READ_PATH}`, 405, { allow: "GET" })
+      const given = url.searchParams.get("after")
+      const after = given === null || given === "" ? 0 : Number(given)
+      if (!Number.isSafeInteger(after) || after < 0) return errorResponse("protocol_error", "after must be a message's number", 400)
+      const wait = ["true", "1"].includes(url.searchParams.get("wait") ?? "")
+      const got = messages.read(linkId, after, key)
+      if (got.messages.length) this.rearm()
+      // Nothing yet: the worker waits, then asks again.
+      return json(got, wait && !got.messages.length ? { [READ_WAIT_HEADER]: String(after) } : undefined)
+    }
+    if (req.method !== "POST") return errorResponse("not_found", `use POST ${SAY_PATH}`, 405, { allow: "POST" })
+    const said = parseSaid(body, req.headers.get("content-type"), req.headers.get("x-by"), messageSettings(this.env).maxBytes)
+    if ("status" in said) return errorResponse(said.code, said.message, said.status)
+    const known = link.by ? openToken(link.by, key) : null
+    if (said.by === null) said.by = known
+    else if (said.by !== known) {
+      const stored = { ...link, by: sealToken(said.by, key) }
+      this.tokens.set(linkId, stored)
+      this.write(this.ctx.storage.put(`t:${linkId}`, stored))
+    }
+    const readers = [...this.tokens.keys()].filter((id) => id !== linkId)
+    const r = messages.say(said, linkId, readers, key)
+    if ("code" in r) return errorResponse(r.code, r.message, 429, { "retry-after": String(r.retryAfter) })
+    this.rearm()
+    this.wakeReaders()
+    return json({ ok: true, n: r.n, readers: readers.length })
+  }
+
   private setDeadline(c: Connection, onExpiry: () => void): void {
     this.deadlines.set(c.id, setTimeout(() => {
       this.deadlines.delete(c.id)
@@ -533,6 +630,7 @@ export class SessionServer extends Server<Env> {
     const now = Date.now()
     c.setState({ role: "app", since: now, seenAt: now, key: tokenKey } satisfies SocketState)
     this.appWs = c
+    this.ensureMessageKey(tokenKey)
     this.markAttached(now)
   }
 
@@ -568,6 +666,8 @@ export class SessionServer extends Server<Env> {
     this.write(this.wipeStorage())
     this.resultsReady = false
     this.subs?.reset()
+    this.messages?.reset()
+    this.wakeReaders()
     if (this.debug) console.log(`[DO] session ended sessionId=${this.sessionId}`)
   }
 
@@ -973,11 +1073,11 @@ export class SessionServer extends Server<Env> {
     if (this.meta!.heldUntil !== null) this.setAlarm(this.holdAlarm())
   }
 
-  // While the app is away: the hold's end, or a stored result's expiry if
-  // sooner (the alarm deletes it).
+  // While the app is away: the hold's end, or a stored result's or message's
+  // expiry if sooner (the alarm deletes it).
   private holdAlarm(): number {
     const next = this.db ? this.results().exec<{ t: number | null }>("SELECT min(expires) AS t FROM results").one().t : null
-    return Math.min(this.meta!.heldUntil!, next ?? Infinity)
+    return Math.min(this.meta!.heldUntil!, next ?? Infinity, this.messages?.nextExpiry() ?? Infinity)
   }
 
   // How long the app has been away (its session held for a resume), or null
@@ -1024,6 +1124,7 @@ export class SessionServer extends Server<Env> {
     await this.subs?.runDue().catch((e) => console.error(`[DO] event retries failed sessionId=${this.sessionId}:`, e))
     if (this.db) this.purgeResults()
     const now = Date.now()
+    this.messages?.purge(now)
     if (this.meta.heldUntil !== null) {
       if (now >= this.meta.heldUntil) {
         if (this.debug) console.log(`[DO] alarm: hold expired sessionId=${this.sessionId}`)
@@ -1346,7 +1447,8 @@ export class SessionServer extends Server<Env> {
     const token = makeAgentToken(this.sessionId, verifier)
     const url = `__BASE__/v1/t/${token}/agents.md`  // SDK rewrites __BASE__ to actual host
     const label = typeof msg.label === "string" ? msg.label.slice(0, 256) : ""
-    const stored: StoredToken = { label, mintedAt: Date.now(), sealed: sealToken(token, key) }
+    const messageKey = this.meta?.messageKey ? openToken(this.meta.messageKey, messageWrapKey(key)) : null
+    const stored: StoredToken = { label, mintedAt: Date.now(), sealed: sealToken(token, key), ...(messageKey ? { messageKey: sealToken(messageKey, messageWrapKey(verifier)) } : {}) }
     const id = verifierId(verifier)
     this.tokens.set(id, stored)
     this.write(this.ctx.storage.put(`t:${id}`, stored))
@@ -1386,6 +1488,7 @@ export class SessionServer extends Server<Env> {
     if (!this.tokens.delete(id)) return false
     this.linkBuckets.delete(id)
     this.subs?.end(id, failure("Forbidden", "this link was revoked").error)
+    this.messages?.revoked(id)
     this.write(this.ctx.storage.delete(`t:${id}`))
     return true
   }
@@ -1529,6 +1632,15 @@ export class SessionServer extends Server<Env> {
   // ── HTTP entry ────────────────────────────────────────────────────
 
   async onRequest(req: Request): Promise<Response> {
+    const res = await this.answerRequest(req)
+    // Any reply on a link says how many messages wait for its agent.
+    const verifier = this.meta && this.messages && res.status < 400 ? parseAgentToken(new URL(req.url).pathname.split("/")[3] ?? "")?.verifier : null
+    const unread = verifier && this.hasMessages() ? this.messages!.unread(verifierId(verifier)) : 0
+    if (unread) res.headers.set("x-as-unread", String(unread))
+    return res
+  }
+
+  private async answerRequest(req: Request): Promise<Response> {
     const url = new URL(req.url)
     const pathname = url.pathname
 
@@ -1591,7 +1703,8 @@ export class SessionServer extends Server<Env> {
       const md = hasFrameworkContract(appMd) ? appMd : FRAMEWORK_PREAMBLE + appMd
       // The relay's own note, last (production: a free public service, don't abuse it).
       const note = this.env.AGENTS_MD_NOTE?.trim()
-      const body = note ? `${md.replace(/\s+$/, "")}\n\n---\n\n_${note}_\n` : md
+      const said = this.hasMessages() ? `${md.replace(/\s+$/, "")}\n\n## Other agents\n\n${MESSAGES_NOTE}\n` : md
+      const body = note ? `${said.replace(/\s+$/, "")}\n\n---\n\n_${note}_\n` : said
       return new Response(body, {
         status: 200,
         headers: {
@@ -1608,7 +1721,7 @@ export class SessionServer extends Server<Env> {
           name: this.reg.appId,
           description: this.reg.appDescription,
         },
-        tools: this.reg.tools.map((t) => ({
+        tools: [...this.reg.tools, ...(this.hasMessages() ? MESSAGE_TOOLS : [])].map((t) => ({
           method: t.method,
           path: t.path,
           description: t.description,
@@ -1681,6 +1794,9 @@ export class SessionServer extends Server<Env> {
     if (userPath.startsWith("/_as_events/")) {
       return req.method === "POST" ? this.handleEvents(userPath.slice("/_as_events/".length), body, linkId, url.host) : errorResponse("not_found", "POST only", 405, { allow: "POST" })
     }
+
+    // The relay's own: also while the app is away.
+    if ((userPath === SAY_PATH || userPath === READ_PATH) && this.hasMessages()) return this.handleMessages(req, url, body, parsed.verifier, linkId, link)
 
     // The app dropped and may resume while the session is held.
     if (!this.appWs) {
@@ -1787,6 +1903,7 @@ export class SessionServer extends Server<Env> {
         results: this.db?.exec<{ n: number }>("SELECT count(*) AS n FROM sqlite_master WHERE name = 'results'").one().n
           ? this.db.exec<{ n: number }>("SELECT count(*) AS n FROM results").one().n
           : null,
+        messages: this.messages?.stored() ?? null,
         storageKeys: keys,
       })
     }

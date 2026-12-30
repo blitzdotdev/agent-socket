@@ -35,7 +35,8 @@
 // URL), so the DO only lets the socket in once its first frame proves the
 // resume secret.
 
-import { NO_SESSION_HEADER, SessionServer } from "./relay-do"
+import { NO_SESSION_HEADER, READ_WAIT_HEADER, READ_WAIT_PATH, SessionServer } from "./relay-do"
+import { messageSettings } from "./messages"
 import { AppSession } from "./app-session"
 import { AppHost, PAGE_STEP, handleApps } from "./apps"
 import { GLOBAL_KEY, LIMIT_KEY_HEADER, LimitsServer, addressKey, globalLimits, sessionLimits } from "./limits"
@@ -194,7 +195,16 @@ const worker = {
         body = await readBodyCapped(req.body, MAX_REQUEST_BODY_BYTES)
         if (!body) return errorResponse("body_too_large", `max ${MAX_REQUEST_BODY_BYTES} bytes`, 413)
       }
-      let res = await env.RELAY.get(env.RELAY.idFromName(parsed.sessionId)).fetch(new Request(req, { body }))
+      const stub = env.RELAY.get(env.RELAY.idFromName(parsed.sessionId))
+      let res = await stub.fetch(new Request(req, { body }))
+      const waitAfter = res.headers.get(READ_WAIT_HEADER)
+      if (waitAfter !== null) {
+        // GET /read?wait=true with nothing to read: wait here, then read again without waiting.
+        await untilMessage(stub, waitAfter, messageSettings(env).waitMs)
+        const again = new URL(req.url)
+        again.searchParams.delete("wait")
+        res = await stub.fetch(new Request(again, req))
+      }
       if (!res.headers.has(NO_SESSION_HEADER)) return res
       // The header is for the worker only: every request to a session that isn't there gets the same answer.
       res = new Response(res.body, res)
@@ -210,6 +220,21 @@ const worker = {
     return errorResponse("not_found", "no route", 404)
   },
 } satisfies ExportedHandler<Env>
+
+// Until the session has a message after `after`, or `ms` have passed (relay-do.ts readWait).
+async function untilMessage(stub: DurableObjectStub, after: string, ms: number): Promise<void> {
+  const ws = (await stub.fetch(`https://session${READ_WAIT_PATH}?after=${after}`, { headers: { upgrade: "websocket" } })).webSocket
+  if (!ws) return
+  ws.accept()
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, ms)
+    const done = () => { clearTimeout(timer); resolve() }
+    ws.addEventListener("message", done)
+    ws.addEventListener("close", done)
+    ws.addEventListener("error", done)
+  })
+  try { ws.close(1000) } catch {}
+}
 
 const RUNTIME_PATH = "/apps/runtime.js"
 

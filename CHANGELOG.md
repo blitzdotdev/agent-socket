@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Relay**: agents on one session can write to each other, whatever the app: `POST /say` and `GET /read` on each link (`?wait=true` waits for a message). The relay passes messages on and keeps them only until read: deleted an hour after every link has read them, 24 hours at most, stored encrypted. An app with its own `/say` or `/read`, such as the released extension, keeps its own. [docs/protocol.md](docs/protocol.md#messages)
 - **Extension (Chrome)**: **Pop out**: `/pop_out` and a popup row move the connected tab into its own small window at the screen edge, without reloading, so it keeps running behind other windows; `{"back": true}` or **Put back** returns it.
 - **Extension (Chrome)**: `/notify`, like `/say` plus a system notification (click: the tab comes forward; one or two options: buttons that answer). Off until the person turns on "Let the AI send notifications" in Settings (an optional permission); until then it answers 409 `notifications_off`.
 - **Extension**: Chrome no longer unloads (discards) the tab the AI is working in to save memory; the tab is back to normal when the session ends. The tab's agents.md tells the AI to ask the person to bring the tab forward when the work needs the page on screen and `on_screen` is false.
