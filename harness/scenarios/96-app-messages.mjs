@@ -21,13 +21,14 @@ const KEEP = Number(process.env.MESSAGE_READ_KEEP_MS)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 async function app(tools = []) {
-  const got = []
+  const got = [], heard = []
   const session = await connect({
     appId: "as_app_anon", agentsMd: "# app messages", baseUrl: RELAY_HTTP, tools,
     onDisconnect: ({ reconnect }) => { if (app.held) app.resume = reconnect; else setTimeout(reconnect, 100) },
     onMessage: (m) => { got.push(m) },
+    onHeard: (n) => { heard.push(n) },
   })
-  return { session, got, link: async () => agent((await session.mintAgentToken({ label: "a" })).url.replace(/\/agents\.md$/, "")) }
+  return { session, got, heard, link: async () => agent((await session.mintAgentToken({ label: "a" })).url.replace(/\/agents\.md$/, "")) }
 }
 function agent(base) {
   const req = async (path, init) => { const r = await fetch(base + path, init); const text = await r.text(); let json; try { json = JSON.parse(text) } catch {} return { status: r.status, headers: r.headers, text, json } }
@@ -43,7 +44,7 @@ export default async function () {
   const skip = await needsDebug()
   if (skip) return skip
   const a = new Assert("96-app-messages")
-  await Promise.all([talking(a), questions(a), refused(a), order(a), riding(a), restarted(a), olderStore(a)])
+  await Promise.all([talking(a), questions(a), refused(a), order(a), riding(a), heardAndPassedOn(a), restarted(a), olderStore(a)])
   await away(a)
 }
 
@@ -275,6 +276,40 @@ async function order(a) {
   await until(() => heard.length === 3, "a live message")
   a.equal(heard, ["one, while away", "two, before the app is ready", "three"], "then all of it, in order, and live ones after it")
   c.close()
+}
+
+async function heardAndPassedOn(a) {
+  let late
+  const { session, got, heard, link } = await app([
+    { path: "/info", description: "an object", handler: () => ({ ok: true }) },
+    { path: "/notify", description: "passes on what its agent says", handler: async (ctx) => { late = ctx; return { said: (await ctx.say(JSON.parse(ctx.body).text, { by: JSON.parse(ctx.body).by })).n } } },
+  ])
+  const [A, B] = [await link(), await link()]
+  const n1 = (await session.say("first")).n, n2 = (await session.say("second")).n
+  a.ok(n1 === 1 && n2 === 2, "say resolves with the message's number", { n1, n2 })
+  await sleep(200)
+  a.equal(heard, [], "nobody has read it yet")
+  await A.call("/info")
+  await until(() => heard.length === 2, "what rode on a reply was heard")
+  await A.call("/info")
+  await B.get("/read")
+  await until(() => heard.length === 4, "the other agent's reading")
+  a.equal(heard, [1, 2, 1, 2], "the app hears once per agent that a message was read, riding or by /read")
+
+  const notify = (l, body) => fetch(`${l.base}/notify`, { method: "POST", body: JSON.stringify(body) }).then((r) => r.json())
+  const r = await notify(A, { text: "All done", by: "Claude" })
+  a.ok(r.said === 3 && !r.agents_say, "a tool passes on what its agent says, and it doesn't come back to that agent", r)
+  const read = (await B.get("/read?after=2")).json.messages
+  a.equal(read.map((m) => [m.from, m.by, m.text, m.mine]), [["agent", "Claude", "All done", undefined]], "…the others get it as that agent's")
+  a.equal((await A.get("/read?after=2")).json.messages[0].mine, true, "…and it is the agent's own")
+  await A.say("named", "Codex")
+  await notify(A, { text: "no name given" })
+  a.equal((await B.get("/read?after=4")).json.messages[0].by, "Codex", "without a name, the one its agent gave last")
+  a.equal(got.map((m) => m.text), ["named"], "the app isn't sent what it passed on")
+  a.equal(await late.say("too late").then(() => "taken", (e) => e.code), "protocol_error", "not once the call is answered")
+  await sleep(200)
+  a.equal(heard.length, 4, "the app doesn't hear about messages that aren't its own")
+  session.close()
 }
 
 async function refused(a) {

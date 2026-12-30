@@ -129,6 +129,7 @@ export type Frame =
   | EndFrame
   | EndReplyFrame
   | MessageFrame
+  | HeardFrame
   | MessagesReadFrame
   | SayFrame
   | SayReplyFrame
@@ -202,9 +203,13 @@ export interface MessageFrame {
 // says so once after each register or resume, when it is ready for them.
 export interface MessagesReadFrame { type: "messages_read"; n: number; send?: boolean }
 
-// App → relay: a message to every agent on the session, from the person using the app, or from the app itself.
-export interface SayFrame { type: "say"; id: string; text: string; from?: "person" | "app"; by?: string }
-export interface SayReplyFrame { type: "say_reply"; id: string; ok: boolean; error?: { code: string; message?: string } }
+// App → relay: a message to every agent on the session, from the person using the app, or from the app itself. call: from
+// the agent whose tool call (its id) the app is handling, to the others.
+export interface SayFrame { type: "say"; id: string; text: string; from?: "person" | "app"; by?: string; call?: string }
+export interface SayReplyFrame { type: "say_reply"; id: string; ok: boolean; /** The message's number. */ n?: number; error?: { code: string; message?: string } }
+
+// Relay → app: an agent has read message `n`, one the app sent with `say`. Each agent's reading says so once.
+export interface HeardFrame { type: "heard"; n: number }
 
 export interface EndReplyFrame {
   type: "end_reply"

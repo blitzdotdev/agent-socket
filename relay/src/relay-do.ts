@@ -358,7 +358,7 @@ export class SessionServer extends Server<Env> {
     } catch {}
     this.db = db
     this.calls = new CallCounter(env)
-    this.messages = db ? new Messages(db, env) : null
+    this.messages = db ? new Messages(db, env, (n) => { if (this.reg?.messages && this.appWs) this.send({ type: "heard", n }) }) : null
     this.subs = db ? new EventSubs({
       sql: db, env, ctx, deliveries: new CallCounter(env, "deliveries"), name: TASK_EVENT,
       log: (link, task) => this.taskLog(link, task),
@@ -540,7 +540,8 @@ export class SessionServer extends Server<Env> {
     this.send({ type: "message", n, by: said.by, text: said.text, at: new Date(at).toISOString(), ...(said.ask ? { ask: said.ask } : {}) })
   }
 
-  // The person using the app says something to every agent.
+  // The person using the app, or the app itself, says something to every agent; or (`call`) the app passes on what the
+  // agent whose call it is handling says, to the others.
   private handleAppSay(msg: SayFrame): void {
     if (typeof msg.id !== "string") return
     const refuse = (code: string, message: string) => { this.send({ type: "say_reply", id: msg.id, ok: false, error: { code, message } }) }
@@ -548,11 +549,21 @@ export class SessionServer extends Server<Env> {
     if (!key) return refuse("protocol_error", "register with messages: true to say something")
     if (typeof msg.text !== "string" || !msg.text.trim()) return refuse("protocol_error", "text is required")
     if (utf8(msg.text).byteLength > messageSettings(this.env).maxBytes) return refuse("body_too_large", "the message is too long")
-    const r = this.messages!.say({ text: msg.text, by: cleanName(msg.by), from: msg.from === "person" ? "person" : "app" }, APP_READER, [...this.tokens.keys()], key)
+    const said: Said = { text: msg.text, by: cleanName(msg.by) }
+    let sender = APP_READER
+    if (msg.call === undefined) said.from = msg.from === "person" ? "person" : "app"
+    else {
+      const link = typeof msg.call === "string" ? this.pending.get(msg.call)?.linkId : undefined
+      const known = link === undefined ? undefined : this.tokens.get(link)
+      if (!known) return refuse("protocol_error", "call must be a tool call this app hasn't answered yet")
+      sender = link!
+      said.by ??= known.by ? openToken(known.by, key) : null
+    }
+    const r = this.messages!.say(said, sender, [...this.tokens.keys()].filter((id) => id !== sender), key)
     if ("code" in r) return refuse(r.code, r.message)
     this.rearm()
-    this.wakeReaders(APP_READER)
-    this.send({ type: "say_reply", id: msg.id, ok: true })
+    this.wakeReaders(sender)
+    this.send({ type: "say_reply", id: msg.id, ok: true, n: r.n })
   }
 
   // What an agent hasn't read yet rides on the reply to its call, when that is a JSON object: person_says, agents_say.

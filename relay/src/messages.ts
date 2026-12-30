@@ -210,7 +210,8 @@ export class Messages {
   // The table exists; false again once the session's storage is wiped.
   private ready = false
 
-  constructor(private readonly db: SqlStorage, private readonly env: Env) {}
+  /** heard: an agent got message `n`, one the app said. */
+  constructor(private readonly db: SqlStorage, private readonly env: Env, private readonly heard: (n: number) => void) {}
 
   private exists(): boolean {
     if (!this.ready && this.db.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'messages'").toArray().length) this.addRides()
@@ -273,7 +274,7 @@ export class Messages {
       if (said === null) continue
       size += bytes
       messages.push(shown(row, JSON.parse(said) as Said, link))
-      this.drop(row, link, now, readKeepMs)
+      if (this.drop(row, link, now, readKeepMs) && row.link === APP_READER) this.heard(n)
     }
     return { messages, last: messages.at(-1)?.n ?? after, ...(more ? { more: true as const } : {}) }
   }
@@ -293,7 +294,7 @@ export class Messages {
       if (out.length && size + row.bytes > RIDE_BYTES) break
       size += row.bytes
       out.push(shown(row, said, link))
-      this.drop(row, link, now, readKeepMs)
+      if (this.drop(row, link, now, readKeepMs) && row.link === APP_READER) this.heard(row.n)
       this.db.exec("INSERT OR IGNORE INTO rides (link, n, until) VALUES (?, ?, ?)", link, row.n, now + RIDE_MS)
     }
     for (const { n } of again) {
@@ -325,13 +326,14 @@ export class Messages {
     for (const row of this.db.exec<Pick<Row, "n" | "unread">>("SELECT n, unread FROM messages WHERE n <= ? AND instr(unread, ?) > 0", n, JSON.stringify(reader)).toArray()) this.drop(row, reader, Date.now(), readKeepMs)
   }
 
-  // `link` needn't read it any more; the last one starts its deletion.
-  private drop(row: Pick<Row, "n" | "unread">, link: string, now: number, keepMs: number): void {
+  // `link` needn't read it any more; the last one starts its deletion. → whether it had to until now.
+  private drop(row: Pick<Row, "n" | "unread">, link: string, now: number, keepMs: number): boolean {
     const unread = JSON.parse(row.unread) as string[]
     const left = unread.filter((l) => l !== link)
-    if (left.length === unread.length) return
+    if (left.length === unread.length) return false
     if (left.length) this.db.exec("UPDATE messages SET unread = ? WHERE n = ?", JSON.stringify(left), row.n)
     else this.db.exec("UPDATE messages SET unread = '[]', expires = min(expires, ?) WHERE n = ?", now + keepMs, row.n)
+    return true
   }
 
   /** The link is gone: no message waits for it. */

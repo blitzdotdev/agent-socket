@@ -30,6 +30,11 @@ export interface ToolCallContext {
    */
   link?: { label: string; mintedAt: number }
   /**
+   * Say something to the other agents on the session, as the agent that made this call, for a tool that shows its words
+   * to the person in its own way. Before the handler returns. Like `session.say()` otherwise.
+   */
+  say(text: string, opts?: { by?: string }): Promise<{ n: number }>
+  /**
    * Seal a secret to the agent: encrypt it (RSA-OAEP, SHA-1) to the public
    * key the agent sent in the `x-as-seal-to` header, so it reaches the agent's
    * machine without entering its model's context or the relay in plaintext.
@@ -123,6 +128,11 @@ export interface ConnectOptions {
    * `{ answer: null, skipped: true }`. Write back with `session.say()`. The app can't have tools of its own at /say and /read.
    */
   onMessage?: (message: AgentMessage) => void | Promise<void>
+  /**
+   * An agent has read message `n`, one `session.say()` sent; so it has those before it. Called for each agent that
+   * reads it. Not called for what was read while the app was away.
+   */
+  onHeard?: (n: number) => void
   /**
    * Called when the WS drops, and again after each failed reconnect.
    * App decides when (or whether) to reconnect. Not called when the
@@ -280,9 +290,10 @@ export interface Session {
   /**
    * Say something to every agent on the session: as the person using the app (the default), or as the app itself. They
    * read it with `GET /read`, and it comes along with the replies to their calls (`person_says`, `agents_say`). Needs
-   * `onMessage`; waits for the connection; rejects with a `code` if the relay refuses (`too_many_messages`, …).
+   * `onMessage`; waits for the connection; rejects with a `code` if the relay refuses (`too_many_messages`, …). Resolves
+   * with the message's number, for `onHeard`.
    */
-  say(text: string, opts?: { from?: "person" | "app"; by?: string }): Promise<void>
+  say(text: string, opts?: { from?: "person" | "app"; by?: string }): Promise<{ n: number }>
   /** Whether the relay carries messages: true after connecting with `onMessage` to a relay that has them. */
   readonly messages: boolean
   /**

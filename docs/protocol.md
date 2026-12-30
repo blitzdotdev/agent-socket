@@ -478,7 +478,11 @@ What the person says goes to every agent:
 { "type": "say", "id": "s1", "text": "The later one, please", "from": "person" }
 ```
 
-`from` is `person` or `app` (the default), with an optional `by`. The reply is `{"type": "say_reply", "id": "s1", "ok": true}`, or `ok: false` with an `error` (`too_many_messages`, `rate_limited`, `body_too_large`, `protocol_error`).
+`from` is `person` or `app` (the default), with an optional `by`. The reply is `{"type": "say_reply", "id": "s1", "ok": true, "n": 6}`, or `ok: false` with an `error` (`too_many_messages`, `rate_limited`, `body_too_large`, `protocol_error`).
+
+When an agent reads one of these, the relay tells the app, once for each agent, if it is connected then: `{"type": "heard", "n": 6}`.
+
+With `"call": "<id>"` in place of `from`, the message is from the agent whose `tool_call` that is, to the others: for a tool of the app that shows an agent's words to the person in its own way. The app hasn't answered the call yet; the message isn't sent back to the app.
 
 ### update_tools
 
