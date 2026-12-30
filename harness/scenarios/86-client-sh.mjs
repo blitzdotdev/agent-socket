@@ -19,12 +19,14 @@ const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwA
 export default async function () {
   const a = new Assert("86-client-sh")
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "as-client-"))
+  let calls = 0
   const session = await connect({
     appId: "as_app_anon", agentsMd: "# client.sh", baseUrl: RELAY_HTTP, autoReconnect: false,
     tools: [
       { path: "/echo", description: "Echoes the JSON body.", handler: ({ body }) => JSON.parse(body || "{}") },
       { path: "/run", description: "Takes {code}.", handler: ({ body }) => ({ length: JSON.parse(body).code.length }) },
-      { path: "/code", description: "Gives {code} back as base64.", handler: ({ body }) => ({ b64: Buffer.from(JSON.parse(body).code).toString("base64") }) },
+      { path: "/late-shot", description: "An image after 6 s.", handler: async () => { await new Promise((r) => setTimeout(r, 6000)); return { img: `data:image/png;base64,${PNG}` } } },
+      { path: "/code", description: "Gives {code} back as base64.", handler: ({ body }) => (calls++, { b64: Buffer.from(JSON.parse(body).code).toString("base64") }) },
       { path: "/slow", description: "Answers after 7 s.", handler: async () => { await new Promise((r) => setTimeout(r, 7000)); return { done: true } } },
       { path: "/shot", description: "Two images.", handler: () => ({ a: `data:image/png;base64,${PNG}`, b: { c: `data:image/png;base64,${PNG}` }, note: "two" }) },
     ],
@@ -62,6 +64,12 @@ export default async function () {
     const bytes = fs.readFileSync(path.join(dir, "as-out", "image-1.png"))
     a.ok(saved.join() === "image-1.png,image-2.png" && bytes.equals(Buffer.from(PNG, "base64")) && shot.includes('"note":"two"') && !shot.includes(PNG),
       "images come as links and are saved as files (exact bytes); the rest of the result inline", { saved, shot })
+    const lateDir = path.join(dir, "late")
+    const late = (await run("bash", [script, url, "/late-shot"], { cwd: dir, timeout: 60_000, env: { ...process.env, OUT: lateDir, PATH: `${bin}:${process.env.PATH}` } })).stdout
+    a.ok(fs.readdirSync(lateDir).join() === "image-1.png" && fs.readFileSync(path.join(lateDir, "image-1.png")).equals(Buffer.from(PNG, "base64")), "an image in a result that went async is saved too", { late })
+    const before = calls
+    const missing = await client("/code", "@nosuch.js").then((out) => ({ out }), (e) => ({ code: e.code, err: e.stderr }))
+    a.ok(missing.code > 0 && calls === before, "a body file that can't be read: an error, and nothing is sent", { missing, calls, before })
     a.ok(!fs.existsSync(called), "it needed no python3, node, jq or perl", { called: fs.existsSync(called) && fs.readFileSync(called, "utf8") })
   } finally {
     await session.close?.()
