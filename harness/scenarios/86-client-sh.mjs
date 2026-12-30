@@ -53,8 +53,10 @@ export default async function () {
     const odd = 'const a = "q\\n\\\\";\n\tif (a) { return `é ${a}` } // \'x\' %s & /\r\n\n// end'
     fs.writeFileSync(path.join(dir, "odd.js"), odd)
     a.ok((await client("/code", "@odd.js")).includes(Buffer.from(odd).toString("base64")), "…exactly: quotes, backslashes, tabs, CR LF, blank lines, no newline at the end")
-    fs.writeFileSync(path.join(dir, "ctl.js"), "a\u0001b")
-    a.ok(await client("/code", "@ctl.js").then(() => false, (e) => e.stderr.includes("control characters")), "a file it can't send exactly is refused")
+    for (const ch of ["\u0001", "\0"]) {
+      fs.writeFileSync(path.join(dir, "ctl.js"), `a${ch}b`)
+      a.ok(await client("/code", "@ctl.js").then(() => false, (e) => e.stderr.includes("control characters")), "a file it can't send exactly is refused", { ch: ch.charCodeAt(0) })
+    }
 
     const slow = await client("/slow")
     a.ok(slow.includes("HTTP 200") && slow.includes('"done":true'), "a call that goes async is polled to its result", { slow })
