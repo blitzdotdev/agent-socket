@@ -337,10 +337,10 @@ async function render() {
   copyLabel.dataset.text = active ? "Copy link" : "Copy connection link"
   if (!copyBtn.classList.contains("copied")) copyLabel.textContent = copyLabel.dataset.text
   void setHero(active ? "connected" : bound || connecting ? "waiting" : "idle")
-  // Pop out: the tab in its own small window keeps running behind the others (Chrome only).
+  // Pop out: in its own small window the tab is its window's front tab, so switching tabs elsewhere doesn't pause it (Chrome only).
   rowWindow.hidden = SAFARI || !bound || connecting
   rowWindowLabel.textContent = snap.popped ? "Put back" : "Pop out"
-  rowWindowValue.textContent = snap.popped ? "In its own window" : "Keeps running in its own window"
+  rowWindowValue.textContent = snap.popped ? "In its own window" : "Its own window: other tabs won't pause it"
   rowWindow.dataset.popped = snap.popped ? "1" : ""
   rowOthers.hidden = !snap.others.length
   rowOthersValue.textContent = String(snap.others.length)
@@ -782,6 +782,11 @@ lengthSelect.addEventListener("change", () => chrome.storage.local.set({ session
 anyDefault.addEventListener("change", () => chrome.storage.local.set({ default_any_site: anyDefault.checked }))
 notifyOn.addEventListener("change", async () => {
   const want = notifyOn.checked
+  // Off: clear ours first; once the permission is gone they can't be cleared, and Chrome leaves them up.
+  if (!want && chrome.notifications) {
+    const shown = await chrome.notifications.getAll().catch(() => ({}))
+    await Promise.all(Object.keys(shown ?? {}).filter((id) => id.startsWith("as|")).map((id) => chrome.notifications.clear(id).catch(() => {})))
+  }
   const ok = want
     ? await chrome.permissions.request({ permissions: ["notifications"] }).catch(() => false)
     : await chrome.permissions.remove({ permissions: ["notifications"] }).catch(() => false)
