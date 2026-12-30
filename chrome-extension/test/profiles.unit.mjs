@@ -121,10 +121,10 @@ test("buildAgentsMd: notes, sources, workflow, and the 64 KB cap", () => {
   assert.ok(new TextEncoder().encode(big).length < 64 * 1024, `agents.md ${big.length} bytes`)
 })
 
-test("BASE_TOOL_PATHS is exactly the registered built-ins, and the registry blocks all of them", () => {
+test("BASE_TOOL_PATHS is exactly the registered built-ins and the relay's own two, and the registry blocks all of them", () => {
   const deps = { getBase: () => "", getHostname: () => "", loadedHost: () => null, basePaths: BASE_TOOL_PATHS, extVersion: "0" }
   const actual = [...buildBaseTools({ getTabId: async () => null, savePendingProfile: async () => {} }), ...buildRegistryTools(deps)].map((t) => t.path)
-  assert.deepEqual([...actual].sort(), [...BASE_TOOL_PATHS].sort())
+  assert.deepEqual([...actual, "/say", "/read"].sort(), [...BASE_TOOL_PATHS].sort())
   const rules = fs.readFileSync(path.join(ROOT, "registry/src/rules.ts"), "utf8")
   const block = rules.match(/BASE_TOOL_PATHS = new Set\(\[([\s\S]*?)\]\)/)[1]
   const registryPaths = new Set([...block.matchAll(/'([^']+)'/g)].map((m) => m[1]))

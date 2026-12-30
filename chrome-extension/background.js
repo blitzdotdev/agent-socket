@@ -21,8 +21,8 @@ import { TIMER_CHOICES, deadlineFor, originAllowed, originLabel, originOf, sessi
 import { createActivityStore, describeCall, eventSummary, levelOf, parseArgs, replyOf } from "./lib/activity.js"
 import { MESSAGE_SENDERS, SNAPSHOT_VERSION, senderAllowed, senderKind } from "./lib/messages.js"
 import { closedFrames, frameList, takeFrame, withFrame } from "./lib/frames.js"
-import { noteShows, takeNote, withNote } from "./lib/notes.js"
-import { ANSWERS_KEPT, ASKS_MAX, aiAsks, aiSays, answer, canCarry, newTalk, openTasks, personSays, riding, withMessages } from "./lib/talk.js"
+import { cleanName, cleanNote, noteShows, takeNote, withNote } from "./lib/notes.js"
+import { ANSWERS_KEPT, ASKS_MAX, aiAsks, aiSays, answer, firstSeen, hasHeard, lastOf, newTalk, nextWaiting, openTasks, personSays, plainText, relayHas, takeBack } from "./lib/talk.js"
 import { pageForbidsCode } from "./lib/page-code.js"
 import { notificationId, notificationLive, parseNotificationId, sessionKey, sessionOfNotification } from "./lib/notify-ids.js"
 import { STORE } from "./lib/target.js"
@@ -54,7 +54,8 @@ function newTabSession(tabId) {
     toolsHost: null,       // host (with port) whose site tools are loaded
     toolCallAt: null,      // the relay serves agents.md/tools.json itself; tool calls are our only sign of the AI
     note: null,            // { text, by, at, stays }: what an AI last said it is doing, and its name or null (lib/notes.js)
-    talk: newTalk(),       // what the person wrote back, and open questions (lib/talk.js)
+    talk: newTalk(),       // the conversation, and open questions (lib/talk.js)
+    sending: null,         // sendWaiting's run, while it gives the relay what the person wrote
     toolName: null,        // the tool of that call, for the pill ("last: click 2m ago")
     // Set when the link changed after the user already had one (the relay
     // refused a resume, so the SDK opened a new session with a new link):
@@ -176,7 +177,7 @@ async function evalBlockedOn(tabId, recheck = false) {
 // checked on every call (links the AI clicked, redirects, /eval `location=`,
 // the user browsing all land here). The registry tools don't touch the page,
 // so they stay usable while paused.
-const LOCK_EXEMPT = new Set(["/say", "/registry_search", "/registry_get", "/registry_submit"])
+const LOCK_EXEMPT = new Set(["/registry_search", "/registry_get", "/registry_submit"])
 const lock = (ts) => ({ origins: ts.allowedOrigins, any: ts.anyOrigin })
 const allowedLabel = (ts) => ts.allowedOrigins.length === 1 ? originLabel(ts.allowedOrigins[0]) : ts.allowedOrigins.length ? "the allowed sites" : null
 
@@ -372,19 +373,21 @@ const track = (ts) => (t) => ({ ...t, handler: async (sent) => {
   }
   await logCall(t, ctx, call, at, result, undefined, note, by)
   if (replyOf(result).body?.error?.code === "csp_blocked_enable_user_scripts") evalBlocked.set(ts.tabId, true)
-  if (!canCarry(result)) return result
-  const messages = riding(ts.talk, Date.now())
-  if (messages.length) void saveSession(ts)  // which of them have been sent
-  return withMessages(result, messages)
+  return result
 } })
 
-// Shown by the bar, which the message makes redraw at once.
+// Shown by the bar, which the message makes redraw at once. The bar holds one short line; the Messages page has it all.
 function showNote(ts, text, by, stays = false) {
-  ts.note = { text, by, at: Date.now(), stays }
+  ts.note = { ...short(text), by, at: Date.now(), stays }
   redrawPill(ts)
 }
+// One line of a message (`cut`: there is more of it).
+function short(text) {
+  const line = cleanNote(text) ?? "…"
+  return { text: line, cut: line.endsWith("…") && !text.trimEnd().endsWith("…") }
+}
 const redrawPill = (ts) => void chrome.tabs.sendMessage(ts.tabId, { type: "as_pill_refresh" }).catch(() => {})
-const noteOf = (ts) => ts?.note && noteShows(ts.note, ts.toolCallAt, Date.now()) ? { text: ts.note.text, by: ts.note.by } : null
+const noteOf = (ts) => ts?.note && noteShows(ts.note, ts.toolCallAt, Date.now()) ? { text: ts.note.text, cut: ts.note.cut, by: ts.note.by } : null
 
 async function guarded(ts, t, ctx, call) {
   if (expired(ts)) {
@@ -404,29 +407,77 @@ async function guarded(ts, t, ctx, call) {
   return builtIns(ts, pinFrame(ts, frame), () => ({ frame })).find((x) => x.path === t.path).handler(rest)
 }
 
-// /say: a message by itself, or a question (with options, or a typed reply)
-// whose answer comes as the task's result. On a site the user hasn't allowed,
-// the bar only says that the AI is paused.
-// /notify is the same, and it also shows a system notification.
-const sayOn = (ts) => async (text, by, question, { notify = false } = {}) => {
-  const tab = await chrome.tabs.get(ts.tabId).catch(() => null)
-  if (!tab || pauseInfo(ts, tab.url)) return { shown: false, reason: "the tab is on a site the user hasn't allowed" }
-  if (notify && !(await notificationsOn())) return { status: 409, body: { error: { code: "notifications_off", message: "The person hasn't turned on notifications in the extension (Settings → Let the AI send notifications). Use /say, or write in the chat." } } }
-  if (!question) {
+// ── messages: what the agents and the person say to each other ──────
+// The relay carries them (its /say and /read on the session's link) and this
+// extension shows them: the bar a short line, the popup's Messages page
+// everything. On a site the user hasn't allowed, the bar only says that the
+// AI is paused. A question's answer is its task's result.
+
+// What an agent said (SDK onMessage), also while this browser was away.
+async function agentSaid(ts, m) {
+  if (!live(ts) || expired(ts) || !firstSeen(ts.talk, m.n)) return
+  const text = plainText(m.text), by = cleanName(m.by), now = Date.now()
+  // It came on the current link, so the AI has that.
+  ts.toolCallAt = now
+  ts.toolName = "say"
+  if (ts.linkChanged) void clearLinkChanged(ts, "tool_call")
+  const at = Date.parse(m.at) || now
+  if (m.ask) {
+    addQuestion(ts, m.ask.id, text ?? "?", by, m.ask.options, at)
+  } else if (text) {
+    aiSays(ts.talk, text, by, at)
     showNote(ts, text, by, true)
-    aiSays(ts.talk, text, by, Date.now())
-    await saveSession(ts)
-    if (notify) await showNotification(ts, tab, text, by)
-    return { shown: true, text, ...(notify ? { notified: true } : {}) }
   }
-  if (ts.talk.asks.length >= ASKS_MAX) return { status: 429, body: { error: { code: "too_many_questions", message: `${ASKS_MAX} questions are already waiting for the person.` } } }
-  const id = `say_${crypto.randomUUID()}`
-  ts.talk.asks.push({ id, text, by, options: question.options, at: Date.now() })
-  aiAsks(ts.talk, id, text, by, question.options, Date.now())
+  const said = { ...m.ask ? { options: m.ask.options, wait: true } : {}, text }
+  void logCall({ method: "POST", path: "/say" }, { body: JSON.stringify(said) }, { session: sessionIdOf(ts), host: ts.toolsHost ?? "" }, now, { status: 200, body: {} }, undefined, null, by)
+  // The relay counts it as read once this is done, so it is saved first.
   await saveSession(ts)
+}
+
+function addQuestion(ts, id, text, by, options, at) {
+  ts.talk.asks.push({ id, text, by, options, at })
+  aiAsks(ts.talk, id, text, by, options, at)
   redrawPill(ts)
-  if (notify) await showNotification(ts, tab, text, by, { id, options: question.options })
-  return { status: 202, taskId: id }
+}
+
+// Gives the relay what the person wrote, in order: now, or once the session is back.
+function sendWaiting(ts) {
+  ts.sending ??= (async () => {
+    for (let e; ts.session?.connected && live(ts) && (e = nextWaiting(ts.talk));) {
+      const talk = ts.talk
+      try {
+        const { n } = await ts.session.say(e.text)
+        relayHas(talk, e.id, n, Date.now())
+      } catch (err) {
+        // Without a code the connection dropped: it goes after the reconnect.
+        if (!err?.code) return
+        takeBack(talk, e.id)
+        logEvent("message_refused", { code: err.code, tab: ts.tabId })
+        throw new Error(err.code === "unsupported" ? "the relay in Settings is too old to carry messages" : err.message)
+      } finally { await saveSession(ts) }
+    }
+  })().finally(() => { ts.sending = null })
+  return ts.sending
+}
+
+// /notify: what /say does, and a system notification. The tool is the
+// extension's own, as only it can show one, so it also passes the message on
+// to the other agents (`tell`).
+const notifyOn = (ts) => async (text, by, question, tell) => {
+  const tab = await chrome.tabs.get(ts.tabId).catch(() => null)
+  if (!tab) return { status: 409, body: { error: { code: "tab_gone", message: "The tab is closed." } } }
+  if (!(await notificationsOn())) return { status: 409, body: { error: { code: "notifications_off", message: "The person hasn't turned on notifications in the extension (Settings → Let the AI send notifications). Use /say, or write in the chat." } } }
+  if (question && ts.talk.asks.length >= ASKS_MAX) return { status: 429, body: { error: { code: "too_many_questions", message: `${ASKS_MAX} questions are already waiting for the person.` } } }
+  void tell(text, by ? { by } : {}).catch((e) => console.warn("[as-ext] the other agents didn't get a notification's text:", e?.message ?? e))
+  const id = question ? `say_${crypto.randomUUID()}` : null
+  if (question) addQuestion(ts, id, text, by, question.options, Date.now())
+  else {
+    aiSays(ts.talk, text, by, Date.now())
+    showNote(ts, text, by, true)
+  }
+  await saveSession(ts)
+  await showNotification(ts, tab, cleanNote(text), by, question && { id, options: question.options })
+  return question ? { status: 202, taskId: id } : { ok: true }
 }
 
 // /pop_out (and the popup's Pop out / Put back): the tab moves into its own small
@@ -565,7 +616,7 @@ function sendAnswers(ts, answers = ts.talk.done) {
   }
 }
 
-const builtIns = (ts, pin, sessionInfo) => buildBaseTools({ getTabId: tabIdOf(ts), savePendingProfile: savePendingProfile(ts), pinTab: pin, navRefusal: navRefusal(ts), sessionInfo, say: sayOn(ts), popOut: popOutOn(ts) })
+const builtIns = (ts, pin, sessionInfo) => buildBaseTools({ getTabId: tabIdOf(ts), savePendingProfile: savePendingProfile(ts), pinTab: pin, navRefusal: navRefusal(ts), sessionInfo, notify: notifyOn(ts), popOut: popOutOn(ts) })
 
 function baseTools(ts) {
   const getTabId = tabIdOf(ts)
@@ -916,7 +967,7 @@ async function restoreSession(saved) {
   ts.navAsk = saved.navAsk ?? null
   ts.toolsHost = saved.toolsHost ?? null
   ts.popped = saved.popped ?? null
-  ts.talk = { ...newTalk(), ...saved.talk }
+  ts.talk = saved.talk ?? newTalk()
   // While it resumes, its link (and any unacknowledged change) stays on show:
   // the relay is holding it.
   ts.linkChanged = saved.linkChanged ?? null
@@ -1085,6 +1136,12 @@ async function doConnect(ts, saved) {
         logEvent("resumed", { sessionId, tab: ts.tabId })
         ts.status = { status: "connected", sessionId }
         void saveSession(ts)
+        sendWaiting(ts).catch(() => {})
+      },
+      onMessage: (m) => agentSaid(ts, m),
+      onHeard: (n) => {
+        hasHeard(ts.talk, n, Date.now())
+        void saveSession(ts)
       },
       // The resume was refused, so the SDK opened a new session and re-minted
       // our token; pick up the new URL + token (or mint one if that failed),
@@ -1092,7 +1149,7 @@ async function doConnect(ts, saved) {
       onSessionChanged: async ({ priorSessionId, sessionId, tokensRemapped, reason, closeCode, offlineMs }) => {
         if (s !== ts.session) return
         if (sessionId !== priorSessionId) {
-          ts.talk = newTalk()  // its questions went with the old session
+          ts.talk = newTalk(ts.talk)  // its questions went with the old session
           void clearNotifications(null)  // and their notifications
           logEvent(reason === "replaced" ? "replaced" : reason === "no_resume_secret" ? "no_resume" : "resume_refused", { code: closeCode, sessionId: priorSessionId, offlineMs, tab: ts.tabId })
           logEvent("new_session", { sessionId, tab: ts.tabId })
@@ -1115,6 +1172,7 @@ async function doConnect(ts, saved) {
         noteSessionId(ts, sessionId)
         ts.status = { status: "connected", sessionId }
         await saveSession(ts)
+        sendWaiting(ts).catch(() => {})
       },
       resume,
     })
@@ -1130,7 +1188,7 @@ async function doConnect(ts, saved) {
       // connect() falls back to a fresh session only when the relay refuses (4401).
       logEvent("resume_refused", { code: 4401, sessionId: resume.sessionId, afterRestart: true, tab: ts.tabId })
       logEvent("new_session", { sessionId: s.sessionId, tab: ts.tabId })
-      ts.talk = newTalk()
+      ts.talk = newTalk(ts.talk)
       void clearNotifications(null)  // and their notifications
     } else {
       logEvent("connected", { sessionId: s.sessionId, tab: ts.tabId })
@@ -1175,6 +1233,7 @@ async function doConnect(ts, saved) {
   await saveSession(ts)
   ts.status = { status: "connected", sessionId: ts.session.sessionId }
   await showIndicator(ts)
+  sendWaiting(ts).catch(() => {})
   if (siteAnswer) applyLateRegistry(ts, registry, siteAnswer)
   // A Keep or delete, or the tab moving to another site, while we were
   // connecting: pick it up (no-op otherwise).
@@ -1226,7 +1285,10 @@ function hostnameOf(url) { try { return new URL(url).hostname } catch { return "
 const tabInfo = (tab) => ({ id: tab.id, windowId: tab.windowId, title: tab.title, url: tab.url, favIconUrl: tab.favIconUrl })
 
 // The question to show: the oldest one still open.
-const askOf = (ts) => ts?.talk.asks[0] ?? null
+function askOf(ts) {
+  const ask = ts?.talk.asks[0]
+  return ask ? { ...ask, ...short(ask.text) } : null
+}
 
 // The popup's view of `tabId`: its session if it has one, plus the other connected tabs.
 async function snapshot(tabId) {
@@ -1259,7 +1321,7 @@ async function snapshot(tabId) {
     navAsk: navAskOf(ts),
     // In a window of its own (Pop out), and not since moved back, or into another window with tabs, by hand.
     popped: !!(ts?.popped && tab && tab.windowId !== ts.popped.fromWindow && await aloneInWindow(tab)),
-    talk: ts ? { note: noteOf(ts), ask: askOf(ts), last: ts.talk.messages.at(-1) ?? null, openAsks: ts.talk.asks.map((a) => a.id), thread: (ts.talk.thread ?? []).slice(-60) } : null,
+    talk: ts ? { note: noteOf(ts), ask: askOf(ts), last: lastOf(ts.talk), openAsks: ts.talk.asks.map((a) => a.id), thread: ts.talk.thread.slice(-60) } : null,
     others,
     max: MAX_SESSIONS,
     // This tab's connection events (and the worker's own).
@@ -1384,9 +1446,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ ok: true, ...r })
       } else if (msg?.type === "person_say") {
         const ts = await sessionFor(msg, sender)
-        if (!personSays(ts.talk, msg.text, Date.now())) throw new Error("nothing to send")
-        void logPersonSaid(ts, ts.talk.messages.at(-1).text)
+        const e = personSays(ts.talk, msg.text, Date.now())
+        if (!e) throw new Error("nothing to send")
         await saveSession(ts)
+        await sendWaiting(ts)  // refused: the person sees why, and keeps the draft
+        void logPersonSaid(ts, e.text)
         sendResponse({ ok: true })
       } else if (msg?.type === "remove_origin") {
         const ts = await sessionFor(msg, sender)

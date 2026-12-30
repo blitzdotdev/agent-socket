@@ -9,8 +9,8 @@ import { normalizeLocalHost, validateProfile } from "./profiles.js"
 import { SEAL_HEADER, SealError, checkSealKey } from "./sdk/index.js"
 import { SAFARI } from "./platform.js"
 import { STORE } from "./target.js"
-import { OPTIONS_MAX, OPTION_MAX, cleanOptions } from "./talk.js"
-import { NAME_SCHEMA, NOTE_MAX, cleanName, cleanNote } from "./notes.js"
+import { OPTIONS_MAX, OPTION_MAX, cleanOptions, plainText } from "./talk.js"
+import { NAME_SCHEMA, cleanName } from "./notes.js"
 import { runWithoutUserScripts } from "./page-code.js"
 
 // ── helpers ─────────────────────────────────────────────────────────
@@ -209,7 +209,8 @@ async function execInPage(getTarget, fn, args) {
 // profiles can't reuse these; registry/src/rules.ts BASE_TOOL_PATHS mirrors
 // this list (test/profiles.unit.mjs checks both).
 export const BASE_TOOL_PATHS = new Set([
-  "/say", "/notify", "/pop_out",
+  "/say", "/read",  // the relay's own, on a session whose app shows its messages
+  "/notify", "/pop_out",
   "/eval", "/page_info", "/dom_query", "/click", "/fill", "/set_files", "/wait_for", "/navigate", "/scroll",
   "/get_text", "/get_html", "/screenshot", "/save_site_profile",
   "/registry_search", "/registry_get", "/registry_submit",
@@ -221,8 +222,8 @@ export const BASE_TOOL_PATHS = new Set([
 // pinTab(tabId) → injection target for the tab's current document, or throws
 // an error with the 403 `response`; navRefusal(url) → that response for a
 // /navigate target outside the allowed sites, or null. sessionInfo() → extra
-// /page_info fields. say(text, name | null, { options } | null, { notify }?) shows a message or question in the bar (and, with notify, as a system notification) → the reply.
-export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusal, sessionInfo, say, popOut }) {
+// /page_info fields. notify(text, name | null, { options } | null, tell) shows a message or question as a system notification and in the bar → the reply; tell(text, { by }) gives it to the other agents.
+export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusal, sessionInfo, notify, popOut }) {
   const target = pageTarget(getTabId, pinTab)
   return [
     // ── 1. The escape hatch: raw eval ────────────────────────────────
@@ -819,48 +820,27 @@ export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusa
       },
     },
 
-    // ── Say or ask the person at the page ───────────────────────────
-    {
-      path: "/say",
-      description: `Say something to the person at the page, in the Agent Socket bar: that you're done, stuck, or what you need. With \`options\` they answer with one tap; with \`wait: true\` they type. The answer is this call's result: { answer } (or { answer: null, skipped: true }), after a 202 while they think. To explain a step, put \`note\` on its call instead. At most ${NOTE_MAX} characters, no secrets.`,
-      input_schema: {
-        type: "object", required: ["text"],
-        properties: {
-          text: { type: "string", maxLength: NOTE_MAX },
-          options: { type: "array", minItems: 2, maxItems: OPTIONS_MAX, items: { type: "string", maxLength: OPTION_MAX }, description: "Makes it a question with these buttons. They can still type something else." },
-          wait: { type: "boolean", default: false, description: "Wait for a typed answer (options wait by themselves)." },
-          by: NAME_SCHEMA,
-        },
-      },
-      handler: async ({ body }) => {
-        const args = parseBody(body)
-        const text = cleanNote(args?.text)
-        if (!text) return bad("expected { text: string }")
-        const { options, error } = cleanOptions(args.options)
-        if (error) return bad(error)
-        return say(text, cleanName(args.by), options.length || args.wait === true ? { options } : null)
-      },
-    },
+    // ── Reach the person ────────────────────────────────────────────
     // Safari web extensions have no notifications API.
     ...(SAFARI ? [] : [{
       path: "/notify",
-      description: `Like /say, and it also shows a system notification, so the person sees it when they're away from the tab or in another app: that you're done, stuck, or need them. Clicking it brings the tab forward; with two \`options\` they can answer from the notification's buttons (with more, a click opens the tab to answer there). Off until the person turns on notifications in the extension: then it answers 409 \`notifications_off\` and shows nothing, so use /say or write in the chat. At most ${NOTE_MAX} characters, no secrets.`,
+      description: "Like /say, and it also shows a system notification, so the person sees it when they're away from the tab or in another app: that you're done, stuck, or need them. Clicking it brings the tab forward; with two `options` they can answer from the notification's buttons (with more, a click opens the tab to answer there). A question's result is { answer } (or { answer: null, skipped: true }), after a 202 while they think. Off until the person turns on notifications in the extension: then it answers 409 `notifications_off` and shows nothing, so use /say or write in the chat. Keep it short (a notification has room for a line or two), no secrets.",
       input_schema: {
         type: "object", required: ["text"],
         properties: {
-          text: { type: "string", maxLength: NOTE_MAX },
+          text: { type: "string" },
           options: { type: "array", minItems: 2, maxItems: OPTIONS_MAX, items: { type: "string", maxLength: OPTION_MAX }, description: "Makes it a question with these buttons. They can still type something else." },
           wait: { type: "boolean", default: false, description: "Wait for a typed answer (options wait by themselves)." },
           by: NAME_SCHEMA,
         },
       },
-      handler: async ({ body }) => {
-        const args = parseBody(body)
-        const text = cleanNote(args?.text)
+      handler: async (ctx) => {
+        const args = parseBody(ctx.body)
+        const text = plainText(args?.text)
         if (!text) return bad("expected { text: string }")
         const { options, error } = cleanOptions(args.options)
         if (error) return bad(error)
-        return say(text, cleanName(args.by), options.length || args.wait === true ? { options } : null, { notify: true })
+        return notify(text, cleanName(args.by), options.length || args.wait === true ? { options } : null, ctx.say)
       },
     }]),
 
