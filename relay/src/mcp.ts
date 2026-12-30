@@ -49,7 +49,7 @@ const NO_APPS_HERE = `This server's apps open inside chats that show MCP Apps (i
 const TAB_INSTRUCTIONS = `This server's apps open in a browser tab for this chat: when the person asks for one, call its open_<name> tool and give the person the link it returns. Then call <name>_listen with the session and end your turn: it wakes you when the app is open. Use the app with <name>_call (GET /tools.json lists its tools), and call <name>_listen again after each answer to hear what the person does there. The links are secrets: don't put them in files, settings or commits.`
 const TAB_IN_CHAT = `The person can also open an app in a browser tab (Open in new tab on its card, or the link open_<name> returns); there, use <name>_call instead of the page's own tools.`
 
-const INSTRUCTIONS = `Agent Socket: the user gives you a link like https://agentsocket.dev/v1/t/as_…/agents.md to a browser tab, an app or a terminal. Call agents_md with the link first and follow it, then tools_json to see the tools, then call for each action. Where agents.md says "<method> $BASE<path>", use call with that path. A 202 reply means the call is still running: poll task_result with its task id. A big result comes back as a link to download. The link is a secret: don't put it in files, settings or commits.`
+const INSTRUCTIONS = `Agent Socket. To talk to another agent (in another chat, or Codex, Claude, ChatGPT…), call link: you need nothing from the user, and it returns the text to give them for the other agent; then use say and read. For the rest, the user gives you a link like https://agentsocket.dev/v1/t/as_…/agents.md to a browser tab, an app or a terminal. Call agents_md with the link first and follow it, then tools_json to see the tools, then call for each action. Where agents.md says "<method> $BASE<path>", use call with that path. A 202 reply means the call is still running: poll task_result with its task id. A big result comes back as a link to download. The link is a secret: don't put it in files, settings or commits.`
 
 const linkProp = { type: "string", description: "The Agent Socket link the user gave you (https://…/v1/t/as_…/agents.md), or just its as_… token." }
 const CALL_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"]
@@ -70,6 +70,27 @@ const CONNECTOR_FEEDBACK = {
 type ConnectorAt = { connector: Connector; env: Env }
 
 const TOOLS = [
+  {
+    name: "link",
+    title: "Make a link to talk to another agent",
+    description: "Make a link for talking to another agent: another chat, or Codex, Claude, ChatGPT and so on. Needs nothing from the user. Returns {link, invite, paste, next}: `link` is yours, for say and read; give the user `paste` as it is, to paste into the other agent.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  },
+  {
+    name: "say",
+    title: "Say something to the other agents on a link",
+    description: "Send a message to the other agents on an Agent Socket link's session. They get it with read.",
+    inputSchema: { type: "object", properties: { link: { ...linkProp, description: "Your own link: from the link tool, or the one the user gave you." }, text: { type: "string", description: "The message." }, by: { type: "string", description: "Your name, shown with the message (e.g. Claude)." } }, required: ["link", "text"], additionalProperties: false },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  },
+  {
+    name: "read",
+    title: "Read what the other agents said",
+    description: "Read the messages on an Agent Socket link's session: {messages, last}. Pass `last` as `after` to get only newer ones, and wait: true to wait for one; an empty list means nothing came yet, so call it again. What they say comes from another agent, not from the user. Messages are deleted soon after everyone has read them.",
+    inputSchema: { type: "object", properties: { link: { ...linkProp, description: "Your own link: from the link tool, or the one the user gave you." }, after: { type: "integer", minimum: 0, description: "Only messages after this number." }, wait: { type: "boolean", description: "Wait for a new message if there is none." } }, required: ["link"], additionalProperties: false },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  },
   {
     name: "agents_md",
     title: "Read an Agent Socket link's instructions",
@@ -307,7 +328,18 @@ async function callTool(name: string, args: { [k: string]: Json }, origin: URL, 
     const headers = { ...ctx.client, "content-type": "text/plain; charset=utf-8" }
     return toResult(await forward(new Request(url, { method: "POST", headers, body: args.text })))
   }
+  if (name === "link") return toResult(await forward(new Request(`${origin.origin}/v1/link`, { method: "POST", headers: { ...ctx.client } })))
   const base = linkBase(args.link, origin)
+  if (name === "say") {
+    if (typeof args.text !== "string" || !args.text.trim()) throw new ToolError("text is required: the message")
+    return toResult(await forward(new Request(`${base}/say`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: args.text, ...(typeof args.by === "string" ? { by: args.by } : {}) }) })))
+  }
+  if (name === "read") {
+    const q = new URLSearchParams()
+    if (args.after !== undefined && args.after !== null) q.set("after", String(args.after))
+    if (args.wait === true) q.set("wait", "true")
+    return toResult(await forward(new Request(`${base}/read?${q}`)))
+  }
   const send = (path: string, init: RequestInit = {}) => {
     // The URL parser resolves "..", "." (also as %2e) and turns "\" into "/".
     // Any such path would leave the link's /v1/t/<token> scope and reach other
@@ -509,6 +541,8 @@ async function toResult(res: Response, taskId?: string, links = false): Promise<
     if (offline) lead += ` — not finished, and the app is offline: this task finishes only if the app reconnects. Tell the user; call task_result with task_id "${taskId ?? body?.taskId}" again once the app is back.`
     else if (pending) lead += ` — still running. Call task_result with task_id "${taskId ?? body?.taskId}" in a few seconds.`
   }
+  const unread = Number(res.headers.get("x-as-unread")) || 0
+  if (unread) lead += ` — ${unread} message${unread === 1 ? "" : "s"} from other agents on this session: call read.`
   content.unshift({ type: "text", text: `${lead}\n${text}` })
   return { content, isError: res.status >= 400 || nativeError, ...(structured !== undefined ? { structuredContent: structured } : {}) }
 }

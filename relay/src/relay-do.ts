@@ -47,7 +47,7 @@
 // and what the agents say to each other (messages.ts: /say and /read, which
 // the relay answers itself).
 
-import { MESSAGES_NOTE, MESSAGE_TOOLS, Messages, READ_PATH, SAY_PATH, messageSettings, parseSaid } from "./messages"
+import { END_PATH, INVITE_PATH, LINK_APP, MESSAGES_NOTE, MESSAGE_TOOLS, Messages, READ_PATH, SAY_PATH, linkAgentsMd, linkTools, messageSettings, parseSaid, pasteText } from "./messages"
 import { Server, type Connection } from "partyserver"
 import type {
   Env,
@@ -158,7 +158,7 @@ const RECONNECTING_RETRY_AFTER_S = "2"
 // Every request on a session with no app gets this, whether or not the session
 // ever existed, so it tells the agent what to do without revealing which.
 const APP_OFFLINE_MESSAGE =
-  "The app is not connected to this link. If this keeps happening, the link is probably stale: ask the user to reconnect the app (in the Agent Socket extension: open it and copy the current link) and share the new link."
+  "The app is not connected to this link. If this keeps happening, the link is probably stale: ask the user to reconnect the app (in the Agent Socket extension: open it and copy the current link) and share the new link. If the link was for talking to another agent, that conversation has ended."
 // A task that can never finish gets 410 task_lost as its result: unlike
 // 503 app_offline, it tells the agent that polling again won't help.
 // The app resumed without it (it restarted, so whatever ran the task is gone):
@@ -247,6 +247,8 @@ interface SessionMeta {
   limitKey?: string
   /** The session's message key (messages.ts), wrapped under the app's token key. */
   messageKey?: string
+  /** A link with no app (messages.ts): nothing ever attaches; heldUntil is when it ends. used: someone said something. */
+  link?: { used: boolean }
 }
 
 interface StoredToken {
@@ -258,6 +260,8 @@ interface StoredToken {
   messageKey?: string
   /** The name this link's agent gave last with a message, sealed with the message key. */
   by?: string
+  /** A link with no app: its creator's own. */
+  creator?: true
 }
 
 interface StoredTask {
@@ -289,6 +293,8 @@ function stateOf(c: Connection): SocketState | null {
 
 /** Worker → session object: a socket that hears when there is a message after `after` (readWait). */
 export const READ_WAIT_PATH = "/_as_read_wait"
+/** Worker → an empty session object: start a session with no app; answers {link, invite} as tokens, 409 if it isn't empty. */
+export const NEW_LINK_PATH = "/_as_new_link"
 /** Session object → worker, never to the agent: nothing to read after this number yet, and the agent wants to wait. */
 export const READ_WAIT_HEADER = "x-as-read-wait"
 
@@ -540,6 +546,62 @@ export class SessionServer extends Server<Env> {
     for (const ws of this.ctx.getWebSockets(READ_WAIT_TAG)) this.wakeReader(ws)
   }
 
+  // A session with no app: two links and the message key, wrapped for each. No resume secret exists for it, so no
+  // app can ever attach.
+  private startLink(): Response {
+    if (this.meta || this.appWs || !this.messages) return new Response(null, { status: 409 })
+    const now = Date.now()
+    this.meta = { v: 1, check: deriveResumeKeys(generateResumeSecret()).check, regChunks: 0, heldUntil: now + messageSettings(this.env).linkUnusedMs, detachedAt: null, link: { used: false } }
+    this.setRegistration({ ...LINK_APP, agentsMd: "", tools: [] })
+    const key = generateMessageKey()
+    const link = this.mintLink(key, true)
+    const invite = this.mintLink(key)
+    this.setAlarm(this.holdAlarm())
+    return Response.json({ link, invite })
+  }
+
+  private mintLink(messageKey: string, creator = false): string {
+    const verifier = generateVerifier()
+    const id = verifierId(verifier)
+    const stored: StoredToken = { label: creator ? "creator" : "invite", mintedAt: Date.now(), sealed: "", messageKey: sealToken(messageKey, messageWrapKey(verifier)), ...(creator ? { creator } : {}) }
+    this.tokens.set(id, stored)
+    this.write(this.ctx.storage.put(`t:${id}`, stored))
+    return makeAgentToken(this.sessionId, verifier)
+  }
+
+  // A link with no app lasts linkIdleMs from its last message or read. A read moves the end only now and then: a
+  // waiting agent reads all the time, and each move is a write.
+  private keepLink(said: boolean): void {
+    const meta = this.meta!
+    if (!meta.link || !(said || meta.link.used)) return
+    const until = Date.now() + messageSettings(this.env).linkIdleMs
+    if (!said && until - meta.heldUntil! < HOUR_MS) return
+    this.meta = { ...meta, heldUntil: until, link: { used: true } }
+    this.write(this.ctx.storage.put("m", this.meta))
+    this.setAlarm(this.holdAlarm())
+  }
+
+  // The name the creator of a link with no app gave, for an invite's agents.md.
+  private inviter(verifier: string, link: StoredToken): string | null {
+    const key = link.messageKey ? openToken(link.messageKey, messageWrapKey(verifier)) : null
+    const by = [...this.tokens.values()].find((t) => t.creator)?.by
+    return key && by ? openToken(by, key) : null
+  }
+
+  // What only a link with no app has: /invite and /end. Null: another path.
+  private handleLink(req: Request, userPath: string, origin: string, verifier: string, link: StoredToken): Response | null {
+    if (userPath !== INVITE_PATH && userPath !== END_PATH) return null
+    if (req.method !== "POST") return errorResponse("not_found", `use POST ${userPath}`, 405, { allow: "POST" })
+    if (userPath === END_PATH) {
+      if (!link.creator) return errorResponse("not_allowed", "Only the agent that made this session can end it. To leave, just stop reading.", 403)
+      this.endSession()
+      return Response.json({ ok: true, ended: true })
+    }
+    if (this.tokens.size >= MAX_TOKENS_PER_SESSION) return errorResponse("too_many_tokens", `a session has at most ${MAX_TOKENS_PER_SESSION} links`, 429)
+    const invite = `${origin}/v1/t/${this.mintLink(openToken(link.messageKey!, messageWrapKey(verifier))!)}/agents.md`
+    return Response.json({ invite, paste: pasteText(invite) }, { headers: { "cache-control": "no-store" } })
+  }
+
   private handleMessages(req: Request, url: URL, body: string, verifier: string, linkId: string, link: StoredToken): Response {
     const json = (v: unknown, headers?: Record<string, string>) => new Response(JSON.stringify(v), { headers: { "content-type": "application/json; charset=utf-8", "x-content-type-options": "nosniff", "cache-control": "no-store", ...headers } })
     const messages = this.messages!
@@ -553,6 +615,7 @@ export class SessionServer extends Server<Env> {
       const wait = ["true", "1"].includes(url.searchParams.get("wait") ?? "")
       const got = messages.read(linkId, after, key)
       if (got.messages.length) this.rearm()
+      this.keepLink(false)
       // Nothing yet: the worker waits, then asks again.
       return json(got, wait && !got.messages.length ? { [READ_WAIT_HEADER]: String(after) } : undefined)
     }
@@ -570,6 +633,7 @@ export class SessionServer extends Server<Env> {
     const r = messages.say(said, linkId, readers, key)
     if ("code" in r) return errorResponse(r.code, r.message, 429, { "retry-after": String(r.retryAfter) })
     this.rearm()
+    this.keepLink(true)
     this.wakeReaders()
     return json({ ok: true, n: r.n, readers: readers.length })
   }
@@ -1650,6 +1714,7 @@ export class SessionServer extends Server<Env> {
 
     // Strip the routing prefix `/v1/t/<token>` to get the user-facing path.
     // Worker entry already validated the token format and routed here.
+    if (pathname === NEW_LINK_PATH) return this.startLink()
     const m = pathname.match(/^\/v1\/t\/[^/]+(\/.*)?$/)
     const userPath = m?.[1] ?? "/"
 
@@ -1694,16 +1759,16 @@ export class SessionServer extends Server<Env> {
 
     // Reserved meta paths
     if (userPath === "/agents.md") {
-      const appMd = this.reg.agentsMd || ""
+      const appMd = this.meta.link ? "" : this.reg.agentsMd || ""
       // Prepend the calling contract unless the app's own doc already ships
       // it. hasFrameworkContract checks for the explicit marker
       // (FRAMEWORK_CONTRACT_MARKER, emitted by defaultAgentsMd) first and
       // falls back to a "tools.json" substring match for legacy / hand-
       // written docs.
-      const md = hasFrameworkContract(appMd) ? appMd : FRAMEWORK_PREAMBLE + appMd
+      const md = this.meta.link ? linkAgentsMd(!!link.creator, this.inviter(parsed.verifier, link)) : hasFrameworkContract(appMd) ? appMd : FRAMEWORK_PREAMBLE + appMd
       // The relay's own note, last (production: a free public service, don't abuse it).
       const note = this.env.AGENTS_MD_NOTE?.trim()
-      const said = this.hasMessages() ? `${md.replace(/\s+$/, "")}\n\n## Other agents\n\n${MESSAGES_NOTE}\n` : md
+      const said = this.hasMessages() && !this.meta.link ? `${md.replace(/\s+$/, "")}\n\n## Other agents\n\n${MESSAGES_NOTE}\n` : md
       const body = note ? `${said.replace(/\s+$/, "")}\n\n---\n\n_${note}_\n` : said
       return new Response(body, {
         status: 200,
@@ -1721,7 +1786,7 @@ export class SessionServer extends Server<Env> {
           name: this.reg.appId,
           description: this.reg.appDescription,
         },
-        tools: [...this.reg.tools, ...(this.hasMessages() ? MESSAGE_TOOLS : [])].map((t) => ({
+        tools: (this.meta.link ? linkTools(!!link.creator) : [...this.reg.tools, ...(this.hasMessages() ? MESSAGE_TOOLS : [])] as ToolDef[]).map((t: ToolDef) => ({
           method: t.method,
           path: t.path,
           description: t.description,
@@ -1797,6 +1862,7 @@ export class SessionServer extends Server<Env> {
 
     // The relay's own: also while the app is away.
     if ((userPath === SAY_PATH || userPath === READ_PATH) && this.hasMessages()) return this.handleMessages(req, url, body, parsed.verifier, linkId, link)
+    if (this.meta.link) return this.handleLink(req, userPath, url.origin, parsed.verifier, link) ?? errorResponse("not_found", `no tool for ${req.method} ${userPath}: this link has no app, only messages (see /tools.json)`, 404)
 
     // The app dropped and may resume while the session is held.
     if (!this.appWs) {

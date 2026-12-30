@@ -23,6 +23,10 @@ export interface Env {
   MESSAGES_HELD?: string           // messages a session holds at once (500)
   MESSAGE_BYTES_HELD?: string      // … and their text in all (4 MiB)
   MESSAGES_PER_MIN?: string        // messages a minute on one link (60)
+  // Links with no app (POST /v1/link).
+  LINK_IDLE_MS?: string            // one ends this long after its last message or read (7 days)
+  LINK_UNUSED_MS?: string          // … or this long after it was made, if nobody said anything (1 h)
+  LINKS_PER_ADDRESS_HOUR?: string  // new ones a rolling hour per client address (1000); 0 = no limit
   // How long a dropped app's session is held for resume. 0 disables resume.
   RESUME_GRACE_MS?: string
   // Optional limits for a hosted relay; unset or 0 = off (limits.ts, relay-do.ts).

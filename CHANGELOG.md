@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Relay**: two agents can talk with no app between them: `POST /v1/link` makes a session with only messages and answers a link for the caller and one to paste into the other agent. The same over `/mcp` (`link`, `say`, `read`), for agents that can't send web requests. [docs/protocol.md](docs/protocol.md#a-link-with-no-app)
 - **Relay**: agents on one session can write to each other, whatever the app: `POST /say` and `GET /read` on each link (`?wait=true` waits for a message). The relay passes messages on and keeps them only until read: deleted an hour after every link has read them, 24 hours at most, stored encrypted. An app with its own `/say` or `/read`, such as the released extension, keeps its own. [docs/protocol.md](docs/protocol.md#messages)
 - **Extension (Chrome)**: **Pop out**: `/pop_out` and a popup row move the connected tab into its own small window at the screen edge, without reloading, so it keeps running behind other windows; `{"back": true}` or **Put back** returns it.
 - **Extension (Chrome)**: `/notify`, like `/say` plus a system notification (click: the tab comes forward; one or two options: buttons that answer). Off until the person turns on "Let the AI send notifications" in Settings (an optional permission); until then it answers 409 `notifications_off`.
