@@ -96,7 +96,7 @@ A handler also gets `ctx.seal(secret)` and `ctx.unseal(sealed)`, so a secret cro
 | `mintAgentToken({ label })` | New link: `{ token, url, label, expiresAt: null }`. Up to 50 per session (rejects with `mint failed: too_many_tokens`). |
 | `listAgentTokens()` | Active links, with `mintedAt`. Needs a live connection. |
 | `revokeAgentToken(token)` | Kills a link. While disconnected, the revoke is sent with the next resume. |
-| `say(text, { from, by }?)` | Says something to every agent on the session, as the person using the app (`from: "person"`, the default) or as the app. Needs `onMessage`. |
+| `say(text, { from, by, once }?)` | Says something to every agent on the session, as the person using the app (`from: "person"`, the default) or as the app. Needs `onMessage`. Resolves with `{ n }`; `once`, your own id for the message, makes it safe to send again; `connect({ onHeard(n) })` hears when an agent has read it. In a handler, `ctx.say(text, { by }?)` says it to the other agents as the one that made the call. |
 | `messages` | Whether the relay carries messages (it may be older than this SDK). |
 | `updateTools(tools, agentsMd?)` | Replaces the tool list (and `agentsMd` if given) on the live session; every link keeps working. Rejects if the relay refuses the list, and then nothing changes. Calls run in order; while disconnected it waits for the reconnect. |
 | `completeTask(taskId, { status?, body?, headers? })` | Finishes an async call. While disconnected, the result is sent after the resume. Throws after `close()`, or once `onDisconnect` has called `giveUp()`. |

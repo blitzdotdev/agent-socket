@@ -266,6 +266,8 @@ interface StoredToken {
   messageKey?: string
   /** The name this link's agent gave last with a message, sealed with the message key. */
   by?: string
+  /** Agents with different names have spoken on it, so it was given to several (messages.ts). */
+  shared?: true
   /** A link with no app: its creator's own. */
   creator?: true
 }
@@ -358,7 +360,11 @@ export class SessionServer extends Server<Env> {
     } catch {}
     this.db = db
     this.calls = new CallCounter(env)
-    this.messages = db ? new Messages(db, env) : null
+    this.messages = db ? new Messages(db, env, (n) => {
+      if (!this.appWs || !stateOf(this.appWs)?.hears) return false
+      this.send({ type: "heard", n })
+      return true
+    }) : null
     this.subs = db ? new EventSubs({
       sql: db, env, ctx, deliveries: new CallCounter(env, "deliveries"), name: TASK_EVENT,
       log: (link, task) => this.taskLog(link, task),
@@ -529,6 +535,26 @@ export class SessionServer extends Server<Env> {
     return key && this.meta?.messageKey ? openToken(this.meta.messageKey, messageWrapKey(key)) : null
   }
 
+  // Whose messages are the link's own: its, or nobody's when several agents share it.
+  private ownOf(link: string): string | null { return this.tokens.get(link)?.shared ? null : link }
+  // The links a message from `sender` is for.
+  private readersOf(sender: string): string[] {
+    const own = this.ownOf(sender)
+    return [...this.tokens.keys()].filter((id) => id !== own)
+  }
+
+  // The name to show with what is said on a link: the one given with it, which the link keeps, or else its last one. A
+  // second name means that a second agent has the link.
+  private nameOn(linkId: string, given: string | null, key: string): string | null {
+    const link = this.tokens.get(linkId)!
+    const known = link.by ? openToken(link.by, key) : null
+    if (given === null || given === known) return known
+    const stored: StoredToken = { ...link, by: sealToken(given, key), ...(known === null ? {} : { shared: true }) }
+    this.tokens.set(linkId, stored)
+    this.write(this.ctx.storage.put(`t:${linkId}`, stored))
+    return given
+  }
+
   // Sends the app what it hasn't confirmed yet (messages_read). It may get one twice; `n` tells.
   private sendMessages(): void {
     if (!this.reg?.messages) return
@@ -540,7 +566,8 @@ export class SessionServer extends Server<Env> {
     this.send({ type: "message", n, by: said.by, text: said.text, at: new Date(at).toISOString(), ...(said.ask ? { ask: said.ask } : {}) })
   }
 
-  // The person using the app says something to every agent.
+  // The person using the app, or the app itself, says something to every agent; or (`call`) the app passes on what the
+  // agent whose call it is handling says, to the others.
   private handleAppSay(msg: SayFrame): void {
     if (typeof msg.id !== "string") return
     const refuse = (code: string, message: string) => { this.send({ type: "say_reply", id: msg.id, ok: false, error: { code, message } }) }
@@ -548,11 +575,28 @@ export class SessionServer extends Server<Env> {
     if (!key) return refuse("protocol_error", "register with messages: true to say something")
     if (typeof msg.text !== "string" || !msg.text.trim()) return refuse("protocol_error", "text is required")
     if (utf8(msg.text).byteLength > messageSettings(this.env).maxBytes) return refuse("body_too_large", "the message is too long")
-    const r = this.messages!.say({ text: msg.text, by: cleanName(msg.by), from: msg.from === "person" ? "person" : "app" }, APP_READER, [...this.tokens.keys()], key)
+    // Sent again, as the reply got lost: said once.
+    const once = typeof msg.once === "string" && msg.once.length <= 64 ? msg.once : null
+    const before = once && this.messages!.sentAs(once)
+    if (before) {
+      this.send({ type: "say_reply", id: msg.id, ok: true, n: before })
+      return
+    }
+    const said: Said = { text: msg.text, by: cleanName(msg.by) }
+    let sender = APP_READER
+    if (msg.call === undefined) said.from = msg.from === "person" ? "person" : "app"
+    else {
+      const link = typeof msg.call === "string" ? this.linkOfCall(msg.call) : undefined
+      if (link === undefined || !this.tokens.has(link)) return refuse("protocol_error", "call must be a tool call this app hasn't answered yet")
+      sender = link
+      said.by = this.nameOn(link, said.by, key)
+    }
+    const r = this.messages!.say(said, sender, this.readersOf(sender), key)
     if ("code" in r) return refuse(r.code, r.message)
+    if (once) this.messages!.noteSent(once, r.n)
     this.rearm()
-    this.wakeReaders(APP_READER)
-    this.send({ type: "say_reply", id: msg.id, ok: true })
+    this.wakeReaders(this.ownOf(sender))
+    this.send({ type: "say_reply", id: msg.id, ok: true, n: r.n })
   }
 
   // What an agent hasn't read yet rides on the reply to its call, when that is a JSON object: person_says, agents_say.
@@ -571,7 +615,7 @@ export class SessionServer extends Server<Env> {
     const riding = this.messages!.ride(linkId, key)
     this.rearm()
     const person = riding.filter((m) => m.from === "person").map((m) => ({ text: m.text, at: m.at }))
-    const others = riding.filter((m) => m.from !== "person").map((m) => ({ by: m.by, text: m.text, at: m.at }))
+    const others = riding.filter((m) => m.from !== "person").map((m) => ({ by: m.by, ...(m.your_link ? { your_link: true } : {}), text: m.text, at: m.at }))
     const left = this.messages!.unread(linkId)
     const added = JSON.stringify({ ...(person.length ? { person_says: person } : {}), ...(others.length ? { agents_say: others } : {}), ...(left ? { unread_messages: left } : {}) }).slice(1, -1)
     if (!added) return new Response(text, rest)
@@ -601,7 +645,7 @@ export class SessionServer extends Server<Env> {
     const link = url.searchParams.get("link") ?? ""
     this.ctx.acceptWebSocket(server, [READ_WAIT_TAG])
     server.serializeAttachment({ link })
-    if (!this.meta || !this.messages || this.messages.hasNews(link, Number(url.searchParams.get("after")) || 0)) this.wakeReader(server)
+    if (!this.meta || !this.messages || this.messages.hasNews(this.ownOf(link), Number(url.searchParams.get("after")) || 0)) this.wakeReader(server)
     return new Response(null, { status: 101, webSocket: client })
   }
 
@@ -685,11 +729,11 @@ export class SessionServer extends Server<Env> {
       if (!Number.isSafeInteger(after) || after < 0) return errorResponse("protocol_error", "after must be a message's number", 400)
       this.keepLink(false)
       const wait = ["true", "1"].includes(url.searchParams.get("wait") ?? "")
-      if (wait && !messages.hasNews(linkId, after)) {
+      if (wait && !messages.hasNews(this.ownOf(linkId), after)) {
         // Nothing from others yet: the worker waits, then asks again.
         return json({ messages: [], last: after }, req.headers.has(READ_AGAIN_HEADER) ? undefined : { [READ_WAIT_HEADER]: new URLSearchParams({ link: linkId, after: String(after) }).toString() })
       }
-      const got = messages.read(linkId, after, key)
+      const got = messages.read(linkId, after, key, !!link.shared)
       if (got.messages.length) this.rearm()
       return json(got)
     }
@@ -697,26 +741,20 @@ export class SessionServer extends Server<Env> {
     const said = parseSaid(body, req.headers.get("content-type"), req.headers.get("x-by"), messageSettings(this.env).maxBytes, !!this.reg?.messages)
     if ("status" in said) return errorResponse(said.code, said.message, said.status)
     const { question, ...plain } = said
-    const known = link.by ? openToken(link.by, key) : null
-    if (plain.by === null) plain.by = known
-    else if (plain.by !== known) {
-      const stored = { ...link, by: sealToken(plain.by, key) }
-      this.tokens.set(linkId, stored)
-      this.write(this.ctx.storage.put(`t:${linkId}`, stored))
-    }
+    plain.by = this.nameOn(linkId, plain.by, key)
     if (question) {
       this.purgeResults()
       const asked = this.results().exec<{ c: number }>("SELECT count(*) AS c FROM results WHERE via = ? AND status IS NULL", ASK_VIA).one().c
       if (asked >= MAX_QUESTIONS) return errorResponse("too_many_questions", `${MAX_QUESTIONS} questions are already waiting for the person.`, 429)
       plain.ask = { id: generateVerifier(), options: question }
     }
-    const readers = [...this.tokens.keys()].filter((id) => id !== linkId)
+    const readers = this.readersOf(linkId)
     if (this.reg!.messages) readers.push(APP_READER)
     const r = messages.say(plain, linkId, readers, key)
     if ("code" in r) return errorResponse(r.code, r.message, 429, { "retry-after": String(r.retryAfter) })
     this.rearm()
     this.keepLink(true)
-    this.wakeReaders(linkId)
+    this.wakeReaders(this.ownOf(linkId))
     if (this.reg!.messages && this.appWs && stateOf(this.appWs)?.hears) this.sendMessage(r.n, plain, r.at)
     if (plain.ask) {
       this.results().exec("INSERT INTO results (id, task, via, expires, link_id) VALUES (?, 1, ?, ?, ?)", plain.ask.id, ASK_VIA, Date.now() + Math.min(this.resultKeepMs(), messageSettings(this.env).keepMs), linkId)
@@ -1073,6 +1111,12 @@ export class SessionServer extends Server<Env> {
     return taskPending(taskId, { "x-as-task": taskId, ...(preferred ? { "preference-applied": "respond-async" } : {}) })
   }
 
+  // The link a call came on, until the app has answered it; a slow one is a relay-made task by now.
+  private linkOfCall(callId: string): string | undefined {
+    return this.pending.get(callId)?.linkId
+      ?? this.results().exec<{ link_id: string | null }>("SELECT link_id FROM results WHERE call = ? AND status IS NULL", callId).toArray()[0]?.link_id ?? undefined
+  }
+
   // A tool_reply to a call that became a relay-made task.
   private lateReply(msg: ToolReplyFrame): void {
     const task = typeof msg.id === "string" ? this.results().exec<{ id: string }>("SELECT id FROM results WHERE call = ?", msg.id).toArray()[0] : undefined
@@ -1392,6 +1436,8 @@ export class SessionServer extends Server<Env> {
         if (msg.send === true) {
           c.setState({ ...stateOf(c)!, hears: true })
           this.sendMessages()
+          const heard = this.messages.heardAway()
+          if (heard) this.send({ type: "heard", n: heard })
         }
         return
       case "say":

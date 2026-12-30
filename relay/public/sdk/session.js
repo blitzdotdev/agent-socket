@@ -137,6 +137,7 @@ class SessionImpl {
     appDescription;
     keep;
     onMessage;
+    onHeard;
     // Whether the relay has messages (register_reply).
     messages = false;
     // The last message the app took, and the messages still to give it, one at a time.
@@ -212,6 +213,7 @@ class SessionImpl {
         this.appDescription = opts.appDescription ?? "";
         this.keep = opts.keep;
         this.onMessage = opts.onMessage;
+        this.onHeard = opts.onHeard;
         this.toolDefs = opts.tools.map((t) => ({
             ...t,
             method: (t.method ?? "POST").toUpperCase(),
@@ -510,17 +512,21 @@ class SessionImpl {
                 this._sendFrame({ type: "messages_read", n });
         });
     }
-    async say(text, opts = {}) {
+    say(text, opts = {}) {
+        return this._say(text, { from: opts.from ?? "person", by: opts.by, ...(opts.once ? { once: opts.once } : {}) });
+    }
+    async _say(text, { by, ...as }) {
         if (!this.onMessage)
             throw new Error("say: connect with onMessage first");
         await this._waitConnected();
         if (!this.messages)
             throw Object.assign(new Error("say: this relay has no messages"), { code: "unsupported" });
         const id = this._uid();
-        this._sendFrame({ type: "say", id, text, from: opts.from ?? "person", ...(opts.by ? { by: opts.by } : {}) });
+        this._sendFrame({ type: "say", id, text, ...as, ...(by ? { by } : {}) });
         const reply = await this._awaitReply(id, 10_000);
         if (!reply.ok)
             throw Object.assign(new Error(`say failed: ${reply.error?.message ?? "unknown"}`), { code: reply.error?.code });
+        return { n: reply.n };
     }
     completeTask(taskId, result) {
         if (typeof taskId !== "string" || taskId.length === 0) {
@@ -623,6 +629,9 @@ class SessionImpl {
             case "message":
                 this._takeMessage(msg);
                 return;
+            case "heard":
+                this._messageChain = this._messageChain.then(() => this.onHeard?.(msg.n)).catch((e) => { console.error("[agent-socket] onHeard failed:", e); });
+                return;
             case "ping":
                 this._sendFrame({ type: "pong", id: msg.id });
                 return;
@@ -694,6 +703,7 @@ class SessionImpl {
             body: msg.body ?? "",
             headers,
             ...(msg.link && typeof msg.link === "object" ? { link: msg.link } : {}),
+            say: (text, opts) => this._say(text, { call: msg.id, by: opts?.by }),
             seal: (secret) => sealTo(sealKeyOf(headers), secret),
             unseal: (sealed) => this.sealKeys.unseal(sealed),
         };

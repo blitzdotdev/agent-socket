@@ -575,6 +575,7 @@ class McpAppDoor implements McpApp {
     const args = m.params?.arguments ?? {}
     const run = Promise.resolve().then(() => p.tool.handler({
       method: (p.tool.method ?? "POST").toUpperCase(), path: p.tool.path, body: JSON.stringify(args), headers: { "content-type": "application/json" },
+      say: () => Promise.reject(Object.assign(new Error("say: only the chat this app is in can hear it"), { code: "unsupported" })),
       // A call from inside the chat carries no agent key, and the agent can't fetch the app's.
       seal: () => Promise.reject(new SealError("seal_required", "Sealed secrets go through the app's link (an HTTP call or /mcp's call with the x-as-seal-to header), not inside the chat.")),
       unseal: () => Promise.reject(new SealError("unseal_failed", "Sealed secrets go through the app's link (an HTTP call or /mcp's call), not inside the chat.")),
