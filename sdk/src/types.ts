@@ -118,7 +118,7 @@ export interface ConnectOptions {
   /**
    * The app shows the session's messages to the person using it. Called with each thing an agent says (`POST /say` on its
    * link, answered by the relay itself), in order, also with what came while the app was away; possibly twice after a
-   * reconnect (`n` tells). When it returns (or its promise resolves) the relay counts the message as read. One with
+   * reconnect (`n` tells). Not before `connect()` has returned. When it is done (also when it fails, which is only logged) the relay counts the message as read. One with
    * `ask` is a question only the person can answer: `session.completeTask(m.ask.id, { body: { answer: "…" } })`, or
    * `{ answer: null, skipped: true }`. Write back with `session.say()`. The app can't have tools of its own at /say and /read.
    */

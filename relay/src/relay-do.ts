@@ -47,7 +47,7 @@
 // and what the agents say to each other (messages.ts: /say and /read, which
 // the relay answers itself).
 
-import { APP_READER, END_PATH, INVITE_PATH, LINK_APP, MAX_QUESTIONS, MESSAGES_NOTE, MESSAGE_TOOLS, type Message, Messages, PERSON_MESSAGE_TOOLS, READ_PATH, SAY_PATH, type Said, cleanName, linkAgentsMd, linkTools, messageSettings, parseSaid, pasteText } from "./messages"
+import { APP_READER, END_PATH, INVITE_PATH, LINK_APP, MAX_QUESTIONS, MESSAGES_NOTE, MESSAGE_TOOLS, Messages, PERSON_MESSAGES_NOTE, PERSON_MESSAGE_TOOLS, READ_PATH, SAY_PATH, type Said, cleanName, linkAgentsMd, linkTools, messageSettings, parseSaid, pasteText } from "./messages"
 import { Server, type Connection } from "partyserver"
 import type {
   Env,
@@ -125,6 +125,7 @@ const ASYNC_AFTER_MS = 5_000
 const MAX_TASK_EVENTS = 1000
 // results.via of a question an agent asked the person with /say. No task id an app gives can be this (TASK_ID_RE).
 const ASK_VIA = "/say"
+const QUESTION_LOST_MESSAGE = "The app restarted and no longer shows this question, so nobody will answer it. Ask again if you still need the answer."
 // One stored result (a task's, or one answered as a link): the frame cap.
 const MAX_RESULT_BYTES = MAX_FRAME_BYTES
 // Kept in parts of this size: Cloudflare allows 8 MB per row, but workerd
@@ -145,8 +146,6 @@ const DEFAULT_RESULT_BYTES_HELD = 4 * 1024 * 1024 * 1024
 const DEFAULT_RESULT_KEEP_MS = 24 * 3_600_000
 const HOUR_MS = 3_600_000
 const READ_WAIT_TAG = "read-wait"
-// How long a message rides on every reply to the link that got it.
-const RIDE_MS = 60_000
 const DEFAULT_RESUME_GRACE_MS = 24 * 60 * 60 * 1000
 // The hold of a session registered with `keep`: until the app ends it. An alarm needs a date, so 100 years.
 const KEEP_MS = 36_500 * DEFAULT_RESUME_GRACE_MS
@@ -348,8 +347,6 @@ export class SessionServer extends Server<Env> {
   readonly subs: EventSubs | null
   // What the agents say to each other (SQLite-backed objects only).
   readonly messages: Messages | null
-  // What rode on a link's replies in the last minute (withMessages), by link.
-  readonly riding: Map<string, { m: Message; until: number }[]> = new Map()
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
@@ -559,28 +556,26 @@ export class SessionServer extends Server<Env> {
   }
 
   // What an agent hasn't read yet rides on the reply to its call, when that is a JSON object: person_says, agents_say.
-  // Several agents may share a link, so it rides along again for a minute.
+  // The app's own text stays as it is; the fields go in before its last brace.
   private async withMessages(res: Response, verifier: string, linkId: string): Promise<Response> {
     const link = this.tokens.get(linkId)
     if (!link?.messageKey || !isJsonType(res.headers.get("content-type") ?? "") || res.headers.has("x-as-result") || res.headers.get("x-as-task-state") === "pending" || res.headers.has("x-as-task")) return res
-    const now = Date.now()
-    const riding = (this.riding.get(linkId) ?? []).filter((r) => r.until > now)
-    if (riding.length || this.messages!.unread(linkId)) {
-      const text = await res.text()
-      const rest = { status: res.status, headers: res.headers }
-      let body: unknown
-      try { body = JSON.parse(text) } catch {}
-      if (!body || typeof body !== "object" || Array.isArray(body) || typeof (body as { sealed?: unknown }).sealed === "string") return new Response(text, rest)
-      const key = openToken(link.messageKey, messageWrapKey(verifier))
-      if (key) for (const m of this.messages!.ride(linkId, key)) riding.push({ m, until: now + RIDE_MS })
-      this.riding.set(linkId, riding)
-      this.rearm()
-      const person = riding.filter(({ m }) => m.from === "person").map(({ m }) => ({ text: m.text, at: m.at }))
-      const others = riding.filter(({ m }) => m.from !== "person").map(({ m }) => ({ by: m.by, text: m.text, at: m.at }))
-      return new Response(JSON.stringify({ ...body, ...(person.length ? { person_says: person } : {}), ...(others.length ? { agents_say: others } : {}) }), rest)
-    }
-    this.riding.delete(linkId)
-    return res
+    if (!this.messages!.unread(linkId) && !this.messages!.rides(linkId)) return res
+    const text = await res.text()
+    const rest = { status: res.status, headers: res.headers }
+    let body: unknown
+    try { body = JSON.parse(text) } catch {}
+    const key = openToken(link.messageKey, messageWrapKey(verifier))
+    if (!key || !body || typeof body !== "object" || Array.isArray(body) || typeof (body as { sealed?: unknown }).sealed === "string") return new Response(text, rest)
+    const riding = this.messages!.ride(linkId, key)
+    this.rearm()
+    const person = riding.filter((m) => m.from === "person").map((m) => ({ text: m.text, at: m.at }))
+    const others = riding.filter((m) => m.from !== "person").map((m) => ({ by: m.by, text: m.text, at: m.at }))
+    const left = this.messages!.unread(linkId)
+    const added = JSON.stringify({ ...(person.length ? { person_says: person } : {}), ...(others.length ? { agents_say: others } : {}), ...(left ? { unread_messages: left } : {}) }).slice(1, -1)
+    if (!added) return new Response(text, rest)
+    const end = text.lastIndexOf("}")
+    return new Response(`${text.slice(0, end)}${Object.keys(body).length ? "," : ""}${added}${text.slice(end)}`, rest)
   }
 
   // The message key, made when the app attaches and wrapped for it and for every link (a link made before this
@@ -721,9 +716,9 @@ export class SessionServer extends Server<Env> {
     this.rearm()
     this.keepLink(true)
     this.wakeReaders(linkId)
-    if (this.reg!.messages && this.appWs && stateOf(this.appWs)?.hears) this.sendMessage(r.n, plain, Date.now())
+    if (this.reg!.messages && this.appWs && stateOf(this.appWs)?.hears) this.sendMessage(r.n, plain, r.at)
     if (plain.ask) {
-      this.results().exec("INSERT INTO results (id, task, via, expires, link_id) VALUES (?, 1, ?, ?, ?)", plain.ask.id, ASK_VIA, Date.now() + this.resultKeepMs(), linkId)
+      this.results().exec("INSERT INTO results (id, task, via, expires, link_id) VALUES (?, 1, ?, ?, ?)", plain.ask.id, ASK_VIA, Date.now() + Math.min(this.resultKeepMs(), messageSettings(this.env).keepMs), linkId)
       return taskPending(plain.ask.id, { "x-as-task": plain.ask.id }, this.awayMs())
     }
     // Not its number: waiting from there would skip what others said just before it.
@@ -823,7 +818,6 @@ export class SessionServer extends Server<Env> {
     this.resultsReady = false
     this.subs?.reset()
     this.messages?.reset()
-    this.riding.clear()
     this.wakeReaders(null)
     if (this.debug) console.log(`[DO] session ended sessionId=${this.sessionId}`)
   }
@@ -1504,11 +1498,11 @@ export class SessionServer extends Server<Env> {
   private endLostTasks(tasks: unknown, calls: unknown): void {
     const ids = (v: unknown) => new Set((Array.isArray(v) ? v : []).slice(0, MAX_REPORTED).filter((t) => typeof t === "string" && TASK_ID_RE.test(t)))
     if (this.db) {
+      this.endLostQuestions(Array.isArray(tasks) ? ids(tasks) : null)
       if (Array.isArray(tasks)) {
         const has = ids(tasks)
         const lost = errorResult("task_lost", TASK_LOST_MESSAGE, 410)
         // `via`: a relay-made task the app took over with its own 202.
-        // A question (ASK_VIA) isn't: the app may only hear of it now.
         for (const t of this.results().exec<{ id: string; via: string | null }>("SELECT id, via FROM results WHERE task = 1 AND status IS NULL AND call IS NULL AND coalesce(via, '') <> ?", ASK_VIA).toArray()) {
           if (!has.has(t.via ?? t.id)) this.complete(t.id, lost)
         }
@@ -1528,6 +1522,17 @@ export class SessionServer extends Server<Env> {
       this.tasks.set(id, { status: 410, body, completed: true })
       this.write(this.ctx.storage.put(`k:${id}`, { status: 410, completed: true, body: new TextEncoder().encode(JSON.stringify(body)) } satisfies StoredTask))
     }
+  }
+
+  // The questions agents asked the person: one the app took and no longer names (has) was lost with the app that asked
+  // it, and nobody would answer it; one it hasn't taken yet goes on, the app hears of it now. All of them end when the
+  // app no longer shows messages.
+  private endLostQuestions(has: Set<string> | null): void {
+    const open = this.results().exec<{ id: string }>("SELECT id FROM results WHERE via = ? AND status IS NULL", ASK_VIA).toArray()
+    if (!open.length || (this.reg!.messages && !has)) return
+    const key = this.reg!.messages ? this.appMessageKey() : null
+    const coming = new Set(key ? this.messages!.unreadBy(APP_READER, key).map(({ said }) => said.ask?.id) : [])
+    for (const { id } of open) if (!coming.has(id) && !(this.reg!.messages && has!.has(id))) this.complete(id, errorResult("task_lost", QUESTION_LOST_MESSAGE, 410))
   }
 
   // Ends the session from a socket that proves the secret (the app went away
@@ -1808,8 +1813,9 @@ export class SessionServer extends Server<Env> {
     if (!verifier) return res
     const linkId = verifierId(verifier)
     // On the app's own replies (a call's, a finished task's), the messages themselves.
-    const meta = ["agents.md", "tools.json", "say", "read"].includes(path[0] ?? "") || (path[0]!.startsWith("_as_") && path[0] !== "_as_tasks")
-    if (this.reg?.messages && !meta) res = await this.withMessages(res, verifier, linkId)
+    const first = path[0] ?? ""
+    const own = first !== "" && !["agents.md", "tools.json", "say", "read"].includes(first) && (!first.startsWith("_as_") || first === "_as_tasks")
+    if (this.reg?.messages && own) res = await this.withMessages(res, verifier, linkId)
     const unread = res.status < 400 ? this.messages!.unread(linkId) : 0
     if (unread) res.headers.set("x-as-unread", String(unread))
     return res
@@ -1884,7 +1890,7 @@ export class SessionServer extends Server<Env> {
       const md = this.meta.link ? linkAgentsMd(base, !!link.creator, this.inviter(parsed.verifier, link)) : hasFrameworkContract(appMd) ? appMd : FRAMEWORK_PREAMBLE + appMd
       // The relay's own note, last (production: a free public service, don't abuse it).
       const note = this.env.AGENTS_MD_NOTE?.trim()
-      const said = this.hasMessages() && !this.meta.link ? `${md.replace(/\s+$/, "")}\n\n## Other agents\n\n${MESSAGES_NOTE}\n` : md
+      const said = this.hasMessages() && !this.meta.link ? `${md.replace(/\s+$/, "")}\n\n## ${this.reg.messages ? "Messages" : "Other agents"}\n\n${this.reg.messages ? PERSON_MESSAGES_NOTE : MESSAGES_NOTE}\n` : md
       const body = note ? `${said.replace(/\s+$/, "")}\n\n---\n\n_${note}_\n` : said
       return new Response(body, {
         status: 200,

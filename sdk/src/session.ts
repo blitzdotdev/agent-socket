@@ -94,6 +94,7 @@ export async function connect(opts: ConnectOptions): Promise<Session> {
   if (resumed) await session._adoptTokens().catch(() => {})
   // A refused `resume` option shows as a new sessionId; nothing to report.
   session._freshCause = null
+  setTimeout(() => session._letMessagesIn(), 0)
   return session
 }
 
@@ -144,7 +145,9 @@ class SessionImpl implements Session {
   messages = false
   // The last message the app took, and the messages still to give it, one at a time.
   _lastMessage = 0
-  _messageChain: Promise<void> = Promise.resolve()
+  // Not before connect() has returned: a handler uses the session it gives.
+  _letMessagesIn!: () => void
+  _messageChain: Promise<void> = new Promise((resolve) => { this._letMessagesIn = resolve })
   // Tools by `${METHOD} ${path}` for fast dispatch
   toolsByRoute: Map<string, ToolHandler> = new Map()
   toolDefs: Tool[]
@@ -467,6 +470,8 @@ class SessionImpl implements Session {
     const session = this._sessionId
     this._messageChain = this._messageChain.then(async () => {
       if (session !== this._sessionId || n <= this._lastMessage) return
+      // Named in a resume, so the relay knows that this app still has the question.
+      if (ask) this.runningTasks.add(ask.id)
       try { await this.onMessage?.({ n, by, text, at, ...(ask ? { ask } : {}) }) } catch (e) {
         console.error("[agent-socket] onMessage failed:", e)
       }

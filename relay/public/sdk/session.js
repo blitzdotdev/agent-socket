@@ -78,6 +78,7 @@ export async function connect(opts) {
         await session._adoptTokens().catch(() => { });
     // A refused `resume` option shows as a new sessionId; nothing to report.
     session._freshCause = null;
+    setTimeout(() => session._letMessagesIn(), 0);
     return session;
 }
 /**
@@ -140,7 +141,9 @@ class SessionImpl {
     messages = false;
     // The last message the app took, and the messages still to give it, one at a time.
     _lastMessage = 0;
-    _messageChain = Promise.resolve();
+    // Not before connect() has returned: a handler uses the session it gives.
+    _letMessagesIn;
+    _messageChain = new Promise((resolve) => { this._letMessagesIn = resolve; });
     // Tools by `${METHOD} ${path}` for fast dispatch
     toolsByRoute = new Map();
     toolDefs;
@@ -491,6 +494,9 @@ class SessionImpl {
         this._messageChain = this._messageChain.then(async () => {
             if (session !== this._sessionId || n <= this._lastMessage)
                 return;
+            // Named in a resume, so the relay knows that this app still has the question.
+            if (ask)
+                this.runningTasks.add(ask.id);
             try {
                 await this.onMessage?.({ n, by, text, at, ...(ask ? { ask } : {}) });
             }
