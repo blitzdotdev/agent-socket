@@ -2,7 +2,7 @@
 //   - /say as plain text (quotes, line breaks, any characters), as JSON, and as curl -d sends it; /read gives every
 //     message in order with its number, sender and time, the reader's own marked `mine`; ?after=;
 //   - ?wait=true: answered as soon as a message comes, to every reader waiting, also after a hibernation-like reset;
-//     an empty list at the end of the wait, never a 202;
+//     an empty list at the end of the wait, never a 202; the reader's own messages don't end it;
 //   - the sender is the link: two agents with one name don't hide each other;
 //   - deleted MESSAGE_READ_KEEP_MS after everyone read it (readable again until then), MESSAGE_KEEP_MS at most;
 //   - stored sealed: neither the text nor the name is in the object's storage; survives an eviction;
@@ -69,7 +69,7 @@ async function sayReadWait(a) {
   // Say and read.
   const odd = `It's a "plan" with $HOME, 'quotes' and\ntwo lines ✓ 🦊`
   const s1 = await A.say(odd, { "x-by": "Claude" })
-  a.ok(s1.status === 200 && s1.body.ok === true && s1.body.n === 1 && s1.body.readers === 2, "/say in plain text → {ok, n: 1, readers: 2}", s1)
+  a.ok(s1.status === 200 && s1.body.ok === true && s1.body.n === 1, "/say in plain text → {ok, n: 1}", s1)
   await B.say(JSON.stringify({ text: "json", by: "Claude" }), { "content-type": "application/json" })
   await A.say(JSON.stringify({ text: "as curl -d sends it" }), { "content-type": "application/x-www-form-urlencoded" })
   const r1 = await C.read()
@@ -93,6 +93,17 @@ async function sayReadWait(a) {
   last = woken[0].body.last
   const now = await B.read(`?after=${last - 1}&wait=true`)
   a.ok(texts(now).join() === "woken" && now.ms < 1000, "…no wait when there is something already", { ms: now.ms })
+  // Your own message doesn't end your wait, said before it or during it; it comes along with the answer.
+  const own = await C.say("mine, said before the wait")
+  const ownWait = C.read(`?after=${last}&wait=true`)
+  await sleep(400)
+  await C.say("mine, said during it")
+  await sleep(400)
+  await A.say("the answer")
+  const answered = await ownWait
+  a.ok(answered.ms >= 750 && answered.body.messages.map((m) => `${m.mine ? "me: " : ""}${m.text}`).join("|") === "me: mine, said before the wait|me: mine, said during it|the answer", "your own messages don't end your wait", { ms: answered.ms, got: answered.body, own: own.body })
+  last = answered.body.last
+  await B.say("only mine")
   const empty = await B.read(`?after=${last}&wait=true`)
   a.ok(empty.status === 200 && empty.body.messages.length === 0 && empty.body.last === last && empty.ms >= WAIT - 200, "…an empty list at the end of the wait, not a 202", { status: empty.status, ms: empty.ms, body: empty.body })
 

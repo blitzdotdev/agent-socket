@@ -206,12 +206,12 @@ const worker = {
       }
       const stub = env.RELAY.get(env.RELAY.idFromName(parsed.sessionId))
       let res = await stub.fetch(new Request(req, { body }))
-      const waitAfter = res.headers.get(READ_WAIT_HEADER)
-      if (waitAfter !== null) {
-        // GET /read?wait=true with nothing to read: wait here, then read again without waiting.
-        await untilMessage(stub, waitAfter, messageSettings(env).waitMs)
+      const waitFor = res.headers.get(READ_WAIT_HEADER)
+      if (waitFor !== null) {
+        // GET /read?wait=true with nothing new: wait here, then ask again.
+        await untilMessage(stub, waitFor, messageSettings(env).waitMs)
         const again = new URL(req.url)
-        again.searchParams.delete("wait")
+        again.searchParams.set("wait", "over")
         res = await stub.fetch(new Request(again, req))
       }
       if (!res.headers.has(NO_SESSION_HEADER)) return res
@@ -257,15 +257,15 @@ async function newLink(req: Request, env: Env, origin: string): Promise<Response
     const t = await res.json() as { link: string; invite: string }
     const at = (token: string) => `${origin}/v1/t/${token}/agents.md`
     const invite = at(t.invite)
-    return Response.json({ link: at(t.link), invite, paste: pasteText(invite), next: "Read `link` (it is yours) and say what you want to talk about there. Give your user `paste`, to paste into the other agent. Then wait for the answer." },
+    return Response.json({ link: at(t.link), invite, paste: pasteText(invite), next: "`link` is yours: say what you want to talk about there (GET it for how). Give your user `paste`, to paste into the other agent. Then wait for the answer." },
       { headers: { "cache-control": "no-store", "x-content-type-options": "nosniff" } })
   }
   return errorResponse("internal_error", "couldn't make a link; try again", 500)
 }
 
-// Until the session has a message after `after`, or `ms` have passed (relay-do.ts readWait).
-async function untilMessage(stub: DurableObjectStub, after: string, ms: number): Promise<void> {
-  const ws = (await stub.fetch(`https://session${READ_WAIT_PATH}?after=${after}`, { headers: { upgrade: "websocket" } })).webSocket
+// Until the session has the message `query` asks for, or `ms` have passed (relay-do.ts readWait).
+async function untilMessage(stub: DurableObjectStub, query: string, ms: number): Promise<void> {
+  const ws = (await stub.fetch(`https://session${READ_WAIT_PATH}?${query}`, { headers: { upgrade: "websocket" } })).webSocket
   if (!ws) return
   ws.accept()
   await new Promise<void>((resolve) => {
