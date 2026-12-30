@@ -130,7 +130,7 @@ export interface ConnectOptions {
   onMessage?: (message: AgentMessage) => void | Promise<void>
   /**
    * An agent has read message `n`, one `session.say()` sent; so it has those before it. Called for each agent that
-   * reads it, perhaps more than once. Not called for what was read while the app was away.
+   * reads it, perhaps more than once; for what was read while the app was away, once it is back.
    */
   onHeard?: (n: number) => void
   /**
@@ -291,9 +291,11 @@ export interface Session {
    * Say something to every agent on the session: as the person using the app (the default), or as the app itself. They
    * read it with `GET /read`, and it comes along with the replies to their calls (`person_says`, `agents_say`). Needs
    * `onMessage`; waits for the connection; rejects with a `code` if the relay refuses (`too_many_messages`, …). Resolves
-   * with the message's number, for `onHeard`.
+   * with the message's number, for `onHeard`. `once`: your own id for the message (at most 64 characters). When this
+   * rejects without a `code`, the connection dropped and the relay may have it: say it again with the same id, and it
+   * is said once.
    */
-  say(text: string, opts?: { from?: "person" | "app"; by?: string }): Promise<{ n: number }>
+  say(text: string, opts?: { from?: "person" | "app"; by?: string; once?: string }): Promise<{ n: number }>
   /** Whether the relay carries messages: true after connecting with `onMessage` to a relay that has them. */
   readonly messages: boolean
   /**

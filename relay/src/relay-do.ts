@@ -360,7 +360,11 @@ export class SessionServer extends Server<Env> {
     } catch {}
     this.db = db
     this.calls = new CallCounter(env)
-    this.messages = db ? new Messages(db, env, (n) => { if (this.reg?.messages && this.appWs) this.send({ type: "heard", n }) }) : null
+    this.messages = db ? new Messages(db, env, (n) => {
+      if (!this.appWs || !stateOf(this.appWs)?.hears) return false
+      this.send({ type: "heard", n })
+      return true
+    }) : null
     this.subs = db ? new EventSubs({
       sql: db, env, ctx, deliveries: new CallCounter(env, "deliveries"), name: TASK_EVENT,
       log: (link, task) => this.taskLog(link, task),
@@ -571,6 +575,13 @@ export class SessionServer extends Server<Env> {
     if (!key) return refuse("protocol_error", "register with messages: true to say something")
     if (typeof msg.text !== "string" || !msg.text.trim()) return refuse("protocol_error", "text is required")
     if (utf8(msg.text).byteLength > messageSettings(this.env).maxBytes) return refuse("body_too_large", "the message is too long")
+    // Sent again, as the reply got lost: said once.
+    const once = typeof msg.once === "string" && msg.once.length <= 64 ? msg.once : null
+    const before = once && this.messages!.sentAs(once)
+    if (before) {
+      this.send({ type: "say_reply", id: msg.id, ok: true, n: before })
+      return
+    }
     const said: Said = { text: msg.text, by: cleanName(msg.by) }
     let sender = APP_READER
     if (msg.call === undefined) said.from = msg.from === "person" ? "person" : "app"
@@ -582,6 +593,7 @@ export class SessionServer extends Server<Env> {
     }
     const r = this.messages!.say(said, sender, this.readersOf(sender), key)
     if ("code" in r) return refuse(r.code, r.message)
+    if (once) this.messages!.noteSent(once, r.n)
     this.rearm()
     this.wakeReaders(this.ownOf(sender))
     this.send({ type: "say_reply", id: msg.id, ok: true, n: r.n })
@@ -1424,6 +1436,8 @@ export class SessionServer extends Server<Env> {
         if (msg.send === true) {
           c.setState({ ...stateOf(c)!, hears: true })
           this.sendMessages()
+          const heard = this.messages.heardAway()
+          if (heard) this.send({ type: "heard", n: heard })
         }
         return
       case "say":

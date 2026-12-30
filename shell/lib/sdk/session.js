@@ -513,7 +513,7 @@ class SessionImpl {
         });
     }
     say(text, opts = {}) {
-        return this._say(text, { from: opts.from ?? "person", by: opts.by });
+        return this._say(text, { from: opts.from ?? "person", by: opts.by, ...(opts.once ? { once: opts.once } : {}) });
     }
     async _say(text, { by, ...as }) {
         if (!this.onMessage)
@@ -630,12 +630,7 @@ class SessionImpl {
                 this._takeMessage(msg);
                 return;
             case "heard":
-                try {
-                    this.onHeard?.(msg.n);
-                }
-                catch (e) {
-                    console.error("[agent-socket] onHeard failed:", e);
-                }
+                this._messageChain = this._messageChain.then(() => this.onHeard?.(msg.n)).catch((e) => { console.error("[agent-socket] onHeard failed:", e); });
                 return;
             case "ping":
                 this._sendFrame({ type: "pong", id: msg.id });

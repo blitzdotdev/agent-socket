@@ -118,14 +118,16 @@ async function questions(a) {
 }
 
 async function away(a) {
-  const { session, got, link } = await app()
+  const { session, got, heard, link } = await app()
   const A = await link()
   await A.say("before")
+  const { n: saidBefore } = await session.say("said before")
   await until(() => got.length === 1, "the first message")
   await sleep(200)
   app.held = true
   await killWs(session.sessionId, { holdMs: 60_000 })
   a.equal((await A.say("while away")).status, 200, "/say while the app is away")
+  a.equal((await A.get("/read")).json.messages.some((m) => m.text === "said before"), true, "an agent reads what the person said before")
   const q = await A.say({ text: "Still there?", options: ["Yes", "No"] })
   a.ok(q.status === 202 && q.json.app === "offline", "a question while it is away: a task, that says the app is offline", q.json)
   await until(() => app.resume, "the app noticing")
@@ -133,6 +135,7 @@ async function away(a) {
   app.resume()
   await until(() => got.length === 3, "the app hearing the rest after its resume")
   a.equal(got.map((m) => m.text), ["before", "while away", "Still there?"], "what came meanwhile, in order, nothing twice")
+  await until(() => heard.at(-1) === saidBefore, "the app learning that its message was read while it was away")
   a.equal((await A.get(`/_as_tasks/${q.json.taskId}`)).status, 202, "the resume didn't end the question")
   session.completeTask(q.json.taskId, { body: { answer: "Yes" } })
   await until(async () => (await A.get(`/_as_tasks/${q.json.taskId}`)).json.answer === "Yes", "its answer")
@@ -307,19 +310,22 @@ async function heardAndPassedOn(a) {
   const read = (await B.get("/read?after=2")).json.messages
   a.equal(read.map((m) => [m.from, m.by, m.text, m.mine]), [["agent", "Claude", "All done", undefined]], "…the others get it as that agent's")
   a.equal((await A.get("/read?after=2")).json.messages[0].mine, true, "…and it is the agent's own")
+  const twice = [(await session.say("add one", { once: "x1" })).n, (await session.say("add one", { once: "x1" })).n]
+  a.ok(twice[0] === twice[1] && (await B.get("/read?after=3")).json.messages.length === 1, "said again with the same id: said once, with the same number", twice)
+  await until(() => heard.at(-1) === twice[0], "B read it")
   await A.say("named", "Claude")
   await notify(A, { text: "no name given" })
-  a.equal((await B.get("/read?after=4")).json.messages[0].by, "Claude", "without a name, the one its agent gave last")
+  a.equal((await B.get("/read?after=5")).json.messages[0].by, "Claude", "without a name, the one its agent gave last")
   a.equal(got.map((m) => m.text), ["named"], "the app isn't sent what it passed on")
   const slow = await fetch(`${A.base}/slow`, { method: "POST", body: "{}", headers: { prefer: "respond-async" } })
   const { taskId } = await slow.json()
   await until(async () => (await A.get(`/_as_tasks/${taskId}`)).status === 200, "the slow call")
-  a.ok(slow.status === 202 && (await A.get(`/_as_tasks/${taskId}`)).json.said === 6, "also from a call that is a task by now")
+  a.ok(slow.status === 202 && (await A.get(`/_as_tasks/${taskId}`)).json.said === 7, "also from a call that is a task by now")
   a.equal(await late.say("too late").then(() => "taken", (e) => e.code), "protocol_error", "not once the call is answered")
   await sleep(200)
   await notify(A, { text: "I have this link too", by: "Codex" })
   a.equal((await A.call("/info")).json.agents_say?.map((m) => m.by), ["Codex"], "a second name given that way shows that two agents have the link")
-  a.equal(heard.length, 3, "the app doesn't hear about messages that aren't its own")
+  a.equal([...new Set(heard)], [n2, twice[0]], "the app doesn't hear about messages that aren't its own")
   session.close()
 }
 
