@@ -6,7 +6,7 @@ Blender 4.2 or newer, on macOS, Windows or Linux. Pure Python, no dependencies.
 
 ## Install
 
-1. Download `agent-socket-blender.zip` (or build it: `npm run blender:zip`, which writes `blender/dist/agent-socket-blender.zip`).
+1. Download [`agent-socket-blender.zip`](https://github.com/blitzdotdev/agent-socket/releases/latest/download/agent-socket-blender.zip) (or build it: `npm run blender:zip`, which writes `blender/dist/agent-socket-blender.zip`).
 2. In Blender: **Edit → Preferences → Get Extensions**, the **⌄** menu at the top right → **Install from Disk…**, pick the zip (or drag the zip into Blender).
 3. The add-on needs Blender's **Allow Online Access** (Preferences → System → Network) to reach the relay. If it's off, Connect says so and does nothing.
 
