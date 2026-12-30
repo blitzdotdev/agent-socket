@@ -79,7 +79,7 @@ import {
   sealToken,
   verifierId,
 } from "./tokens"
-import { envNum } from "./app-manifest"
+import { resultReadKeepMs } from "./app-manifest"
 import { saveFeedback } from "./feedback"
 import { errorResponse, type ErrorCode } from "./errors"
 import { CallCounter, LIMIT_KEY_HEADER, busySeconds } from "./limits"
@@ -107,8 +107,6 @@ const MAX_TASKS_PER_SESSION = 100
 // client that repeats a poll (a lost reply, an MCP tasks/get) still gets it.
 // Read results don't count toward MAX_TASKS_PER_SESSION (on a SQLite-backed
 // object, no finished one does); at most that many are kept, oldest read first out.
-// The default of RESULT_READ_KEEP_MS.
-const READ_KEEP_MS = 3_600_000
 // Prefer: images=link: images linked per result at most; later ones stay inline.
 const MAX_LINKED_IMAGES = 50
 // UTF-8 bytes of the result body as JSON; also keeps a stored task under the
@@ -144,7 +142,7 @@ const DEFAULT_RESULT_BYTES_PER_HOUR = 1024 * 1024 * 1024
 // stops every write on an object past 10 GB, which would break the session.
 const DEFAULT_RESULT_BYTES_HELD = 4 * 1024 * 1024 * 1024
 // A stored result is deleted this long after it was stored at most
-// (RESULT_KEEP_MS), or READ_KEEP_MS after its first read if that's sooner. A
+// (RESULT_KEEP_MS), or RESULT_READ_KEEP_MS after its first read if that's sooner. A
 // task still waiting for its app this long ends with 504 (a hung call, or an
 // approval nobody gave), so it doesn't hold a place in the cap for good.
 const DEFAULT_RESULT_KEEP_MS = 24 * 3_600_000
@@ -238,7 +236,7 @@ interface PendingTask {
   completed: boolean
   /** Handler-supplied content-type for non-JSON responses (HTML, text, etc.). */
   contentType?: string
-  /** When the finished result was first read; it stays readable for READ_KEEP_MS after. */
+  /** When the finished result was first read; it stays readable for RESULT_READ_KEEP_MS after. */
   readAt?: number
 }
 
@@ -895,7 +893,7 @@ export class SessionServer extends Server<Env> {
   }
 
   // Drops expired stored results. Key-value-backed: read results older than
-  // READ_KEEP_MS, and the oldest read ones beyond MAX_TASKS_PER_SESSION.
+  // RESULT_READ_KEEP_MS, and the oldest read ones beyond MAX_TASKS_PER_SESSION.
   private purgeResults(): void {
     if (this.db) {
       const now = Date.now()
@@ -908,7 +906,7 @@ export class SessionServer extends Server<Env> {
     }
     const now = Date.now()
     const read = [...this.tasks.entries()].filter(([, t]) => t.readAt).sort((a, b) => a[1].readAt! - b[1].readAt!)
-    const drop = read.filter(([, t]) => now - t.readAt! > READ_KEEP_MS).map(([id]) => id)
+    const drop = read.filter(([, t]) => now - t.readAt! > resultReadKeepMs(this.env)).map(([id]) => id)
     const keep = read.length - drop.length
     if (keep > MAX_TASKS_PER_SESSION) drop.push(...read.filter(([id]) => !drop.includes(id)).slice(0, keep - MAX_TASKS_PER_SESSION).map(([id]) => id))
     for (const id of drop) {
@@ -1110,7 +1108,7 @@ export class SessionServer extends Server<Env> {
     const heldMax = parseInt(this.env.RESULT_BYTES_HELD || String(DEFAULT_RESULT_BYTES_HELD), 10)
     const held = this.results().exec<{ bytes: number }>("SELECT coalesce(sum(bytes), 0) AS bytes FROM results").one().bytes
     if (held + r.body.byteLength > heldMax) {
-      return errorResult("too_many_results", `This session holds its limit of ${heldMax / 1024 / 1024} MiB of stored results. Read them (each is deleted an hour after its first read) or wait for older ones to expire.`, 429)
+      return errorResult("too_many_results", `This session holds its limit of ${heldMax / 1024 / 1024} MiB of stored results. Read them (each is deleted some time after its first read) or wait for older ones to expire.`, 429)
     }
     return r
   }
@@ -1249,7 +1247,7 @@ export class SessionServer extends Server<Env> {
     // links, decided before the automatic link, as for a call.
     const result = images && !wantLink && !row.link && isJsonType(row.content_type!) ? this.storedOf(id, row, key) : null
     const linked = result && this.linkImages(result, base, key, `${id}.${row.at}`)
-    // Handing out the link is the read: the download window is READ_KEEP_MS from now.
+    // Handing out the link is the read: the download window is RESULT_READ_KEEP_MS from now.
     if (!linked && (wantLink || row.link || (!inline && row.bytes! > LINK_OVER_BYTES))) {
       this.markRead(id, row)
       const expires = this.results().exec<{ expires: number }>("SELECT expires FROM results WHERE id = ?", id).one().expires
@@ -1278,12 +1276,12 @@ export class SessionServer extends Server<Env> {
     return { status: row.status!, contentType: row.content_type!, body: body.buffer as ArrayBuffer }
   }
 
-  // Delivered: the result stays READ_KEEP_MS more, and a task's slot is freed
+  // Delivered: the result stays RESULT_READ_KEEP_MS more, and a task's slot is freed
   // for the cap (read results don't count).
   private markRead(id: string, row: ResultRow): void {
     if (row.read_at !== null) return
     const now = Date.now()
-    this.results().exec("UPDATE results SET read_at = ?, expires = min(expires, ?) WHERE id = ?", now, now + envNum(this.env.RESULT_READ_KEEP_MS, READ_KEEP_MS), id)
+    this.results().exec("UPDATE results SET read_at = ?, expires = min(expires, ?) WHERE id = ?", now, now + resultReadKeepMs(this.env), id)
     // While the app is away the alarm waits for the hold's end: bring it forward.
     if (this.meta!.heldUntil !== null) this.setAlarm(this.holdAlarm())
   }
@@ -2010,7 +2008,7 @@ export class SessionServer extends Server<Env> {
       )
       resp.headers.set("x-as-task-state", "done")
       // Delivered: the slot is freed for the cap (read results don't count),
-      // and the result stays readable for READ_KEEP_MS for a repeated poll.
+      // and the result stays readable for RESULT_READ_KEEP_MS for a repeated poll.
       if (!task.readAt) {
         task.readAt = Date.now()
         const body = new TextEncoder().encode(JSON.stringify(task.body ?? null))

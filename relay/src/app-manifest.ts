@@ -203,6 +203,9 @@ export async function fetchManifest(origin: string, dev: boolean): Promise<Manif
 /** A numeric var: unset or not a number → dflt. For a limit, 0 turns it off. */
 export const envNum = (v: string | undefined, dflt: number) => { const n = v === undefined || v === "" ? NaN : Number(v); return Number.isFinite(n) && n >= 0 ? n : dflt }
 
+/** How long a stored result stays after its first read. */
+export const resultReadKeepMs = (env: Env) => envNum(env.RESULT_READ_KEEP_MS, 3_600_000)
+
 export type ManifestResult = { manifest: Manifest } | { error: string }
 
 export class AppHost extends DurableObject<Env> {

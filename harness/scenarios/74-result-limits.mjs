@@ -23,6 +23,7 @@ const VARS = {
   // Raw sockets send no heartbeat: a long timeout keeps them alive throughout.
   DEBUG: "1", HEARTBEAT_TIMEOUT_MS: "300000", RESUME_GRACE_MS: "60000",
   RESULTS_PER_HOUR: "3", RESULT_BYTES_PER_HOUR: "2000", RESULT_BYTES_HELD: "1800", RESULT_KEEP_MS: "3000", RESULT_READ_KEEP_MS: "1200",
+  MCP_TASK_SECRET: "harness-only-mcp-task-secret",
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 // Two tiny images in one JSON result.
@@ -65,6 +66,12 @@ export default async function () {
     const reads = [(await fetch(readOne)).status, (await fetch(readOne)).status]
     await sleep(1500)
     a.equal([...reads, (await fetch(readOne)).status, (await fetch(unread)).status], [200, 200, 404, 200], "a read result: again for a while, then gone; one not read stays")
+
+    const mcp = async (method, params) => (await (await fetch(`${base}/mcp`, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) })).json()).result
+    const task = await mcp("tools/call", { name: "call", arguments: { link: `${base}/v1/t/${s0.token}/agents.md`, path: "/say", body: "x", async: true }, _meta: { "io.modelcontextprotocol/clientCapabilities": { extensions: { "io.modelcontextprotocol/tasks": {} } } } })
+    await sleep(300)
+    const done = await mcp("tasks/get", { taskId: task.taskId })
+    a.ok(done.status === "completed" && done.ttlMs >= 1200 && done.ttlMs < 10_000, "…and /mcp says how long its task's result stays", { done })
 
     // Count: 3 results an hour.
     const s1 = await session()

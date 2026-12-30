@@ -74,11 +74,11 @@ export function verifierId(verifier: string): string {
   return base64url(createHash("sha256").update(verifier).digest())
 }
 
-/** AES-256-GCM: iv | ciphertext | tag. */
+/** AES-256-GCM: iv | ciphertext | tag. (workerd refuses an empty update(), so empty data skips it.) */
 export function sealBytes(data: Uint8Array, key: string): Uint8Array {
   const iv = crypto.getRandomValues(new Uint8Array(12))
   const c = createCipheriv("aes-256-gcm", fromBase64url(key), iv)
-  return concat(iv, c.update(data), c.final(), c.getAuthTag())
+  return concat(iv, data.byteLength ? c.update(data) : data, c.final(), c.getAuthTag())
 }
 
 /** Inverse of sealBytes; null if the key is wrong or the value was tampered with. */
@@ -87,7 +87,8 @@ export function openBytes(raw: Uint8Array, key: string): Uint8Array | null {
     if (raw.byteLength < 12 + 16) return null
     const d = createDecipheriv("aes-256-gcm", fromBase64url(key), raw.subarray(0, 12))
     d.setAuthTag(raw.subarray(raw.byteLength - 16))
-    return concat(d.update(raw.subarray(12, raw.byteLength - 16)), d.final())
+    const text = raw.subarray(12, raw.byteLength - 16)
+    return concat(text.byteLength ? d.update(text) : text, d.final())
   } catch {
     return null
   }

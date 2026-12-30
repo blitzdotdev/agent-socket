@@ -160,7 +160,7 @@ async function onDisk(a) {
   try {
     const c = openRawWs({ base: relay.url })
     await c.waitOpen()
-    c.send({ type: "register", appId: "as_app_anon", agentsMd: "", messages: true, tools: ["/page", "/notify"].map((path) => ({ path, description: path })) })
+    c.send({ type: "register", appId: "as_app_anon", agentsMd: "", messages: true, tools: ["/page", "/notify", "/nothing", "/nothing-later"].map((path) => ({ path, description: path })) })
     await c.waitFor((m) => m.type === "register_reply" && m.ok)
     c.send({ type: "messages_read", n: 0, send: true })
     c.send({ type: "mint_agent_token", id: "m", label: "a" })
@@ -170,6 +170,11 @@ async function onDisk(a) {
       if (m.type === "message" && m.ask) c.send({ type: "task_complete", taskId: m.ask.id, status: 200, body: { answer: "SECRET-ANSWER" } })
       if (m.type !== "tool_call") return
       if (m.path === "/page") c.send({ type: "tool_reply", id: m.id, status: 200, body: "SECRET-PAGE é" })
+      if (m.path === "/nothing") c.send({ type: "tool_reply", id: m.id, status: 200 })
+      if (m.path === "/nothing-later") {
+        c.send({ type: "tool_reply", id: m.id, status: 202, taskId: "empty" })
+        setTimeout(() => c.send({ type: "task_complete", taskId: "empty", status: 200 }), 100)
+      }
       if (m.path === "/notify") {
         c.send({ type: "tool_reply", id: m.id, status: 202, taskId: "n1" })
         setTimeout(() => c.send({ type: "task_complete", taskId: "n1", status: 200, body: { answer: "SECRET-BUTTON" } }), 100)
@@ -186,6 +191,13 @@ async function onDisk(a) {
     const want = ["SECRET-ANSWER", "SECRET-PAGE é", "SECRET-BUTTON"]
     const right = (got) => got.every((r, i) => r.status === 200 && r.text.includes(want[i]))
     a.ok(right(await all()), "an answer, a linked result and a task's, read with the link")
+    // Nothing to store: no body at all.
+    const none = await post("/nothing", {}, { prefer: "return=link" })
+    a.ok(none.bytes === 0 && (await get(`/_as_results/${none.result_url?.split("/").pop()}`)).text === "", "an empty result as a link", { none })
+    await post("/nothing-later", {})
+    await until(async () => (await get("/_as_tasks/empty")).status === 200, "the empty task")
+    const events = await post("/_as_events/poll", { params: { name: "task.completed", cursor: "0" }, task: null })
+    a.ok(events.result?.events.some((e) => e.data.task_id === "empty"), "an empty task's end is told like any other", { events })
     await relay.stop()
     const files = () => readdirSync(state, { recursive: true }).map((f) => join(state, f)).filter((f) => statSync(f).isFile())
     const found = files().filter((f) => readFileSync(f).includes("SECRET-"))
