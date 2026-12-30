@@ -559,8 +559,8 @@ try {
     if (!handlers) throw new Error("notification click/button handlers not registered after the grant")
     const on = await fetch(linkA.replace(/agents\.md$/, "notify"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "Done", by: "Claude" }) })
     if (on.status !== 200) throw new Error(`notify once on: ${on.status} ${await on.text()}`)
-    // Chrome draws the notification on screen (it can take the focus from the next popup): clear it.
-    await env.worker.evaluate(async () => { for (const id of Object.keys(await chrome.notifications.getAll())) await chrome.notifications.clear(id) })
+    const ours = () => env.worker.evaluate(async () => Object.keys(await chrome.notifications.getAll()).filter((id) => id.startsWith("as|")))
+    await waitFor(async () => (await ours()).length === 1, 3000, "the notification shown")
     await p.close()
     // The switch shows it on; off removes the permission and /notify says so again.
     const p2 = await openPopup(env)
@@ -570,6 +570,16 @@ try {
     await waitFor(async () => !(await granted()), 5000, "the permission removed")
     const off = await fetch(linkA.replace(/agents\.md$/, "notify"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "Done" }) })
     if (off.status !== 409) throw new Error(`notify once off: ${off.status}`)
+    // Turning it off took the shown notification away too (Chrome leaves it up, and once the permission is gone it
+    // can't be cleared): turn it on again and look.
+    await p2.page.click("#notify-on")
+    await sleep(1500)
+    execFileSync("xdotool", ["key", "Tab", "Return"])
+    await waitFor(granted, 5000, "the notifications permission again")
+    const left = await ours()
+    if (left.length) throw new Error(`notifications left after turning it off: ${left.length}`)
+    await p2.page.click("#notify-on")
+    await waitFor(async () => !(await granted()), 5000, "the permission removed again")
     await p2.close()
   })
 
