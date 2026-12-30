@@ -78,6 +78,7 @@ export async function connect(opts) {
         await session._adoptTokens().catch(() => { });
     // A refused `resume` option shows as a new sessionId; nothing to report.
     session._freshCause = null;
+    setTimeout(() => session._letMessagesIn(), 0);
     return session;
 }
 /**
@@ -135,6 +136,14 @@ class SessionImpl {
     agentsMd;
     appDescription;
     keep;
+    onMessage;
+    // Whether the relay has messages (register_reply).
+    messages = false;
+    // The last message the app took, and the messages still to give it, one at a time.
+    _lastMessage = 0;
+    // Not before connect() has returned: a handler uses the session it gives.
+    _letMessagesIn;
+    _messageChain = new Promise((resolve) => { this._letMessagesIn = resolve; });
     // Tools by `${METHOD} ${path}` for fast dispatch
     toolsByRoute = new Map();
     toolDefs;
@@ -202,6 +211,7 @@ class SessionImpl {
         this.agentsMd = opts.agentsMd;
         this.appDescription = opts.appDescription ?? "";
         this.keep = opts.keep;
+        this.onMessage = opts.onMessage;
         this.toolDefs = opts.tools.map((t) => ({
             ...t,
             method: (t.method ?? "POST").toUpperCase(),
@@ -269,6 +279,7 @@ class SessionImpl {
                 appDescription: this.appDescription,
                 tools: wireTools(this.toolDefs),
                 ...(this.keep ? { keep: true } : {}),
+                ...(this.onMessage ? { messages: true } : {}),
             };
             // The secret goes in the first frame, not the URL, so it stays out of logs.
             this._sendFrame(resume
@@ -294,6 +305,7 @@ class SessionImpl {
                 throw new Error("session closed");
             this._sessionId = reply.sessionId;
             this._resumeSecret = typeof reply.resumeSecret === "string" ? reply.resumeSecret : null;
+            this.messages = reply.messages === true;
             if (resume)
                 this.pendingRevokes.clear();
         }
@@ -339,6 +351,10 @@ class SessionImpl {
             this.runningCalls.clear();
             this.heldReplies.clear();
         }
+        if (!resume)
+            this._lastMessage = 0;
+        if (this.messages)
+            this._sendFrame({ type: "messages_read", n: this._lastMessage, send: true });
         this._scheduleNextPing();
         this._settleConnectedWaiters(null);
     }
@@ -472,6 +488,40 @@ class SessionImpl {
         for (const w of waiters)
             err ? w.reject(err) : w.resolve();
     }
+    // In order, one at a time; read once the app's handler is done with it.
+    _takeMessage({ n, by, text, at, ask }) {
+        const session = this._sessionId;
+        this._messageChain = this._messageChain.then(async () => {
+            if (session !== this._sessionId || n <= this._lastMessage)
+                return;
+            // Named in a resume, so the relay knows that this app still has the question.
+            if (ask)
+                this.runningTasks.add(ask.id);
+            try {
+                await this.onMessage?.({ n, by, text, at, ...(ask ? { ask } : {}) });
+            }
+            catch (e) {
+                console.error("[agent-socket] onMessage failed:", e);
+            }
+            if (session !== this._sessionId)
+                return;
+            this._lastMessage = n;
+            if (this.connected)
+                this._sendFrame({ type: "messages_read", n });
+        });
+    }
+    async say(text, opts = {}) {
+        if (!this.onMessage)
+            throw new Error("say: connect with onMessage first");
+        await this._waitConnected();
+        if (!this.messages)
+            throw Object.assign(new Error("say: this relay has no messages"), { code: "unsupported" });
+        const id = this._uid();
+        this._sendFrame({ type: "say", id, text, from: opts.from ?? "person", ...(opts.by ? { by: opts.by } : {}) });
+        const reply = await this._awaitReply(id, 10_000);
+        if (!reply.ok)
+            throw Object.assign(new Error(`say failed: ${reply.error?.message ?? "unknown"}`), { code: reply.error?.code });
+    }
     completeTask(taskId, result) {
         if (typeof taskId !== "string" || taskId.length === 0) {
             throw new Error("completeTask: taskId must be a non-empty string");
@@ -569,6 +619,9 @@ class SessionImpl {
         switch (msg.type) {
             case "tool_call":
                 void this._handleToolCall(msg);
+                return;
+            case "message":
+                this._takeMessage(msg);
                 return;
             case "ping":
                 this._sendFrame({ type: "pong", id: msg.id });

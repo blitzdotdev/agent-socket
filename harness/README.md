@@ -50,6 +50,7 @@ Without `RELAY_URL`, `run.mjs` boots its own `wrangler dev` (`DEBUG=1`, `HEARTBE
   - **93** Messages between the agents on a session: order, waiting, deletion once read, sealed storage, a link revoked or a session ended mid-call, limits
   - **94** A link with no app (`POST /v1/link`): the commands of its agents.md as written, `/invite`, `/end`, both ways it ends by itself, all of it over `/mcp`, limits
   - **95** `/llms.txt`: plain text, found from the front page, its command and links work
+  - **96** An app that shows messages (SDK `onMessage`, `say`): both ways, riding on replies, questions, the app away
   - **90** `/v1/_ws` rate limit (last, so its burst can't starve the others)
 
 ## Adding a scenario

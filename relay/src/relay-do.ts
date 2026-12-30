@@ -47,7 +47,7 @@
 // and what the agents say to each other (messages.ts: /say and /read, which
 // the relay answers itself).
 
-import { END_PATH, INVITE_PATH, LINK_APP, MESSAGES_NOTE, MESSAGE_TOOLS, Messages, READ_PATH, SAY_PATH, linkAgentsMd, linkTools, messageSettings, parseSaid, pasteText } from "./messages"
+import { APP_READER, END_PATH, INVITE_PATH, LINK_APP, MAX_QUESTIONS, MESSAGES_NOTE, MESSAGE_TOOLS, Messages, PERSON_MESSAGES_NOTE, PERSON_MESSAGE_TOOLS, READ_PATH, SAY_PATH, type Said, cleanName, linkAgentsMd, linkTools, messageSettings, parseSaid, pasteText } from "./messages"
 import { Server, type Connection } from "partyserver"
 import type {
   Env,
@@ -55,6 +55,7 @@ import type {
   Frame,
   RegisterFrame,
   ResumeFrame,
+  SayFrame,
   ToolDef,
   ToolReplyFrame,
   MintAgentTokenReplyFrame,
@@ -122,6 +123,9 @@ const DEFAULT_SYNC_TOOL_MS = 30_000
 const ASYNC_AFTER_MS = 5_000
 // task.completed (Events): finished tasks kept in the log at most, and as long as a stored result.
 const MAX_TASK_EVENTS = 1000
+// results.via of a question an agent asked the person with /say. No task id an app gives can be this (TASK_ID_RE).
+const ASK_VIA = "/say"
+const QUESTION_LOST_MESSAGE = "The app restarted and no longer shows this question, so nobody will answer it. Ask again if you still need the answer."
 // One stored result (a task's, or one answered as a link): the frame cap.
 const MAX_RESULT_BYTES = MAX_FRAME_BYTES
 // Kept in parts of this size: Cloudflare allows 8 MB per row, but workerd
@@ -212,6 +216,8 @@ interface Registration {
   appDescription: string
   agentsMd: string
   tools: ToolDef[]
+  /** The app shows the session's messages to a person (messages.ts). */
+  messages?: true
 }
 
 interface RegistrationError {
@@ -283,6 +289,9 @@ interface SocketState {
   seenAt?: number
   /** The session's token-sealing key, once registered or resumed. */
   key?: string
+  /** The app asked for the session's messages (messages_read, send): live ones go to it from then on, not before, so
+   *  none overtakes what came while it was away. */
+  hears?: boolean
   /** Before register: the address key from the worker (limits.ts). */
   limitKey?: string
 }
@@ -511,7 +520,63 @@ export class SessionServer extends Server<Env> {
   // Whether the relay answers /say and /read here: an app with either tool of its own keeps both (the extension
   // before it showed the session's messages).
   private hasMessages(): boolean {
-    return !!this.messages && !this.reg?.tools.some((t) => t.path === SAY_PATH || t.path === READ_PATH)
+    return !!this.messages && !!(this.reg?.messages || !this.reg?.tools.some((t) => t.path === SAY_PATH || t.path === READ_PATH))
+  }
+
+  // The message key, for the app: while its socket is open.
+  private appMessageKey(): string | null {
+    const key = this.tokenKey()
+    return key && this.meta?.messageKey ? openToken(this.meta.messageKey, messageWrapKey(key)) : null
+  }
+
+  // Sends the app what it hasn't confirmed yet (messages_read). It may get one twice; `n` tells.
+  private sendMessages(): void {
+    if (!this.reg?.messages) return
+    const key = this.appMessageKey()
+    if (key) for (const { row, said } of this.messages!.unreadBy(APP_READER, key)) this.sendMessage(row.n, said, row.at)
+  }
+
+  private sendMessage(n: number, said: Said, at: number): void {
+    this.send({ type: "message", n, by: said.by, text: said.text, at: new Date(at).toISOString(), ...(said.ask ? { ask: said.ask } : {}) })
+  }
+
+  // The person using the app says something to every agent.
+  private handleAppSay(msg: SayFrame): void {
+    if (typeof msg.id !== "string") return
+    const refuse = (code: string, message: string) => { this.send({ type: "say_reply", id: msg.id, ok: false, error: { code, message } }) }
+    const key = this.reg?.messages ? this.appMessageKey() : null
+    if (!key) return refuse("protocol_error", "register with messages: true to say something")
+    if (typeof msg.text !== "string" || !msg.text.trim()) return refuse("protocol_error", "text is required")
+    if (utf8(msg.text).byteLength > messageSettings(this.env).maxBytes) return refuse("body_too_large", "the message is too long")
+    const r = this.messages!.say({ text: msg.text, by: cleanName(msg.by), from: msg.from === "person" ? "person" : "app" }, APP_READER, [...this.tokens.keys()], key)
+    if ("code" in r) return refuse(r.code, r.message)
+    this.rearm()
+    this.wakeReaders(APP_READER)
+    this.send({ type: "say_reply", id: msg.id, ok: true })
+  }
+
+  // What an agent hasn't read yet rides on the reply to its call, when that is a JSON object: person_says, agents_say.
+  // The app's own text stays as it is; the fields go in before its last brace.
+  private async withMessages(res: Response, verifier: string, linkId: string): Promise<Response> {
+    const link = this.tokens.get(linkId)
+    // Only the app's replies carry the sandbox header (resultResponse): the relay's own refusals don't.
+    if (!link?.messageKey || !res.headers.has("content-security-policy") || !isJsonType(res.headers.get("content-type") ?? "") || res.headers.has("x-as-result") || res.headers.get("x-as-task-state") === "pending" || res.headers.has("x-as-task")) return res
+    if (!this.messages!.unread(linkId) && !this.messages!.rides(linkId)) return res
+    const text = await res.text()
+    const rest = { status: res.status, headers: res.headers }
+    let body: unknown
+    try { body = JSON.parse(text) } catch {}
+    const key = openToken(link.messageKey, messageWrapKey(verifier))
+    if (!key || !body || typeof body !== "object" || Array.isArray(body) || typeof (body as { sealed?: unknown }).sealed === "string") return new Response(text, rest)
+    const riding = this.messages!.ride(linkId, key)
+    this.rearm()
+    const person = riding.filter((m) => m.from === "person").map((m) => ({ text: m.text, at: m.at }))
+    const others = riding.filter((m) => m.from !== "person").map((m) => ({ by: m.by, text: m.text, at: m.at }))
+    const left = this.messages!.unread(linkId)
+    const added = JSON.stringify({ ...(person.length ? { person_says: person } : {}), ...(others.length ? { agents_say: others } : {}), ...(left ? { unread_messages: left } : {}) }).slice(1, -1)
+    if (!added) return new Response(text, rest)
+    const end = text.lastIndexOf("}")
+    return new Response(`${text.slice(0, end)}${Object.keys(body).length ? "," : ""}${added}${text.slice(end)}`, rest)
   }
 
   // The message key, made when the app attaches and wrapped for it and for every link (a link made before this
@@ -629,20 +694,34 @@ export class SessionServer extends Server<Env> {
       return json(got)
     }
     if (req.method !== "POST") return errorResponse("not_found", `use POST ${SAY_PATH}`, 405, { allow: "POST" })
-    const said = parseSaid(body, req.headers.get("content-type"), req.headers.get("x-by"), messageSettings(this.env).maxBytes)
+    const said = parseSaid(body, req.headers.get("content-type"), req.headers.get("x-by"), messageSettings(this.env).maxBytes, !!this.reg?.messages)
     if ("status" in said) return errorResponse(said.code, said.message, said.status)
+    const { question, ...plain } = said
     const known = link.by ? openToken(link.by, key) : null
-    if (said.by === null) said.by = known
-    else if (said.by !== known) {
-      const stored = { ...link, by: sealToken(said.by, key) }
+    if (plain.by === null) plain.by = known
+    else if (plain.by !== known) {
+      const stored = { ...link, by: sealToken(plain.by, key) }
       this.tokens.set(linkId, stored)
       this.write(this.ctx.storage.put(`t:${linkId}`, stored))
     }
-    const r = messages.say(said, linkId, [...this.tokens.keys()].filter((id) => id !== linkId), key)
+    if (question) {
+      this.purgeResults()
+      const asked = this.results().exec<{ c: number }>("SELECT count(*) AS c FROM results WHERE via = ? AND status IS NULL", ASK_VIA).one().c
+      if (asked >= MAX_QUESTIONS) return errorResponse("too_many_questions", `${MAX_QUESTIONS} questions are already waiting for the person.`, 429)
+      plain.ask = { id: generateVerifier(), options: question }
+    }
+    const readers = [...this.tokens.keys()].filter((id) => id !== linkId)
+    if (this.reg!.messages) readers.push(APP_READER)
+    const r = messages.say(plain, linkId, readers, key)
     if ("code" in r) return errorResponse(r.code, r.message, 429, { "retry-after": String(r.retryAfter) })
     this.rearm()
     this.keepLink(true)
     this.wakeReaders(linkId)
+    if (this.reg!.messages && this.appWs && stateOf(this.appWs)?.hears) this.sendMessage(r.n, plain, r.at)
+    if (plain.ask) {
+      this.results().exec("INSERT INTO results (id, task, via, expires, link_id) VALUES (?, 1, ?, ?, ?)", plain.ask.id, ASK_VIA, Date.now() + Math.min(this.resultKeepMs(), messageSettings(this.env).keepMs), linkId)
+      return taskPending(plain.ask.id, { "x-as-task": plain.ask.id }, this.awayMs())
+    }
     // Not its number: waiting from there would skip what others said just before it.
     return json({ ok: true })
   }
@@ -1307,6 +1386,17 @@ export class SessionServer extends Server<Env> {
       case "tool_reply":
         this.handleToolReply(msg)
         return
+      case "messages_read":
+        if (!this.reg?.messages || !this.messages) return
+        if (Number.isSafeInteger(msg.n)) this.messages.readUpTo(APP_READER, msg.n)
+        if (msg.send === true) {
+          c.setState({ ...stateOf(c)!, hears: true })
+          this.sendMessages()
+        }
+        return
+      case "say":
+        this.handleAppSay(msg)
+        return
       case "task_complete":
         this.handleTaskComplete(msg.taskId, msg.status, msg.body, msg.headers)
         return
@@ -1346,7 +1436,7 @@ export class SessionServer extends Server<Env> {
     this.setKeep(msg.keep)
     this.setRegistration(v.registration)
     this.attachApp(c, keys.tokenKey)
-    this.send({ type: "register_reply", ok: true, sessionId: this.sessionId, resumeSecret })
+    this.send({ type: "register_reply", ok: true, sessionId: this.sessionId, resumeSecret, ...(this.reg!.messages && this.messages ? { messages: true } : {}) })
     if (this.debug) console.log(`[DO] registered appId=${this.reg!.appId} sessionId=${this.sessionId} tools=${this.reg!.tools.length}`)
   }
 
@@ -1395,7 +1485,7 @@ export class SessionServer extends Server<Env> {
       }
     }
     this.endLostTasks(msg.tasks, msg.calls)
-    this.send({ type: "register_reply", ok: true, sessionId: this.sessionId, resumeSecret: msg.secret, resumed: true })
+    this.send({ type: "register_reply", ok: true, sessionId: this.sessionId, resumeSecret: msg.secret, resumed: true, ...(this.reg!.messages && this.messages ? { messages: true } : {}) })
     if (this.debug) console.log(`[DO] resumed sessionId=${this.sessionId} tools=${this.reg!.tools.length} tokens=${this.tokens.size}`)
   }
 
@@ -1409,11 +1499,12 @@ export class SessionServer extends Server<Env> {
   private endLostTasks(tasks: unknown, calls: unknown): void {
     const ids = (v: unknown) => new Set((Array.isArray(v) ? v : []).slice(0, MAX_REPORTED).filter((t) => typeof t === "string" && TASK_ID_RE.test(t)))
     if (this.db) {
+      this.endLostQuestions(Array.isArray(tasks) ? ids(tasks) : null)
       if (Array.isArray(tasks)) {
         const has = ids(tasks)
         const lost = errorResult("task_lost", TASK_LOST_MESSAGE, 410)
         // `via`: a relay-made task the app took over with its own 202.
-        for (const t of this.results().exec<{ id: string; via: string | null }>("SELECT id, via FROM results WHERE task = 1 AND status IS NULL AND call IS NULL").toArray()) {
+        for (const t of this.results().exec<{ id: string; via: string | null }>("SELECT id, via FROM results WHERE task = 1 AND status IS NULL AND call IS NULL AND coalesce(via, '') <> ?", ASK_VIA).toArray()) {
           if (!has.has(t.via ?? t.id)) this.complete(t.id, lost)
         }
       }
@@ -1432,6 +1523,17 @@ export class SessionServer extends Server<Env> {
       this.tasks.set(id, { status: 410, body, completed: true })
       this.write(this.ctx.storage.put(`k:${id}`, { status: 410, completed: true, body: new TextEncoder().encode(JSON.stringify(body)) } satisfies StoredTask))
     }
+  }
+
+  // The questions agents asked the person: one the app took and no longer names (has) was lost with the app that asked
+  // it, and nobody would answer it; one it hasn't taken yet goes on, the app hears of it now. All of them end when the
+  // app no longer shows messages.
+  private endLostQuestions(has: Set<string> | null): void {
+    const open = this.results().exec<{ id: string }>("SELECT id FROM results WHERE via = ? AND status IS NULL", ASK_VIA).toArray()
+    if (!open.length || (this.reg!.messages && !has)) return
+    const key = this.reg!.messages ? this.appMessageKey() : null
+    const coming = new Set(key ? this.messages!.unreadBy(APP_READER, key).map(({ said }) => said.ask?.id) : [])
+    for (const { id } of open) if (!coming.has(id) && !(this.reg!.messages && has!.has(id))) this.complete(id, errorResult("task_lost", QUESTION_LOST_MESSAGE, 410))
   }
 
   // Ends the session from a socket that proves the secret (the app went away
@@ -1492,7 +1594,7 @@ export class SessionServer extends Server<Env> {
     if (!Array.isArray(msg.tools)) {
       return reply({ ok: false, error: { code: "protocol_error", message: "tools must be an array" } })
     }
-    const v = validateTools(msg.tools)
+    const v = validateTools(msg.tools, !!this.reg!.messages)
     if (!v.ok) return reply({ ok: false, error: { code: v.error.code, message: v.error.message } })
     this.setRegistration({ ...this.reg!, tools: v.tools, ...(msg.agentsMd !== undefined ? { agentsMd: msg.agentsMd } : {}) })
     reply({ ok: true })
@@ -1705,10 +1807,17 @@ export class SessionServer extends Server<Env> {
   // ── HTTP entry ────────────────────────────────────────────────────
 
   async onRequest(req: Request): Promise<Response> {
-    const res = await this.answerRequest(req)
+    let res = await this.answerRequest(req)
     // Any reply on a link says how many messages wait for its agent.
-    const verifier = this.meta && this.messages && res.status < 400 ? parseAgentToken(new URL(req.url).pathname.split("/")[3] ?? "")?.verifier : null
-    const unread = verifier && this.hasMessages() ? this.messages!.unread(verifierId(verifier)) : 0
+    const [, , , token = "", ...path] = new URL(req.url).pathname.split("/")
+    const verifier = this.meta && this.hasMessages() ? parseAgentToken(token)?.verifier : null
+    if (!verifier) return res
+    const linkId = verifierId(verifier)
+    // On the app's own replies (a call's, a finished task's), the messages themselves.
+    const first = path[0] ?? ""
+    const own = first !== "" && !["agents.md", "tools.json", "say", "read"].includes(first) && (!first.startsWith("_as_") || first === "_as_tasks")
+    if (this.reg?.messages && own) res = await this.withMessages(res, verifier, linkId)
+    const unread = res.status < 400 ? this.messages!.unread(linkId) : 0
     if (unread) res.headers.set("x-as-unread", String(unread))
     return res
   }
@@ -1782,7 +1891,7 @@ export class SessionServer extends Server<Env> {
       const md = this.meta.link ? linkAgentsMd(base, !!link.creator, this.inviter(parsed.verifier, link)) : hasFrameworkContract(appMd) ? appMd : FRAMEWORK_PREAMBLE + appMd
       // The relay's own note, last (production: a free public service, don't abuse it).
       const note = this.env.AGENTS_MD_NOTE?.trim()
-      const said = this.hasMessages() && !this.meta.link ? `${md.replace(/\s+$/, "")}\n\n## Other agents\n\n${MESSAGES_NOTE}\n` : md
+      const said = this.hasMessages() && !this.meta.link ? `${md.replace(/\s+$/, "")}\n\n## ${this.reg.messages ? "Messages" : "Other agents"}\n\n${this.reg.messages ? PERSON_MESSAGES_NOTE : MESSAGES_NOTE}\n` : md
       const body = note ? `${said.replace(/\s+$/, "")}\n\n---\n\n_${note}_\n` : said
       return new Response(body, {
         status: 200,
@@ -1800,7 +1909,7 @@ export class SessionServer extends Server<Env> {
           name: this.reg.appId,
           description: this.reg.appDescription,
         },
-        tools: (this.meta.link ? linkTools(!!link.creator) : [...this.reg.tools, ...(this.hasMessages() ? MESSAGE_TOOLS : [])] as ToolDef[]).map((t: ToolDef) => ({
+        tools: (this.meta.link ? linkTools(!!link.creator) : [...this.reg.tools, ...(!this.hasMessages() ? [] : this.reg.messages ? PERSON_MESSAGE_TOOLS : MESSAGE_TOOLS)] as ToolDef[]).map((t: ToolDef) => ({
           method: t.method,
           path: t.path,
           description: t.description,
@@ -2038,7 +2147,7 @@ function validateRegistration(msg: RegisterFrame | ResumeFrame): { ok: true; reg
   if (msg.tools !== undefined && !Array.isArray(msg.tools)) {
     return validationFailure("protocol_error", "tools must be an array", 4400, "invalid tools")
   }
-  const v = validateTools(msg.tools ?? [])
+  const v = validateTools(msg.tools ?? [], msg.messages === true)
   if (!v.ok) return v
   return {
     ok: true,
@@ -2047,6 +2156,7 @@ function validateRegistration(msg: RegisterFrame | ResumeFrame): { ok: true; reg
       appDescription: typeof msg.appDescription === "string" ? msg.appDescription.slice(0, 1024) : "",
       agentsMd: msg.agentsMd,
       tools: v.tools,
+      ...(msg.messages === true ? { messages: true as const } : {}),
     },
   }
 }
@@ -2064,7 +2174,8 @@ function validateAgentsMd(agentsMd: unknown): RegistrationError | null {
 }
 
 // Validates and normalizes a tool list. Shared by register, resume and update_tools.
-function validateTools(input: unknown[]): { ok: true; tools: ToolDef[] } | { ok: false; error: RegistrationError } {
+// messages: the relay's own /say and /read are on, so the app can't have them.
+function validateTools(input: unknown[], messages: boolean): { ok: true; tools: ToolDef[] } | { ok: false; error: RegistrationError } {
   const tools: ToolDef[] = []
   const seen = new Set<string>()
   for (const raw of input) {
@@ -2089,6 +2200,7 @@ function validateTools(input: unknown[]): { ok: true; tools: ToolDef[] } | { ok:
       || path.startsWith(`/${RESERVED_PREFIX}`)
       || lowerPath === "/agents.md" || lowerPath.startsWith("/agents.md/")
       || lowerPath === "/tools.json" || lowerPath.startsWith("/tools.json/")
+      || (messages && (path === SAY_PATH || path === READ_PATH))
     if (isReserved) {
       return validationFailure("reserved_path", `path is reserved: ${path}`, 4400, "reserved path")
     }
