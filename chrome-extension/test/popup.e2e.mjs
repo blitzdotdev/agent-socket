@@ -597,7 +597,8 @@ try {
     await sleep(1500)  // past the popup's once-a-second refresh
     const later = await connectState(p)
     await p.shot("12-connecting-after-a-refresh")
-    const done = await linkShown(p)
+    // The link shows first; it is announced once it has been copied.
+    const done = await waitFor(async () => { const s = await connectState(p); return s.link && s.announced !== "Connecting…" ? s : null }, 15000, "the link, announced")
     const linkMs = Date.now() - t0
     await p.shot("13-connected")
     await p.close()

@@ -357,7 +357,7 @@ async function main() {
       if (!/registry_search[\s\S]*save_site_profile[\s\S]*Keep[\s\S]*registry_submit/.test(t)) throw new Error("missing workflow")
     })
 
-    const BASE_PATHS = ["/say", "/notify", "/pop_out", "/eval", "/page_info", "/dom_query", "/click", "/fill", "/set_files", "/wait_for", "/navigate", "/scroll",
+    const BASE_PATHS = ["/say", "/read", "/notify", "/pop_out", "/eval", "/page_info", "/dom_query", "/click", "/fill", "/set_files", "/wait_for", "/navigate", "/scroll",
       "/get_text", "/get_html", "/screenshot", "/save_site_profile", "/registry_search", "/registry_get", "/registry_submit"]
     const toolPaths = async (base) => (await (await fetch(`${base}/tools.json`)).json()).tools.map((t) => t.path)
     const sameSet = (a, b) => [...a].sort().join(",") === [...b].sort().join(",")
@@ -851,7 +851,7 @@ async function main() {
     await step("pill comes back after the bound tab reloads", async () => {
       await testPage.reload({ waitUntil: "load" })
       await waitFor(() => hasPill(testPage))
-      if (await badge(boundTabId) !== "AI") throw new Error("badge lost on reload")
+      await waitFor(async () => (await badge(boundTabId)) === "AI")  // set beside the pill, not before it
     })
 
     // ── 10. Link changed: a refused resume puts the tab on a new link ──
@@ -2045,7 +2045,7 @@ async function main() {
       await callAt(base, "/page_info", { note: "Me too" })  // another agent, no name: nothing is remembered
       await waitFor(async () => (await barSays(testPage)) === "AI: Me too")
       const said = await callAt(base, "/say", { text: "<b>Done</b>", by: "Agent Socket" })
-      if (said.json?.shown !== true) throw new Error(JSON.stringify(said))
+      if (said.json?.ok !== true) throw new Error(JSON.stringify(said))
       await waitFor(async () => (await barSays(testPage)) === "AI: &lt;b&gt;Done&lt;/b&gt;")
     })
 
@@ -2117,7 +2117,7 @@ async function main() {
       const notes = async () => Object.keys(await popupPage.evaluate(() => chrome.notifications.getAll()))
       const key = (await snapOf(tabA)).sessionIds[0]  // a notification names its session, not its tab (tabs get replaced)
       const done = await callAt(base, "/notify", { text: "All done", by: "Claude" })
-      if (done.status !== 200 || done.json?.notified !== true) throw new Error(JSON.stringify(done))
+      if (done.status !== 200 || done.json?.ok !== true) throw new Error(JSON.stringify(done))
       await waitFor(async () => (await notes()).some((n) => n.startsWith(`as|${key}|-|`)))
       await waitFor(async () => (await barSays(testPage)) === "Claude: All done")
       const q = await callAt(base, "/notify", { text: "Ship it?", options: ["Yes", "No"], by: "Claude" })
@@ -2129,6 +2129,7 @@ async function main() {
       await waitFor(async () => !(await notes()).some((n) => n.includes(`|${id}|`)))
       if (!(await notes()).some((n) => n.startsWith(`as|${key}|-|`))) throw new Error("the message's notification went with the answer")
       if ((await callAt(base, "/notify", {})).status !== 400) throw new Error("no text taken")
+      if ((await callAt(base, "/notify", { text: "é".repeat(40_000) })).status !== 413) throw new Error("a huge text taken")
     })
 
     await step("/notify: a tab closed while the worker was stopped takes its notifications with it", async () => {
@@ -2196,6 +2197,82 @@ async function main() {
       await waitFor(async () => { const r = await taskAt(base, q.json.taskId); return r.status === 200 && r.json.answer === "Friday" }, 15000)
     })
 
+    await step("written while the relay can't be reached: it goes once it is back, also after a worker restart", async () => {
+      const base = baseOf((await snapOf(tabA)).url)
+      await fetch(`${RELAY_BASE}/_debug/kill-ws/${(await snapOf(tabA)).sessionId}`, { method: "POST" })
+      relay.pause()
+      try {
+        await waitFor(async () => (await snapOf(tabA)).status !== "connected")
+        if (!(await sendToSW(popupPage, { type: "person_say", tabId: tabA, text: "Written offline" })).ok) throw new Error("refused")
+        const { last } = (await snapOf(tabA)).talk
+        if (last.text !== "Written offline" || !last.waiting) throw new Error(JSON.stringify(last))
+        await restartWorker()
+      } finally { relay.resume() }
+      await waitFor(async () => (await callAt(base, "/page_info")).json?.person_says?.some((m) => m.text === "Written offline"), 15000)
+      await waitFor(async () => !!(await snapOf(tabA)).talk.last.sent)
+      const all = (await (await fetch(`${base}/read`)).json()).messages.filter((m) => m.text === "Written offline")
+      if (all.length !== 1 || all[0].from !== "person") throw new Error(JSON.stringify(all))
+    })
+
+    await step("the relay refuses for now: typed just then, the person is told; written offline, it stays and waits", async () => {
+      const page = await browser.newPage()
+      await page.goto(`${testUrl}?too-many`, { waitUntil: "load" })
+      const id = await tabIdOf(page)
+      await sendToSW(popupPage, { type: "connect", tabId: id })
+      const write = (text) => sendToSW(popupPage, { type: "person_say", tabId: id, text })
+      let refused
+      for (let i = 0; i < 61 && !refused; i++) { const r = await write(`m${i}`); if (!r.ok) refused = r }
+      if (!/messages a minute/.test(refused?.error)) throw new Error(JSON.stringify(refused))
+      const texts = async () => (await snapOf(id)).talk.thread.map((e) => e.text)
+      if ((await texts()).includes("m60")) throw new Error("the refused one is both a draft and in the thread")
+      relay.pause()
+      try {
+        await fetch(`${RELAY_BASE}/_debug/kill-ws/${(await snapOf(id)).sessionId}`, { method: "POST", signal: AbortSignal.timeout(300) }).catch(() => {})
+      } finally { relay.resume() }
+      await waitFor(async () => (await snapOf(id)).status.status !== "connected")
+      if (!(await write("Written offline")).ok) throw new Error("not taken while offline")
+      await waitFor(async () => (await snapOf(id)).events.some((e) => e.type === "message_refused" && e.at > Date.now() - 5000) && (await snapOf(id)).status.status === "connected", 15000)
+      const { last } = (await snapOf(id)).talk
+      if (last.text !== "Written offline" || !last.waiting) throw new Error(JSON.stringify(last))
+      if (process.env.SLOW) await waitFor(async () => !(await snapOf(id)).talk.last.waiting, 90_000)
+      await sendToSW(popupPage, { type: "disconnect", tabId: id })
+      await page.close()
+      await testPage.bringToFront()
+    })
+
+    await step("two agents given the same link, and the person: each hears the others; a long message is whole on the Messages page", async () => {
+      const page = await browser.newPage()
+      await page.goto(`${testUrl}?two-agents`, { waitUntil: "load" })
+      const id = await tabIdOf(page)
+      const base = baseOf((await sendToSW(popupPage, { type: "connect", tabId: id })).url)
+      const say = (by, text) => fetch(`${base}/say`, { method: "POST", headers: { "content-type": "text/plain", "x-by": by }, body: text }).then((r) => r.json())
+      const readAfter = async (n) => (await (await fetch(`${base}/read?after=${n}&wait=true`)).json())
+      const long = `Plan:\n${Array.from({ length: 40 }, (_, i) => `  ${i}. step with "quotes" and <b>tags</b>`).join("\n")}\nEND`
+      await say("Claude", long)
+      await waitFor(async () => (await barSays(page))?.startsWith("Claude: Plan: 0. step"))
+      if (/END/.test(await barSays(page))) throw new Error("the bar has all of a long message")
+      const { note, thread } = (await snapOf(id)).talk
+      if (!note.cut || thread.length !== 1 || thread[0].text !== long) throw new Error(JSON.stringify({ note, thread }))
+      const waiting = readAfter(1)
+      await say("Codex", "I'll do the odd steps")
+      const heard = (await waiting).messages
+      if (heard[0]?.by !== "Codex" || heard[0].text !== "I'll do the odd steps") throw new Error(JSON.stringify(heard))
+      if (!(await sendToSW(popupPage, { type: "person_say", tabId: id, text: "Skip step 3" })).ok) throw new Error("refused")
+      if ((await snapOf(id)).talk.last.waiting) throw new Error("still waiting for the relay")
+      const all = await (await fetch(`${base}/read`)).json()
+      if (all.messages.map((m) => `${m.from}:${m.by}`).join() !== "agent:Claude,agent:Codex,person:null") throw new Error(JSON.stringify(all))
+      await waitFor(async () => !!(await snapOf(id)).talk.last.sent)
+      // /notify reaches the other agents as well, as its agent's words.
+      if ((await callAt(base, "/notify", { text: "Even steps done", by: "Claude" })).json?.ok !== true) throw new Error("notify")
+      const next = await readAfter(all.last)
+      if (next.messages[0]?.text !== "Even steps done" || next.messages[0].by !== "Claude") throw new Error(JSON.stringify(next))
+      const shown = (await snapOf(id)).talk.thread.map((e) => e.text.slice(0, 15))
+      if (shown.join("|") !== "Plan:\n  0. step|I'll do the odd|Skip step 3|Even steps done") throw new Error(JSON.stringify(shown))
+      await sendToSW(popupPage, { type: "disconnect", tabId: id })
+      await page.close()
+      await testPage.bringToFront()
+    })
+
     await step("typed in the popup: an answer, and a message that comes with the next reply", async () => {
       const base = baseOf((await snapOf(tabA)).url)
       const q = await callAt(base, "/say", { text: "What is it for?", wait: true })
@@ -2208,7 +2285,7 @@ async function main() {
       await type("Use my work email")
       await waitFor(async () => (await snapOf(tabA)).talk.last?.text === "Use my work email")
       const r = await callAt(base, "/get_text", { selector: "#counter" })
-      if (r.json.person_says?.[0]?.text !== "Use my work email") throw new Error(JSON.stringify(r.json))
+      if (r.json.person_says?.at(-1)?.text !== "Use my work email") throw new Error(JSON.stringify(r.json))
       const lines = eventsOf(await actEntries(), "person_said").map((e) => e.summary)
       for (const want of ["You: Aisle", "You: A school visit", "You: Use my work email"]) if (!lines.includes(want)) throw new Error(`log: ${lines}`)
     })

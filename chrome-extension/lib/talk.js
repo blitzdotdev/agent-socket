@@ -1,27 +1,46 @@
-// What the person writes back in a connected tab, and the questions /say asks
-// them. Pure state, saved with the session; background.js does the rest.
+// The conversation in a connected tab: what the agents say, their questions, and what the person writes and answers.
+// Pure state, saved with the session; background.js does the rest.
 //
-// A question answers 202 with a task that the extension finishes when the
-// person replies, so it outlives a dropped connection and a restarted worker.
-// Anything else they write goes along with the replies to the AI's calls.
+// The messages themselves go through the relay (its /say and /read; docs/protocol.md): it sends the extension what the
+// agents say, and gives them what the person writes. This is the copy the person sees. A question is a task that the
+// extension finishes when the person replies, so it outlives a dropped connection and a restarted worker.
 
 export const TEXT_MAX = 2000
 export const OPTION_MAX = 60
 export const OPTIONS_MAX = 6
 export const ASKS_MAX = 5
 export const ANSWERS_KEPT = 10
-const KEEP = 30
-// A message goes with every reply until this long after the first one that
-// carried it: agents can share a link, and each should see it.
-export const RIDE_MS = 60_000
 
 // The conversation, both sides, in order, for the popup's Messages page: the AI's messages and questions (with
-// which agent sent them: several can share a link), and the person's messages and answers.
+// which agent sent them: several can be on a tab), and the person's messages and answers. The newest, within both:
+// a message can be long, and all of it is saved again with every change.
 export const THREAD_KEEP = 100
+export const THREAD_CHARS = 300_000
 
-export const newTalk = () => ({ messages: [], asks: [], done: [], thread: [] })
+// seen: the number of the last message from the relay. heard: of the last one of the person's that an agent has read.
+// before: the conversation of the session this one replaces, for what the person wrote and it never sent.
+export const newTalk = (before) => ({ asks: [], done: [], thread: before?.thread.filter(waiting) ?? [], seen: 0, heard: 0 })
 
-const addToThread = (talk, entry) => { talk.thread = [...(talk.thread ?? []), entry].slice(-THREAD_KEEP) }
+function addToThread(talk, entry) {
+  const all = [...talk.thread, entry], kept = new Set([entry])
+  let chars = entry.text?.length ?? 0
+  for (const e of all.slice(-THREAD_KEEP, -1).reverse()) {
+    if ((chars += e.text?.length ?? 0) > THREAD_CHARS) break
+    kept.add(e)
+  }
+  talk.thread = all.filter((e) => kept.has(e) || pending(talk, e))
+}
+// Stays, however much came after it: what the person wrote until the relay has it, and a question until it is answered.
+const pending = (talk, e) => waiting(e) || (!!e.ask && talk.asks.some((a) => a.id === e.ask))
+/** What the popup shows: the newest, and whatever is pending. */
+export const shownThread = (talk) => talk.thread.filter((e, i, all) => i >= all.length - 60 || pending(talk, e))
+
+/** Whether the relay's message `n` is new here: it may send one again after a reconnect. */
+export function firstSeen(talk, n) {
+  if (n <= talk.seen) return false
+  talk.seen = n
+  return true
+}
 
 /** The AI said something on its own (/say without a question). */
 export function aiSays(talk, text, by, now) {
@@ -33,10 +52,15 @@ export function aiAsks(talk, id, text, by, options, now) {
   addToThread(talk, { from: "ai", by: by || null, text, at: now, ask: id, options })
 }
 
+/** What an agent wrote, as shown: control and direction characters out, its lines and indents kept. Or null. */
+export function plainText(v) {
+  if (typeof v !== "string") return null
+  return v.replace(/\r\n?/g, "\n").replace(/(?![\n\t\u200c\u200d])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").replace(/^\s*\n/, "").trimEnd() || null
+}
+
 /** Plain text (line breaks kept), cut to `max`, or null. */
 export function cleanText(v, max = TEXT_MAX) {
-  if (typeof v !== "string") return null
-  const s = v.replace(/\r\n?/g, "\n").replace(/(?![\n\u200c\u200d])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").replace(/[^\S\n]+/g, " ").replace(/\n{3,}/g, "\n\n").trim()
+  const s = plainText(v)?.replace(/[^\S\n]+/g, " ").replace(/\n{3,}/g, "\n\n").trim()
   if (!s) return null
   const chars = [...s]
   return chars.length > max ? `${chars.slice(0, max - 1).join("").trimEnd()}…` : s
@@ -53,16 +77,41 @@ export function cleanOptions(v) {
   return { options }
 }
 
-const remember = (talk, m) => { talk.messages = [...talk.messages, m].slice(-KEEP) }
-
-/** The person wrote something that isn't an answer. */
+/** The person wrote something that isn't an answer. → its entry, `waiting` until the relay has it. */
 export function personSays(talk, text, now) {
   const t = cleanText(text)
-  if (!t) return false
+  if (!t) return null
   const id = `m${now.toString(36)}${Math.random().toString(36).slice(2, 6)}`
-  remember(talk, { id, text: t, at: now })
   addToThread(talk, { from: "you", id, text: t, at: now })
-  return true
+  return talk.thread.at(-1)
+}
+const waiting = (e) => e.from === "you" && !!e.id && e.n === undefined && !e.failed
+/** The person's oldest message the relay doesn't have yet. */
+export const nextWaiting = (talk) => talk.thread.find(waiting) ?? null
+/** The relay has message `id`, as number `n`. */
+export function relayHas(talk, id, n, now) {
+  const e = talk.thread.find((x) => x.id === id)
+  if (e) e.n = n ?? null  // null: a relay that doesn't tell the number
+  hasHeard(talk, talk.heard, now)
+}
+/** The relay won't ever take message `id`: it stays on show, with why. */
+export function wontSend(talk, id, why) {
+  const e = talk.thread.find((x) => x.id === id)
+  if (e) e.failed = why
+}
+/** Takes back message `id`: the person still has it as a draft. */
+export const takeBack = (talk, id) => { talk.thread = talk.thread.filter((e) => e.id !== id) }
+/** An agent has read message `n`, and so those before it. */
+export function hasHeard(talk, n, now) {
+  talk.heard = Math.max(talk.heard, n)
+  for (const e of talk.thread) if (e.id && e.n != null && e.n <= talk.heard) e.sent ??= now
+}
+/** What the person sent last, a message or an answer (`to`: the question's text). */
+export function lastOf(talk) {
+  const e = talk.thread.findLast((x) => x.from === "you" && !x.skipped)
+  if (!e) return null
+  const q = e.answers && talk.thread.find((x) => x.ask === e.answers)
+  return { text: e.text, at: e.at, ...(e.answers ? { to: q?.text ?? "" } : { sent: e.sent, waiting: waiting(e), failed: e.failed }) }
 }
 
 /** The person's reply to question `id`: an option's index, typed text, or neither (skipped). → the task's body, or null. */
@@ -73,29 +122,9 @@ export function answer(talk, id, { index, text } = {}, now) {
   const reply = index != null ? (Number.isInteger(index) ? a.options[index] : null) : cleanText(text)
   if (given && !reply) return null
   talk.asks = talk.asks.filter((x) => x !== a)
-  if (reply) remember(talk, { text: reply, at: now, to: a.text })
   addToThread(talk, reply ? { from: "you", text: reply, at: now, answers: id } : { from: "you", text: null, at: now, answers: id, skipped: true })
   return reply ? { answer: reply } : { answer: null, skipped: true }
 }
-
-/** The person's messages to send along with a reply now. */
-export function riding(talk, now) {
-  const ms = talk.messages.filter((m) => !m.to && (m.sent == null || now - m.sent < RIDE_MS))
-  for (const m of ms) {
-    m.sent ??= now
-    // The thread shows when it reached the AI.
-    const e = m.id && talk.thread?.find((x) => x.id === m.id)
-    if (e) e.sent ??= m.sent
-  }
-  return ms.map((m) => ({ text: m.text, at: new Date(m.at).toISOString() }))
-}
-
-const plain = (v) => !!v && typeof v === "object" && !Array.isArray(v) && typeof v.sealed !== "string"
-/** Whether a reply has an object to put messages in. */
-export const canCarry = (result) => plain(result) && (typeof result.status !== "number" || (result.taskId === undefined && plain(result.body)))
-export const withMessages = (result, messages) => (!messages.length ? result
-  : typeof result.status !== "number" ? { ...result, person_says: messages }
-    : { ...result, body: { ...result.body, person_says: messages } })
 
 /** Tasks a resumed session still has to finish, or may have to finish again. */
 export const openTasks = (talk) => [...talk.asks, ...talk.done].map((x) => x.id)

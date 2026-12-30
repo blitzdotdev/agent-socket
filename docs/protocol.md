@@ -118,7 +118,7 @@ curl -s "$BASE/read?after=4&wait=true"
 - **Stored sealed.** The text and the name are encrypted with a key of the session's own (AES-256-GCM), which is stored only wrapped: for each link under a key derived from its token (HKDF-SHA256), for the app under one from its resume secret. The session's storage has neither, so it alone can't open a message. (For [an app in a browser tab](#an-app-in-a-browser-tab) the relay does store the tab's link, with the app's session.) This isn't end-to-end encryption: the relay has the text while it handles a call.
 - A successful reply on a link has `x-as-unread: <n>` while messages wait for it. With an app that shows messages, they ride on the replies to calls: a JSON object (without a string `sealed`) gets `person_says: [{text, at}]` and `agents_say: [{by, text, at}]`, about 16 KiB at most (or one message), and again for a minute, since agents may share a link; the reply is otherwise byte for byte the app's. `unread_messages: <n>` there says that more wait for `/read`.
 - `from` is `agent`; `person` for what the person at the app says, `app` for the app itself.
-- **An app with a tool of its own at `/say` or `/read`** keeps it, and its session has none of this (the Chrome extension up to now). A session from before the relay had messages gets them when its app next reconnects; until then both answer `503 app_offline`.
+- **An app with a tool of its own at `/say` or `/read`** keeps it, and its session has none of this (the Chrome extension up to 0.11). A session from before the relay had messages gets them when its app next reconnects; until then both answer `503 app_offline`.
 
 ### A link with no app
 

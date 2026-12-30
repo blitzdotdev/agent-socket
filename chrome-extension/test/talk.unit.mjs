@@ -3,7 +3,7 @@
 
 import test from "node:test"
 import assert from "node:assert/strict"
-import { RIDE_MS, THREAD_KEEP, aiAsks, aiSays, answer, canCarry, cleanOptions, cleanText, newTalk, openTasks, personSays, riding, withMessages } from "../lib/talk.js"
+import { THREAD_CHARS, THREAD_KEEP, aiAsks, aiSays, answer, cleanOptions, cleanText, firstSeen, hasHeard, lastOf, newTalk, nextWaiting, openTasks, personSays, plainText, relayHas, shownThread, takeBack, wontSend } from "../lib/talk.js"
 
 test("questions: options, typed answers, skipping", () => {
   const t = newTalk()
@@ -19,26 +19,68 @@ test("questions: options, typed answers, skipping", () => {
   put("q3")
   assert.deepEqual(answer(t, "q3", {}, 4), { answer: null, skipped: true })
   assert.deepEqual(openTasks(t), [])
-  assert.deepEqual(t.messages.map((m) => [m.to, m.text]), [["q1?", "No"], ["q2?", "Only on Friday"]])
-  assert.deepEqual(riding(t, 5), [], "answers went to whoever asked")
+  assert.equal(lastOf(t).text, "Only on Friday", "a skipped one is nothing said")
+  assert.equal(nextWaiting(t), null, "answers go to whoever asked, not to the relay as messages")
   assert.deepEqual(cleanOptions(["Yes", " No "]), { options: ["Yes", "No"] })
   assert.deepEqual(cleanOptions(undefined), { options: [] })
   for (const bad of ["x", [], ["one"], ["a", "a"], ["a", ""], ["a", 3], [..."abcdefg"]]) assert.ok(cleanOptions(bad).error, JSON.stringify(bad))
 })
 
-test("what the person writes goes with the next replies, however late, and for a minute more", () => {
+test("what the person writes waits for the relay, in order, then for an agent to read it", () => {
   const t = newTalk()
-  assert.equal(personSays(t, " \n ", 1), false)
-  assert.equal(personSays(t, "Use the other address", 1000), true)
-  const late = 9_000_000
-  assert.deepEqual(riding(t, late).map((m) => m.text), ["Use the other address"])
-  assert.equal(riding(t, late + RIDE_MS - 1).length, 1)
-  assert.deepEqual(riding(t, late + RIDE_MS), [])
-  const m = [{ text: "x", at: "" }]
-  assert.deepEqual(withMessages({ clicked: true }, m), { clicked: true, person_says: m })
-  assert.deepEqual(withMessages({ status: 403, body: { error: {} } }, m), { status: 403, body: { error: {}, person_says: m } })
-  assert.ok(canCarry({ a: 1 }) && canCarry({ status: 200, body: {} }))
-  for (const v of ["text", null, [1], { sealed: "x" }, { status: 202, taskId: "t" }, { status: 200, body: "s" }]) assert.equal(canCarry(v), false)
+  assert.equal(personSays(t, " \n ", 1), null)
+  const a = personSays(t, "Use the other address", 1000), b = personSays(t, "And call first", 1001)
+  assert.deepEqual([nextWaiting(t), lastOf(t).waiting], [a, true])
+  relayHas(t, a.id, 4, 1100)
+  assert.deepEqual([nextWaiting(t), a.n, a.sent], [b, 4, undefined])
+  relayHas(t, b.id, 6, 1200)
+  assert.deepEqual([nextWaiting(t), lastOf(t).waiting, lastOf(t).sent], [null, false, undefined])
+  hasHeard(t, 4, 2000)
+  assert.deepEqual([a.sent, b.sent], [2000, undefined])
+  hasHeard(t, 6, 3000)
+  hasHeard(t, 4, 4000)  // another agent
+  assert.deepEqual([a.sent, b.sent], [2000, 3000], "the first reading counts")
+  // Read before the extension learnt its number.
+  const c = personSays(t, "Quick", 5000)
+  hasHeard(t, 7, 5001)
+  assert.equal(c.sent, undefined)
+  relayHas(t, c.id, 7, 5002)
+  assert.equal(c.sent, 5002)
+  const d = personSays(t, "Refused", 6000)
+  takeBack(t, d.id)
+  assert.equal(lastOf(t).text, "Quick")
+  const h = personSays(t, "No number", 6500)
+  relayHas(t, h.id, undefined, 6501)
+  assert.deepEqual([nextWaiting(t), h.sent], [null, undefined], "a relay that doesn't tell the number has it too")
+  const f = personSays(t, "Too long", 7000), g = personSays(t, "After it", 7001)
+  wontSend(t, f.id, "why")
+  assert.equal(nextWaiting(t), g, "one that can't be sent doesn't hold up the next")
+  assert.equal(t.thread.includes(f), true)
+})
+
+test("a new session keeps what the person wrote and the old one never sent", () => {
+  const t = newTalk()
+  aiSays(t, "Hello", null, 1)
+  relayHas(t, personSays(t, "sent", 2).id, 2, 3)
+  personSays(t, "not sent", 4)
+  t.seen = 5
+  const n = newTalk(t)
+  assert.deepEqual([n.thread.map((e) => e.text), n.seen, n.asks], [["not sent"], 0, []])
+  assert.equal(nextWaiting(n).text, "not sent")
+})
+
+test("a message the relay sends twice counts once", () => {
+  const t = newTalk()
+  assert.deepEqual([1, 2, 2, 1, 5].map((n) => firstSeen(t, n)), [true, true, false, false, true])
+})
+
+test("plainText: what an agent wrote, whole, with its indents, without what could garble the page", () => {
+  assert.equal(plainText(`\n  \n  a\r\n    b\tc${String.fromCodePoint(0x202e)}  \n\n`), "  a\n    b\tc")
+  assert.equal(plainText("x".repeat(60_000)).length, 60_000)
+  for (const v of [" \n ", "", null, 4]) assert.equal(plainText(v), null)
+  const t0 = Date.now()
+  plainText("\n".repeat(200_000) + "x")
+  assert.ok(Date.now() - t0 < 1000)
 })
 
 test("cleanText keeps line breaks and the letters languages need", () => {
@@ -62,12 +104,7 @@ test("thread: both sides in order, who said it, and when each message reached th
     ["you", null, "Yes", "q1"],
     ["ai", "Codex", "Booked.", null],
   ])
-  const mine = t.thread[2]
-  assert.equal(mine.sent, undefined)  // not sent yet
-  riding(t, 10)
-  assert.equal(mine.sent, 10)  // it went with the next reply
-  riding(t, 20)
-  assert.equal(mine.sent, 10)  // the first time counts
+  assert.deepEqual(lastOf(t), { text: "Yes", at: 4, to: "Book the 10:30?" })
   // a skipped question shows as skipped
   t.asks.push({ id: "q2", text: "Anything else?", options: [], by: null, at: 30 })
   aiAsks(t, "q2", "Anything else?", null, [], 30)
@@ -75,12 +112,25 @@ test("thread: both sides in order, who said it, and when each message reached th
   assert.deepEqual([t.thread.at(-1).skipped, t.thread.at(-1).answers], [true, "q2"])
 })
 
-test("thread: keeps the newest THREAD_KEEP entries; an older saved talk without a thread still works", () => {
+test("thread: keeps the newest, by number and by size, and whatever still waits to be sent", () => {
   const t = newTalk()
+  personSays(t, "still here", 0)
   for (let i = 0; i < THREAD_KEEP + 5; i++) aiSays(t, `m${i}`, null, i)
-  assert.equal(t.thread.length, THREAD_KEEP)
-  assert.equal(t.thread[0].text, "m5")
-  const old = { messages: [], asks: [], done: [] }  // saved by a version before the thread
-  assert.equal(personSays(old, "hi", 1), true)
-  assert.equal(old.thread.length, 1)
+  assert.deepEqual([t.thread.length, t.thread[0].text, t.thread[1].text], [THREAD_KEEP + 1, "still here", "m5"])
+  takeBack(t, t.thread[0].id)
+  aiSays(t, "a".repeat(THREAD_CHARS - 10), null, 1)
+  aiSays(t, "b".repeat(9), null, 2)
+  assert.deepEqual(t.thread.map((e) => e.text[0]), ["a", "b"])
+  aiSays(t, "c".repeat(THREAD_CHARS + 1), null, 3)
+  assert.deepEqual(t.thread.map((e) => e.text[0]), ["c"], "the newest stays, however long")
+  // An open question, whole, until it is answered.
+  const long = `Delete these? ${"file ".repeat(100)}`
+  t.asks.push({ id: "q", text: long, options: [], by: null, at: 4 })
+  aiAsks(t, "q", long, null, [], 4)
+  for (let i = 0; i < 6; i++) aiSays(t, "d".repeat(60_000), null, 5)
+  for (let i = 0; i < 70; i++) aiSays(t, "e", null, 6)
+  assert.deepEqual([shownThread(t)[0].text, shownThread(t).length], [long, 61])
+  answer(t, "q", { text: "No" }, 7)
+  for (let i = 0; i < 100; i++) aiSays(t, "f", null, 8)
+  assert.equal(t.thread.some((e) => e.ask === "q"), false)
 })

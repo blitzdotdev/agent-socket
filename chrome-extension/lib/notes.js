@@ -1,5 +1,5 @@
 // What the AI says it is doing, shown on the page in the bar: a `note` on any
-// tool call, or /say on its own, and with it `by`, the name of who says it ("Claude"). The name belongs to
+// tool call, or a message (/say) on its own, and with it `by`, the name of who says it ("Claude"). The name belongs to
 // that one note: several agents can share a tab's link. Text written by the AI: it is always shown as
 // the AI's words, as text, and never decides anything.
 
@@ -39,7 +39,7 @@ const isObject = (v) => !!v && typeof v === "object" && !Array.isArray(v)
 /** The tool with `note` and `by` among its inputs, unless it has its own or takes no body. */
 export function withNote(t) {
   const schema = isObject(t.input_schema) ? t.input_schema : { type: "object" }
-  if (t.path === "/say" || (t.method ?? "POST").toUpperCase() === "GET" || isObject(schema.properties) && ["note", "by"].some((k) => Object.hasOwn(schema.properties, k))) return t
+  if ((t.method ?? "POST").toUpperCase() === "GET" || isObject(schema.properties) && ["note", "by"].some((k) => Object.hasOwn(schema.properties, k))) return t
   return { ...t, takesNote: true, input_schema: { ...schema, properties: { ...schema.properties, note: NOTE_SCHEMA, by: NAME_SCHEMA } } }
 }
 

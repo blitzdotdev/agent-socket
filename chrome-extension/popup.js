@@ -471,12 +471,15 @@ function renderTalk(talk) {
     $("#talk-mine").textContent = last.text
     const about = last.to ? ` to “${last.to.length > 40 ? `${last.to.slice(0, 39)}…` : last.to}”` : ""
     $("#talk-mine-state").textContent = last.to ? `${clockOf(last.at)} · Your answer${about} · sent`
-      : last.sent ? `${clockOf(last.at)} · The AI has it` : `${clockOf(last.at)} · Goes to the AI with its next step. If it has stopped, write in your chat.`
+      : last.sent ? `${clockOf(last.at)} · The AI has it`
+        : last.failed ? `${clockOf(last.at)} · Not sent: ${last.failed}`
+        : last.waiting ? `${clockOf(last.at)} · ${NOT_YET}` : `${clockOf(last.at)} · Goes to the AI with its next step. If it has stopped, write in your chat.`
   }
   const n = talk.thread?.length ?? 0
-  $("#open-thread").hidden = n < 2
-  $("#open-thread").textContent = `All messages (${n})`
+  $("#open-thread").hidden = n < 2 && !said?.cut
+  $("#open-thread").textContent = said?.cut ? "Read it all" : `All messages (${n})`
 }
+const NOT_YET = "Not sent yet: it goes as soon as it can"
 const clockOf = (at) => new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
 
 // ── the Messages page: the whole conversation of this tab's link ─────
@@ -512,10 +515,10 @@ function renderThread(talk) {
     // An answer names its question: it can come after other messages.
     const q = e.answers && thread.find((x) => x.ask === e.answers)
     const about = q ? ` to “${q.text.length > 40 ? `${q.text.slice(0, 39)}…` : q.text}”` : ""
-    const state = e.answers ? (e.skipped ? `Skipped the question${about}` : `Your answer${about} · sent`) : e.sent ? "The AI has it" : "Goes to the AI with its next step"
+    const state = e.answers ? (e.skipped ? `Skipped the question${about}` : `Your answer${about} · sent`) : e.sent ? "The AI has it" : e.failed ? `Not sent: ${e.failed}` : e.n === undefined ? NOT_YET : "Goes to the AI with its next step"
     return el("li", { class: `you${e.skipped ? " skipped" : ""}` }, el("div", { class: "bubble", text: e.skipped ? "Skipped" : e.text }), el("div", { class: "meta", text: `${clockOf(e.at)} · ${state}` }))
   })
-  threadList.replaceChildren(...(items.length ? items : [el("li", { class: "thread-empty", text: "No messages yet. What the AI says to you, and what you write back, shows here." })]))
+  threadList.replaceChildren(...(items.length ? items : [el("li", { class: "thread-empty", text: "No messages yet. What agents on this tab say, and what you write, shows here." })]))
   threadInput.placeholder = openAsk ? "Type an answer…" : "Message agent…"
   threadList.scrollTop = threadList.scrollHeight
 }
@@ -535,9 +538,13 @@ function showQuestion(q) {
 }
 
 // An answer to question `ask` (by default the one the main view shows), or a message. → whether it was sent.
+let replying = false
 async function reply(what, ask = askShown) {
+  // One at a time: on a bad connection a send takes a while, and a second press would say it twice.
+  if (replying) return false
+  replying = true
   setError("")
-  const res = await send(ask ? { type: "answer", id: ask, ...what } : { type: "person_say", ...what })
+  const res = await send(ask ? { type: "answer", id: ask, ...what } : { type: "person_say", ...what }).finally(() => { replying = false })
   if (!res?.ok) setError(res?.error ?? "could not send it")
   else if (what.text) talkInput.value = ""
   await render()
