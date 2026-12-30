@@ -84,8 +84,10 @@ export default async function () {
     const base = relay.url
     const gone = await fetch(`${base}/v1/t/${token}/echo`, { method: "POST", body: "{}" })
     const goneBody = await gone.json()
-    a.ok(gone.status === 503 && !gone.headers.get("retry-after") && /not connected/.test(goneBody?.error?.message ?? ""),
-      "after v6, the old session's link answers like any unknown one", { status: gone.status, goneBody })
+    const unknown = await fetch(`${base}/v1/t/as_00000000_${"A".repeat(22)}/echo`, { method: "POST", body: "{}" })
+    const unknownBody = await unknown.json()
+    a.ok(gone.status === 503 && unknown.status === 503 && !gone.headers.get("retry-after") && goneBody?.error?.code === "app_offline" && JSON.stringify(goneBody) === JSON.stringify(unknownBody),
+      "after v6, the old session's link answers exactly like one that never existed", { status: gone.status, goneBody, unknownBody })
     a.equal(gone.headers.get("x-as-no-session"), null, "…without the internal header")
 
     const r = openRawWs({ base, resumeSession: sessionId })
