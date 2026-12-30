@@ -52,7 +52,7 @@ async function talk(a) {
   const bare = (b) => b.replace(/^BASE=.*\n/, "")
   const say = bare(blocks[0]).replace("<your name>", "Claude").replace("Your message", `It's a "plan" with $HOME & 'quotes'`)
   const said = JSON.parse(await sh(`BASE=${A}\n${say}`))
-  a.equal(said, { ok: true, n: 1 }, "the /say command works as written")
+  a.equal(said, { ok: true }, "the /say command works as written")
   a.ok((await get(invite)).text.includes('An agent called "Claude" invited you'), "the invite now names the inviter")
   a.ok(blocks.every((b) => b.startsWith(`BASE=${A}\n`)), "each command block sets BASE, so it can be pasted into a fresh shell")
   const [, readAll, readWait] = blocks[1].trim().split("\n")

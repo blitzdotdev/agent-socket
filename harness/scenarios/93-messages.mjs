@@ -6,13 +6,14 @@
 //   - the sender is the link: two agents with one name don't hide each other;
 //   - deleted MESSAGE_READ_KEEP_MS after everyone read it (readable again until then), MESSAGE_KEEP_MS at most;
 //   - stored sealed: neither the text nor the name is in the object's storage; survives an eviction;
-//   - works while the app is away; ends with the session;
+//   - works while the app is away; ends with the session; a link revoked or a session ended during a call; the object
+//     reset during a wait;
 //   - a question (options, wait) → 409 no_person; limits → 413, 429; bad input → 400;
 //   - tools.json and agents.md name them, x-as-unread counts them; an app with its own /say keeps it, and gets none of this;
 //   - browsers get 403 csrf_denied; the internal wait path isn't reachable from outside.
 
 import { Assert } from "../lib/assert.mjs"
-import { openRawWs, debugState, needsDebug, until } from "../lib/relay.mjs"
+import { openRawWs, debugState, evict, needsDebug, until } from "../lib/relay.mjs"
 
 const RELAY = process.env.RELAY_URL
 const KEEP = Number(process.env.MESSAGE_READ_KEEP_MS), MAX = Number(process.env.MESSAGE_KEEP_MS), WAIT = Number(process.env.MESSAGE_WAIT_MS)
@@ -59,7 +60,7 @@ export default async function () {
   if (skip) return skip
   const a = new Assert("93-messages")
   // Each part has its own session, so they run side by side.
-  await Promise.all([sayReadWait(a), kept(a), refusals(a), listed(a)])
+  await Promise.all([sayReadWait(a), kept(a), refusals(a), listed(a), midCall(a)])
 }
 
 async function sayReadWait(a) {
@@ -69,7 +70,7 @@ async function sayReadWait(a) {
   // Say and read.
   const odd = `It's a "plan" with $HOME, 'quotes' and\ntwo lines ✓ 🦊`
   const s1 = await A.say(odd, { "x-by": "Claude" })
-  a.ok(s1.status === 200 && s1.body.ok === true && s1.body.n === 1, "/say in plain text → {ok, n: 1}", s1)
+  a.ok(s1.status === 200 && JSON.stringify(s1.body) === '{"ok":true}', "/say in plain text → {ok}, without its number", s1)
   await B.say(JSON.stringify({ text: "json", by: "Claude" }), { "content-type": "application/json" })
   await A.say(JSON.stringify({ text: "as curl -d sends it" }), { "content-type": "application/x-www-form-urlencoded" })
   const r1 = await C.read()
@@ -79,11 +80,13 @@ async function sayReadWait(a) {
   a.ok(texts(r2).length === 3 && r2.body.messages.map((m) => !!m.mine).join() === "false,true,false", "two agents with one name see each other; your own is marked mine", r2.body)
   a.equal(texts(await B.read("?after=2")), ["as curl -d sends it"], "?after=2: only later ones")
   a.equal((await B.read("?after=3")).body, { messages: [], last: 3 }, "nothing new → an empty list")
-  const plain = await A.say('{"text":"literal"}', { "content-type": "text/plain" })
-  a.equal(texts(await B.read(`?after=${plain.body.n - 1}`)), ['{"text":"literal"}'], "text/plain is always the text itself")
+  await A.say('{"text":"literal"}', { "content-type": "text/plain" })
+  a.equal(texts(await B.read("?after=3")), ['{"text":"literal"}'], "text/plain is always the text itself")
+  await A.say('{"text":"hi","color":"red"}', { "content-type": "application/x-www-form-urlencoded" })
+  a.equal(texts(await B.read("?after=4")), ['{"text":"hi","color":"red"}'], "JSON that isn't exactly a /say body, sent without a type, is text: nothing is cut")
 
   // Waiting.
-  let last = plain.body.n
+  let last = 5
   const waits = [B.read(`?after=${last}&wait=true`), C.read(`?after=${last}&wait=true`)]
   await sleep(700)
   await A.say("woken")
@@ -94,14 +97,14 @@ async function sayReadWait(a) {
   const now = await B.read(`?after=${last - 1}&wait=true`)
   a.ok(texts(now).join() === "woken" && now.ms < 1000, "…no wait when there is something already", { ms: now.ms })
   // Your own message doesn't end your wait, said before it or during it; it comes along with the answer.
-  const own = await C.say("mine, said before the wait")
+  await C.say("mine, said before the wait")
   const ownWait = C.read(`?after=${last}&wait=true`)
   await sleep(400)
   await C.say("mine, said during it")
   await sleep(400)
   await A.say("the answer")
   const answered = await ownWait
-  a.ok(answered.ms >= 750 && answered.body.messages.map((m) => `${m.mine ? "me: " : ""}${m.text}`).join("|") === "me: mine, said before the wait|me: mine, said during it|the answer", "your own messages don't end your wait", { ms: answered.ms, got: answered.body, own: own.body })
+  a.ok(answered.ms >= 750 && answered.body.messages.map((m) => `${m.mine ? "me: " : ""}${m.text}`).join("|") === "me: mine, said before the wait|me: mine, said during it|the answer", "your own messages don't end your wait", { ms: answered.ms, got: answered.body })
   last = answered.body.last
   await B.say("only mine")
   const empty = await B.read(`?after=${last}&wait=true`)
@@ -125,8 +128,8 @@ async function kept(a) {
   await sleep(KEEP + 300)
   a.equal(texts(await F.read()), [], "deleted once everyone has read it and the time after has passed")
   a.equal((await debugState(d.sessionId)).messages, [], "…from storage too")
-  const again = await D.say("two")
-  a.equal(again.body.n, 2, "numbers go on after a deletion")
+  await D.say("two")
+  a.equal((await debugState(d.sessionId)).messages.map((m) => m.n), [2], "numbers go on after a deletion")
   await sleep(MAX + 300)
   a.equal(texts(await E.read()), [], "never read: deleted after MESSAGE_KEEP_MS")
 
@@ -148,6 +151,38 @@ async function kept(a) {
   a.ok(ended.status === 503 && ended.body.error.code === "app_offline" && ended.ms < WAIT - 500 && ![...ended.headers.keys()].some((k) => k.startsWith("x-as-")), "the session's end answers a waiting read at once", { status: ended.status, ms: ended.ms, body: ended.body })
   a.ok((await debugState(d.sessionId)).storageKeys.length === 0, "…and leaves nothing in storage")
 
+}
+
+// What changes while a call is on its way (x-as-debug-delay holds it after its link was checked), or while one waits.
+async function midCall(a) {
+  const held = { "x-by": "New name", "x-as-debug-delay": "500" }
+  const s = await session()
+  const token = await s.mint()
+  const A = agent(token)
+  const saying = A.say("too late", held)
+  await sleep(150)
+  s.c.send({ type: "revoke_agent_token", id: "r", token })
+  await s.c.waitFor((m) => m.type === "revoke_agent_token_reply")
+  a.equal((await saying).status, 401, "a link revoked during its /say → 401")
+  a.equal((await fetch(`${A.base}/agents.md`)).status, 401, "…and it stays revoked")
+
+  const B = agent(await s.mint())
+  const last = B.say("too late", held)
+  await sleep(150)
+  s.c.ws.close(1000)
+  const r = await last
+  a.ok(r.status === 503 && r.body.error.code === "app_offline", "a session that ends during /say → 503", r)
+  const after = await debugState(s.sessionId)
+  a.ok(after.storageKeys.length === 0 && after.messages.length === 0, "…and leaves nothing in storage", after)
+
+  const t = await session()
+  const [C, D] = [agent(await t.mint()), agent(await t.mint())]
+  const wait = D.read("?wait=true")
+  await sleep(500)
+  await evict(t.sessionId)
+  const w = await wait
+  a.ok(w.status === 200 && Array.isArray(w.body.messages), "the object reset during a wait (every deploy does that): an answer, not an error page", { status: w.status, body: w.body })
+  a.equal((await C.say("still here")).status, 200, "…and the session goes on")
 }
 
 async function refusals(a) {
