@@ -86,14 +86,20 @@ async function talk(a) {
 }
 
 async function ends(a) {
-  const [unused, used] = [(await newLink()).body, (await newLink()).body]
-  await post(`${base(used.link)}/say`, "hi")
+  const [unused, used, polled] = [(await newLink()).body, (await newLink()).body, (await newLink()).body]
+  for (const l of [used, polled]) await post(`${base(l.link)}/say`, "hi")
+  // Its agent goes on reading, with nothing new.
+  const reading = setInterval(() => void fetch(`${base(polled.invite)}/read?after=1`).catch(() => {}), 500)
   await sleep(UNUSED + 1200)
   a.equal((await get(unused.link)).status, 503, "nobody said anything: it ends after LINK_UNUSED_MS")
   a.equal((await debugState(idOf(unused.link))).storageKeys, [], "…with nothing left in storage")
   a.equal((await get(used.link)).status, 200, "a used one goes on")
   await sleep(IDLE - UNUSED + 1000)
   a.equal((await get(used.link)).status, 503, "…and ends LINK_IDLE_MS after its last message")
+  a.equal((await get(polled.link)).status, 200, "one that is still read goes on")
+  clearInterval(reading)
+  await sleep(IDLE + 1000)
+  a.equal((await get(polled.link)).status, 503, "…until LINK_IDLE_MS after its last read")
 }
 
 async function mcp(a) {

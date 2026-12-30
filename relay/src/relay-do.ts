@@ -574,8 +574,9 @@ export class SessionServer extends Server<Env> {
   private keepLink(said: boolean): void {
     const meta = this.meta!
     if (!meta.link || !(said || meta.link.used)) return
-    const until = Date.now() + messageSettings(this.env).linkIdleMs
-    if (!said && until - meta.heldUntil! < HOUR_MS) return
+    const { linkIdleMs } = messageSettings(this.env)
+    const until = Date.now() + linkIdleMs
+    if (!said && until - meta.heldUntil! < Math.min(HOUR_MS, linkIdleMs / 10)) return
     this.meta = { ...meta, heldUntil: until, link: { used: true } }
     this.write(this.ctx.storage.put("m", this.meta))
     this.setAlarm(this.holdAlarm())
