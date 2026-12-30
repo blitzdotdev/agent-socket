@@ -40,7 +40,7 @@ field() { sed -n 's/.*"'"$1"'": *"\([^"]*\)".*/\1/p' "$2" | head -n 1; }
 json_string() {
   local tab cr
   tab=$(printf '\t'); cr=$(printf '\r')
-  if LC_ALL=C tr -d '\011\012\015\040-\377' < "$1" | grep -q .; then
+  if [ "$(LC_ALL=C tr -d '\011\012\015\040-\377' < "$1" | wc -c)" -gt 0 ]; then
     echo "$1 has control characters: send it as JSON yourself (@file.json)" >&2; return 1
   fi
   printf '"'
