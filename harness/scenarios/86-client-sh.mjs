@@ -25,6 +25,7 @@ export default async function () {
     tools: [
       { path: "/echo", description: "Echoes the JSON body.", handler: ({ body }) => JSON.parse(body || "{}") },
       { path: "/run", description: "Takes {code}.", handler: ({ body }) => ({ length: JSON.parse(body).code.length }) },
+      { path: "/own202", description: "Its own 202.", handler: () => ({ status: 202, body: { job: { taskId: "j1" }, note: "queued" } }) },
       { path: "/late-shot", description: "An image after 6 s.", handler: async () => { await new Promise((r) => setTimeout(r, 6000)); return { img: `data:image/png;base64,${PNG}` } } },
       { path: "/code", description: "Gives {code} back as base64.", handler: ({ body }) => (calls++, { b64: Buffer.from(JSON.parse(body).code).toString("base64") }) },
       { path: "/slow", description: "Answers after 7 s.", handler: async () => { await new Promise((r) => setTimeout(r, 7000)); return { done: true } } },
@@ -69,6 +70,10 @@ export default async function () {
     const lateDir = path.join(dir, "late")
     const late = (await run("bash", [script, url, "/late-shot"], { cwd: dir, timeout: 60_000, env: { ...process.env, OUT: lateDir, PATH: `${bin}:${process.env.PATH}` } })).stdout
     a.ok(fs.readdirSync(lateDir).join() === "image-1.png" && fs.readFileSync(path.join(lateDir, "image-1.png")).equals(Buffer.from(PNG, "base64")), "an image in a result that went async is saved too", { late })
+    const own = await client("/own202")
+    a.ok(own.includes("HTTP 202") && own.includes('"note":"queued"'), "a tool's own 202 with a taskId inside is its result: not polled", { own })
+    fs.writeFileSync(path.join(dir, "latin1.js"), Buffer.from([0x22, 0xe9, 0x22, 0x3b, 0x0a, 0x31]))
+    a.ok((await client("/run", "@latin1.js")).includes('"length":6'), "a file that isn't UTF-8 is sent whole")
     const before = calls
     const missing = await client("/code", "@nosuch.js").then((out) => ({ out }), (e) => ({ code: e.code, err: e.stderr }))
     a.ok(missing.code > 0 && calls === before, "a body file that can't be read: an error, and nothing is sent", { missing, calls, before })
