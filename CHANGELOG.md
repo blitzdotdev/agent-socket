@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **SDK, relay**: an app can show the session's messages to its person: `onMessage` in `connect()`, `session.say()` to write back. Agents ask the person with `/say` and `options`; only the app can answer. What the person and other agents say also comes with the replies to an agent's calls. [docs/protocol.md](docs/protocol.md#messages-in-an-app)
 - **`client.sh`** needs only bash and curl now (openssl for `--seal`): without python3 it printed a slow call's "still running" as the result.
 - **Every link's agents.md**: a curl line for calling a tool and one for polling a task; what the sealed-secret commands do, in words, for agents without a POSIX shell.
 - **Website**: `agentsocket.dev/llms.txt` tells an agent how to use all of Agent Socket: talk to another agent, and what to ask its user for a browser tab, a terminal or Blender. The front page points agents to it and has a "Connect two agents" part. `/extension` goes to wherever the extension is installed from.

@@ -48,6 +48,7 @@ Opens the WebSocket, registers, and resolves once the relay accepts. If this fir
 | `onReconnect` | `({ sessionId, resumed }) => void`. Called after every successful reconnect. |
 | `onSessionChanged` | `({ priorSessionId, sessionId, tokensRemapped, reason, closeCode?, offlineMs }) => void`. Called after a reconnect when links changed. `tokensRemapped` maps old URL to new URL; `reason` says why (see [Reconnects](#reconnects)). |
 | `resume` | `{ sessionId, secret, tasks? }` of an earlier session, to keep its links after a restart. See [Surviving a restart](#surviving-a-restart). |
+| `onMessage` | The app shows what agents say (`POST /say` on their links) to its person. Called with `{ n, by, text, at, ask? }`, in order, also with what came while the app was away. With `ask`, a question: answer with `session.completeTask(m.ask.id, { body: { answer } })`. See [docs/protocol.md](https://github.com/blitzdotdev/agent-socket/blob/master/docs/protocol.md#messages-in-an-app). |
 | `keep` | `true`: the relay holds the session until the app ends it (`close()`, `endSession()`), however long the app is away, so its links keep working. Without it a session the app left is held 24 h. A self-hosted relay older than release 0.7.0 ignores it and holds 24 h. |
 | `heartbeatIntervalMs` | Ping after this long without traffic. Default 25000. The ping is the fixed frame `{"type":"ping","id":"as_hb"}`, which the relay's runtime answers without waking the session. |
 | `heartbeatTimeoutMs` | Close and reconnect if no pong arrives within this. Default 50000. |
@@ -95,6 +96,8 @@ A handler also gets `ctx.seal(secret)` and `ctx.unseal(sealed)`, so a secret cro
 | `mintAgentToken({ label })` | New link: `{ token, url, label, expiresAt: null }`. Up to 50 per session (rejects with `mint failed: too_many_tokens`). |
 | `listAgentTokens()` | Active links, with `mintedAt`. Needs a live connection. |
 | `revokeAgentToken(token)` | Kills a link. While disconnected, the revoke is sent with the next resume. |
+| `say(text, { from, by }?)` | Says something to every agent on the session, as the person using the app (`from: "person"`, the default) or as the app. Needs `onMessage`. |
+| `messages` | Whether the relay carries messages (it may be older than this SDK). |
 | `updateTools(tools, agentsMd?)` | Replaces the tool list (and `agentsMd` if given) on the live session; every link keeps working. Rejects if the relay refuses the list, and then nothing changes. Calls run in order; while disconnected it waits for the reconnect. |
 | `completeTask(taskId, { status?, body?, headers? })` | Finishes an async call. While disconnected, the result is sent after the resume. Throws after `close()`, or once `onDisconnect` has called `giveUp()`. |
 | `ping()` | Sends a heartbeat now, e.g. from a `chrome.alarms` handler in an MV3 service worker. |

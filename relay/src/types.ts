@@ -128,6 +128,10 @@ export type Frame =
   | PongFrame
   | EndFrame
   | EndReplyFrame
+  | MessageFrame
+  | MessagesReadFrame
+  | SayFrame
+  | SayReplyFrame
 
 export interface RegisterFrame {
   type: "register"
@@ -137,6 +141,8 @@ export interface RegisterFrame {
   tools: ToolDef[]
   /** Hold the session while the app is away until the app ends it, instead of for RESUME_GRACE_MS. */
   keep?: boolean
+  /** The app shows the session's messages to a person (messages.ts): it gets `message` frames and may `say`. */
+  messages?: boolean
 }
 
 // Sent as the first frame on /v1/_ws?session=<sessionId> to reattach to a
@@ -152,6 +158,7 @@ export interface ResumeFrame {
   tools: ToolDef[]
   /** As in `register`. */
   keep?: boolean
+  messages?: boolean
   /** Tokens the app revoked while it was offline. */
   revokeTokens?: string[]
   /**
@@ -178,6 +185,27 @@ export interface EndFrame {
   secret: string
 }
 
+// Relay → app: an agent said something; also what came while the app was away, once the app asks for it (messages_read).
+export interface MessageFrame {
+  type: "message"
+  n: number
+  /** The name the agent gave. */
+  by: string | null
+  text: string
+  /** ISO time. */
+  at: string
+  /** A question for the person: answer it with task_complete {taskId: ask.id, body: {answer}}. options: [] = a typed answer. */
+  ask?: { id: string; options: string[] }
+}
+
+// App → relay: the app has every message up to `n` (it won't be sent them again). send: and send me the rest; an app
+// says so once after each register or resume, when it is ready for them.
+export interface MessagesReadFrame { type: "messages_read"; n: number; send?: boolean }
+
+// App → relay: a message to every agent on the session, from the person using the app, or from the app itself.
+export interface SayFrame { type: "say"; id: string; text: string; from?: "person" | "app"; by?: string }
+export interface SayReplyFrame { type: "say_reply"; id: string; ok: boolean; error?: { code: string; message?: string } }
+
 export interface EndReplyFrame {
   type: "end_reply"
   ok: boolean
@@ -193,6 +221,8 @@ export interface RegisterReplyFrame {
   resumeSecret?: string
   /** True when this reply answers a `resume`. */
   resumed?: boolean
+  /** The app registered with `messages: true`, and this relay has them. */
+  messages?: boolean
   /** "resume_failed" (followed by close 4401) when a resume is refused. */
   error?: { code: string; message?: string }
 }

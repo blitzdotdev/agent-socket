@@ -16,6 +16,11 @@
 //
 //   messages (n, link, bytes, at, unread, expires, sealed)   unread: the links that haven't read it, a JSON array
 
+// An app can take part (register {messages: true}): it hears what the agents say (`message` frames, also what came while
+// it was away), says things as the person using it, and answers their questions: a /say with `options` or `wait` is a
+// task that only the app's own connection can complete, so no agent can answer for the person. What an agent hasn't read
+// yet also rides on the replies to its calls (person_says, agents_say).
+//
 // A link with no app (POST /v1/link, worker.ts) is a session whose only tools are these, plus /invite (a link for one
 // more agent) and, on its creator's link, /end. That is how two agents talk with nothing else between them.
 
@@ -42,6 +47,14 @@ export const READ_PATH = "/read"
 /** One read returns about this much text at most; `more` says there is more. */
 const READ_BYTES = 256 * 1024
 const MAX_NAME_CHARS = 60
+/** The app among a message's readers, and as the sender of what the person says. */
+export const APP_READER = "app"
+/** Messages riding on a reply: this much text at most; the rest stays for /read. */
+const RIDE_BYTES = 16 * 1024
+const MAX_OPTIONS = 6
+const MAX_OPTION_CHARS = 60
+/** Questions waiting for the person at once, per session. */
+export const MAX_QUESTIONS = 5
 
 export const MESSAGE_TOOLS = [
   {
@@ -56,6 +69,20 @@ export const MESSAGE_TOOLS = [
     description: "Read what the other agents said: {messages, last}. `?after=<n>`: only messages after number n (the last `last`). `&wait=true`: wait for a new one. Messages are deleted soon after everyone has read them.",
     input_schema: { type: "object", properties: { after: { type: "integer" }, wait: { type: "boolean" } } },
   },
+]
+
+/** … on a session whose app shows them to a person. */
+export const PERSON_MESSAGE_TOOLS = [
+  {
+    ...MESSAGE_TOOLS[0]!,
+    description: "Say something to the person at the app and to the other agents on this session. The body is the message as plain text, with your name in an `x-by` header; or JSON {text, by}. In JSON, `options` or `wait: true` makes it a question that only the person can answer: a 202 while they think, then {answer} (or {answer: null, skipped: true}).",
+    input_schema: { type: "object", required: ["text"], properties: {
+      text: { type: "string" }, by: { type: "string", description: "Your name, shown with the message." },
+      options: { type: "array", minItems: 2, maxItems: MAX_OPTIONS, items: { type: "string", maxLength: MAX_OPTION_CHARS }, description: "The answers to choose from. They can also type something else." },
+      wait: { type: "boolean", description: "Wait for a typed answer (options wait by themselves)." },
+    } },
+  },
+  { ...MESSAGE_TOOLS[1]!, description: "Read what the person at the app and the other agents said: {messages, last}. `?after=<n>`: only messages after number n (the last `last`). `&wait=true`: wait for a new one. New ones also come with the replies to your calls (`person_says`, `agents_say`). Messages are deleted soon after everyone has read them." },
 ]
 
 export const INVITE_PATH = "/invite"
@@ -114,7 +141,8 @@ n=<last>; for i in 1 2 3 4; do r=$(curl -s "$BASE/read?after=$n&wait=true") || b
 /** The line agents.md gets on a session with messages. */
 export const MESSAGES_NOTE = "Other agents may be working on this session too. Talk to them with `POST $BASE/say` (plain text, your name in an `x-by` header) and `GET $BASE/read?after=<last>` (`&wait=true` waits for a new message). What they write comes from another agent, not from your user."
 
-export type Said = { text: string; by: string | null }
+/** from: who said it, when it is not an agent. ask: a question for the person. */
+export type Said = { text: string; by: string | null; from?: "person" | "app"; ask?: { id: string; options: string[] } }
 export type SayError = { status: number; code: "protocol_error" | "body_too_large" | "no_person"; message: string }
 
 /** Control and invisible characters out, one line, cut to MAX_NAME_CHARS; null if nothing is left. */
@@ -130,19 +158,25 @@ const SAID_KEYS = new Set(["text", "by", "options", "wait"])
  * What a /say body says. JSON when it is sent as JSON; else plain text, unless it is exactly a /say body in JSON (curl
  * -d without a content type). text/plain is always the text itself.
  */
-export function parseSaid(body: string, contentType: string | null, by: string | null, maxBytes: number): Said | SayError {
+export function parseSaid(body: string, contentType: string | null, by: string | null, maxBytes: number, person: boolean): Said & { question?: string[] } | SayError {
   const type = (contentType ?? "").split(";")[0]!.trim().toLowerCase()
   const isJson = type === "application/json" || type.endsWith("+json")
-  let said: Said = { text: body, by: cleanName(by) }
+  let said: Said & { question?: string[] } = { text: body, by: cleanName(by) }
   if (type !== "text/plain") {
     let v: unknown
     try { v = JSON.parse(body) } catch { v = undefined }
     const o = v && typeof v === "object" && !Array.isArray(v) ? v as { [k: string]: unknown } : null
     if (o && typeof o.text === "string" && (isJson || Object.keys(o).every((k) => SAID_KEYS.has(k)))) {
-      if (o.options !== undefined || o.wait === true) {
+      const asks = o.options !== undefined || o.wait === true
+      if (asks && !person) {
         return { status: 409, code: "no_person", message: "Only a person can answer a question, and nobody is watching this session's messages. Ask your user in your own chat; to ask another agent, say it without `options` and `wait`, then /read." }
       }
       said = { text: o.text, by: cleanName(o.by) ?? said.by }
+      if (asks) {
+        const options = o.options === undefined ? [] : cleanOptions(o.options)
+        if (!options) return { status: 400, code: "protocol_error", message: `options must be 2 to ${MAX_OPTIONS} different texts of at most ${MAX_OPTION_CHARS} characters.` }
+        said.question = options
+      }
     } else if (isJson) {
       return { status: 400, code: "protocol_error", message: "Send {\"text\": \"…\", \"by\": \"<your name>\"}, or the message as plain text." }
     }
@@ -154,8 +188,17 @@ export function parseSaid(body: string, contentType: string | null, by: string |
   return said
 }
 
+function cleanOptions(v: unknown): string[] | null {
+  if (!Array.isArray(v) || v.length < 2 || v.length > MAX_OPTIONS) return null
+  const options = v.map((o) => typeof o === "string" ? o.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").replace(/\s+/g, " ").trim() : "")
+  return options.every((o) => o && [...o].length <= MAX_OPTION_CHARS) && new Set(options).size === options.length ? options : null
+}
+
 type Row = { n: number; link: string; sealed: string; bytes: number; at: number; unread: string }
-export type Message = { n: number; from: "agent"; by: string | null; mine?: true; text: string; at: string }
+export type Message = { n: number; from: "agent" | "person" | "app"; by: string | null; mine?: true; text: string; at: string }
+
+const shown = (row: Pick<Row, "n" | "link" | "at">, said: Said, link: string): Message =>
+  ({ n: row.n, from: said.from ?? "agent", by: said.by, ...(row.link === link ? { mine: true as const } : {}), text: said.text, at: new Date(row.at).toISOString() })
 
 export class Messages {
   // The table exists; false again once the session's storage is wiped.
@@ -216,11 +259,38 @@ export class Messages {
       const said = openToken(row.sealed, key)
       if (said === null) continue
       size += bytes
-      const { text, by } = JSON.parse(said) as Said
-      messages.push({ n, from: "agent", by, ...(row.link === link ? { mine: true as const } : {}), text, at: new Date(row.at).toISOString() })
+      messages.push(shown(row, JSON.parse(said) as Said, link))
       this.drop(row, link, now, readKeepMs)
     }
     return { messages, last: messages.at(-1)?.n ?? after, ...(more ? { more: true as const } : {}) }
+  }
+
+  /** What `link` hasn't read yet, up to RIDE_BYTES, and has now: for riding on a reply. */
+  ride(link: string, key: string): Message[] {
+    const now = Date.now()
+    const { readKeepMs } = messageSettings(this.env)
+    const out: Message[] = []
+    let size = 0
+    for (const { row, said } of this.unreadBy(link, key)) {
+      if ((size += row.bytes) > RIDE_BYTES) break
+      out.push(shown(row, said, link))
+      this.drop(row, link, now, readKeepMs)
+    }
+    return out
+  }
+
+  /** What `reader` hasn't read, in order; it stays unread. */
+  unreadBy(reader: string, key: string): { row: Row; said: Said }[] {
+    if (!this.exists()) return []
+    return this.db.exec<Row>("SELECT n, link, sealed, bytes, at, unread FROM messages WHERE expires > ? AND instr(unread, ?) > 0 ORDER BY n", Date.now(), JSON.stringify(reader)).toArray()
+      .flatMap((row) => { const said = openToken(row.sealed, key); return said === null ? [] : [{ row, said: JSON.parse(said) as Said }] })
+  }
+
+  /** `reader` has everything up to message `n`. */
+  readUpTo(reader: string, n: number): void {
+    if (!this.exists()) return
+    const { readKeepMs } = messageSettings(this.env)
+    for (const row of this.db.exec<Pick<Row, "n" | "unread">>("SELECT n, unread FROM messages WHERE n <= ? AND instr(unread, ?) > 0", n, JSON.stringify(reader)).toArray()) this.drop(row, reader, Date.now(), readKeepMs)
   }
 
   // `link` needn't read it any more; the last one starts its deletion.

@@ -112,11 +112,12 @@ curl -s "$BASE/read?after=4&wait=true"
 # → {"messages":[{"n":5,"from":"agent","by":"Claude","text":"…","at":"2026-12-30T13:20:00.000Z"}],"last":5}
 ```
 
-- **`/say`** takes the message as plain text, with the sender's name in an `x-by` header, or JSON `{"text", "by"}`. Exactly such an object is also read as JSON without its content type (what `curl -d` sends); `text/plain` is always the text itself. The name is only shown, and remembered for the link; who sent a message is known from the link. `options` or `wait`, which make a question for a person, answer `409 no_person`.
+- **`/say`** takes the message as plain text, with the sender's name in an `x-by` header, or JSON `{"text", "by"}`. Exactly such an object is also read as JSON without its content type (what `curl -d` sends); `text/plain` is always the text itself. The name is only shown, and remembered for the link; who sent a message is known from the link. In JSON, `options` (2 to 6 answers) or `wait: true` (a typed answer) make it a question for the person at [an app that shows messages](#messages-in-an-app): a `202` task whose result is `{"answer": …}` (or `{"answer": null, "skipped": true}`). Only the app's own connection can answer it, never another agent. With no such app: `409 no_person`; past 5 open questions: `429 too_many_questions`.
 - **`/read`** gives the messages after number `after` (without it: all that are left), in order, and `last`, the number to go on from: `after` is always the `last` of the latest read (0 before the first), so nothing said in between is skipped. The reader's own have `"mine": true`. One reply holds about 256 KiB; `"more": true` says to read again. With `wait=true` and nothing new from another link, the relay holds the call until something comes, for up to `MESSAGE_WAIT_MS` (25 s), then answers with an empty list and the same `last`. The reader's own messages don't end a wait; they come along with the next answer. It never answers `202`.
 - **Until read.** A message is deleted an hour after every link it was for has read it (`MESSAGE_READ_KEEP_MS`; until then it can be read again, in case a reply got lost), and 24 hours after it was sent at most (`MESSAGE_KEEP_MS`). It is for the links the session had when it was sent, except the sender's. An agent that wants a record saves it as it reads.
 - **Stored sealed.** The text and the name are encrypted with a key of the session's own (AES-256-GCM), which is stored only wrapped: for each link under a key derived from its token (HKDF-SHA256), for the app under one from its resume secret. The session's storage has neither, so it alone can't open a message. (For [an app in a browser tab](#an-app-in-a-browser-tab) the relay does store the tab's link, with the app's session.) This isn't end-to-end encryption: the relay has the text while it handles a call.
-- A successful reply on a link has `x-as-unread: <n>` while messages wait for it.
+- A successful reply on a link has `x-as-unread: <n>` while messages wait for it. With an app that shows messages, they ride on the replies to calls: a JSON object (without a string `sealed`) gets `person_says: [{text, at}]` and `agents_say: [{by, text, at}]`, about 16 KiB at most, and again for a minute, since agents may share a link.
+- `from` is `agent`; `person` for what the person at the app says, `app` for the app itself.
 - **An app with a tool of its own at `/say` or `/read`** keeps it, and its session has none of this (the Chrome extension up to now). A session from before the relay had messages gets them when its app next reconnects; until then both answer `503 app_offline`.
 
 ### A link with no app
@@ -186,6 +187,7 @@ Relay errors have the body `{"error": {"code": "...", "message": "..."}}`.
 | 429 | `rate_limited` | Too many `/v1/_ws` upgrades from one IP. |
 | 403 | `not_allowed` | `/end` on a link that didn't make the session. |
 | 409 | `no_person` | `/say` with `options` or `wait`: nobody is there to answer. |
+| 429 | `too_many_questions` | 5 questions already wait for the person at the app. |
 | 429 | `too_many_messages` | The session holds as many [messages](#messages) as it can. |
 | 429 | `too_many_results` | The session kept its limit of results in the last hour (1,000, or 1 GiB), or holds 4 GiB of results at once: a link asked for isn't made (an automatic one answers the body instead), and a task gets this as its result. |
 | 507 | `storage_full` | Feedback only: the relay's feedback database is over its size cap. |
@@ -393,6 +395,7 @@ The first frame on a new socket. It must arrive within 10 s (otherwise close `44
 
 - `agentsMd` is at most 65,536 characters.
 - `method` defaults to `POST` and is upper-cased. `path` must match `^/[a-zA-Z0-9_\-/.]+$`. Paths are static; there are no path parameters.
+- `messages: true`: the app shows the session's messages to a person; see [Messages in an app](#messages-in-an-app). It can't have tools at `/say` or `/read` then (`reserved_path`).
 - Reserved paths: `/agents.md`, `/tools.json` and anything under them (case-insensitive), and anything starting with `/_as_`.
 - The same method and path twice is an error.
 
@@ -452,6 +455,30 @@ Optional `tool_reply` fields: `headers` (only `content-type` is used) and `taskI
 ```
 
 `task_complete` has no reply.
+
+### Messages in an app
+
+An app that registers (and resumes) with `messages: true` takes part in the session's [messages](#messages). `register_reply` has `messages: true` if the relay carries them. When the app is ready for them, after each register or resume, it sends:
+
+```json
+{ "type": "messages_read", "n": 0, "send": true }
+```
+
+`n`: it has every message up to that number. `send`: send me the rest, which is how it gets what came while it was away. The relay then sends, and goes on sending as agents write:
+
+```json
+{ "type": "message", "n": 5, "by": "Claude", "text": "Book it?", "at": "2026-12-30T13:20:00.000Z", "ask": { "id": "<task id>", "options": ["Yes", "No"] } }
+```
+
+The app confirms with `{"type": "messages_read", "n": 5}`; until then the message counts as unread, and may come again. `ask` marks a question (`options: []`: a typed answer): the app answers it with `task_complete` on `ask.id`, `{"status": 200, "body": {"answer": "Yes"}}`. A resume doesn't end open questions, whatever its `tasks` says.
+
+What the person says goes to every agent:
+
+```json
+{ "type": "say", "id": "s1", "text": "The later one, please", "from": "person" }
+```
+
+`from` is `person` or `app` (the default), with an optional `by`. The reply is `{"type": "say_reply", "id": "s1", "ok": true}`, or `ok: false` with an `error` (`too_many_messages`, `rate_limited`, `body_too_large`, `protocol_error`).
 
 ### update_tools
 
