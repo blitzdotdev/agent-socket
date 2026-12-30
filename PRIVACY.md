@@ -17,7 +17,7 @@ When the user starts a session, the following data may flow from the user's brow
 - What the user writes to the AI from the tab: answers to its questions and messages, typed in the popup or tapped in the bar. The relay keeps an answer like the result of a long-running call, and a message, like those the AI writes to the user, until it is read (see "Stored results" and "Messages" under "How long data is retained").
 - The output of JavaScript the AI runs via the `/eval` tool, scoped to the connected tab.
 
-This data is sent only in response to tool calls that arrive on the session URL, which works until the session ends. When a tab connects, the relay also gets the site's host (for example `github.com`) and the list of tools, so the AI knows what it is working with. If the tab moves to a site the user hasn't allowed, the AI is told that site's host, and after a page it opened redirected there, the address and title, but not the content.
+This data is sent only in response to tool calls that arrive on the session URL, which works until the session ends, except what the user writes, which goes to the relay when they send it. When a tab connects, the relay also gets the site's host (for example `github.com`) and the list of tools, so the AI knows what it is working with. If the tab moves to a site the user hasn't allowed, the AI is told that site's host, and after a page it opened redirected there, the address and title, but not the content.
 
 A connected page can contain personal, financial, health or sign-in information. The extension doesn't look for it, but if the AI reads it, it passes through the relay to the AI like the rest of the page.
 

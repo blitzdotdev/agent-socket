@@ -28,9 +28,12 @@ function addToThread(talk, entry) {
     if ((chars += e.text?.length ?? 0) > THREAD_CHARS) break
     kept.add(e)
   }
-  // What the person wrote stays until the relay has it, however much came after it.
-  talk.thread = all.filter((e) => kept.has(e) || waiting(e))
+  talk.thread = all.filter((e) => kept.has(e) || pending(talk, e))
 }
+// Stays, however much came after it: what the person wrote until the relay has it, and a question until it is answered.
+const pending = (talk, e) => waiting(e) || (!!e.ask && talk.asks.some((a) => a.id === e.ask))
+/** What the popup shows: the newest, and whatever is pending. */
+export const shownThread = (talk) => talk.thread.filter((e, i, all) => i >= all.length - 60 || pending(talk, e))
 
 /** Whether the relay's message `n` is new here: it may send one again after a reconnect. */
 export function firstSeen(talk, n) {
@@ -82,28 +85,33 @@ export function personSays(talk, text, now) {
   addToThread(talk, { from: "you", id, text: t, at: now })
   return talk.thread.at(-1)
 }
-const waiting = (e) => e.from === "you" && !!e.id && e.n === undefined
+const waiting = (e) => e.from === "you" && !!e.id && e.n === undefined && !e.failed
 /** The person's oldest message the relay doesn't have yet. */
 export const nextWaiting = (talk) => talk.thread.find(waiting) ?? null
 /** The relay has message `id`, as number `n`. */
 export function relayHas(talk, id, n, now) {
   const e = talk.thread.find((x) => x.id === id)
-  if (e) e.n = n
+  if (e) e.n = n ?? null  // null: a relay that doesn't tell the number
   hasHeard(talk, talk.heard, now)
 }
-/** Takes back message `id`, which the relay refused. */
+/** The relay won't ever take message `id`: it stays on show, with why. */
+export function wontSend(talk, id, why) {
+  const e = talk.thread.find((x) => x.id === id)
+  if (e) e.failed = why
+}
+/** Takes back message `id`: the person still has it as a draft. */
 export const takeBack = (talk, id) => { talk.thread = talk.thread.filter((e) => e.id !== id) }
 /** An agent has read message `n`, and so those before it. */
 export function hasHeard(talk, n, now) {
   talk.heard = Math.max(talk.heard, n)
-  for (const e of talk.thread) if (e.id && e.n <= talk.heard) e.sent ??= now
+  for (const e of talk.thread) if (e.id && e.n != null && e.n <= talk.heard) e.sent ??= now
 }
 /** What the person sent last, a message or an answer (`to`: the question's text). */
 export function lastOf(talk) {
   const e = talk.thread.findLast((x) => x.from === "you" && !x.skipped)
   if (!e) return null
   const q = e.answers && talk.thread.find((x) => x.ask === e.answers)
-  return { text: e.text, at: e.at, ...(e.answers ? { to: q?.text ?? "" } : { sent: e.sent, waiting: waiting(e) }) }
+  return { text: e.text, at: e.at, ...(e.answers ? { to: q?.text ?? "" } : { sent: e.sent, waiting: waiting(e), failed: e.failed }) }
 }
 
 /** The person's reply to question `id`: an option's index, typed text, or neither (skipped). → the task's body, or null. */

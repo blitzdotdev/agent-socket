@@ -3,7 +3,7 @@
 
 import test from "node:test"
 import assert from "node:assert/strict"
-import { THREAD_CHARS, THREAD_KEEP, aiAsks, aiSays, answer, cleanOptions, cleanText, firstSeen, hasHeard, lastOf, newTalk, nextWaiting, openTasks, personSays, plainText, relayHas, takeBack } from "../lib/talk.js"
+import { THREAD_CHARS, THREAD_KEEP, aiAsks, aiSays, answer, cleanOptions, cleanText, firstSeen, hasHeard, lastOf, newTalk, nextWaiting, openTasks, personSays, plainText, relayHas, shownThread, takeBack, wontSend } from "../lib/talk.js"
 
 test("questions: options, typed answers, skipping", () => {
   const t = newTalk()
@@ -49,6 +49,13 @@ test("what the person writes waits for the relay, in order, then for an agent to
   const d = personSays(t, "Refused", 6000)
   takeBack(t, d.id)
   assert.equal(lastOf(t).text, "Quick")
+  const h = personSays(t, "No number", 6500)
+  relayHas(t, h.id, undefined, 6501)
+  assert.deepEqual([nextWaiting(t), h.sent], [null, undefined], "a relay that doesn't tell the number has it too")
+  const f = personSays(t, "Too long", 7000), g = personSays(t, "After it", 7001)
+  wontSend(t, f.id, "why")
+  assert.equal(nextWaiting(t), g, "one that can't be sent doesn't hold up the next")
+  assert.equal(t.thread.includes(f), true)
 })
 
 test("a new session keeps what the person wrote and the old one never sent", () => {
@@ -116,4 +123,14 @@ test("thread: keeps the newest, by number and by size, and whatever still waits 
   assert.deepEqual(t.thread.map((e) => e.text[0]), ["a", "b"])
   aiSays(t, "c".repeat(THREAD_CHARS + 1), null, 3)
   assert.deepEqual(t.thread.map((e) => e.text[0]), ["c"], "the newest stays, however long")
+  // An open question, whole, until it is answered.
+  const long = `Delete these? ${"file ".repeat(100)}`
+  t.asks.push({ id: "q", text: long, options: [], by: null, at: 4 })
+  aiAsks(t, "q", long, null, [], 4)
+  for (let i = 0; i < 6; i++) aiSays(t, "d".repeat(60_000), null, 5)
+  for (let i = 0; i < 70; i++) aiSays(t, "e", null, 6)
+  assert.deepEqual([shownThread(t)[0].text, shownThread(t).length], [long, 61])
+  answer(t, "q", { text: "No" }, 7)
+  for (let i = 0; i < 100; i++) aiSays(t, "f", null, 8)
+  assert.equal(t.thread.some((e) => e.ask === "q"), false)
 })

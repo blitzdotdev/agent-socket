@@ -216,13 +216,15 @@ export const BASE_TOOL_PATHS = new Set([
   "/registry_search", "/registry_get", "/registry_submit",
 ])
 
+const MESSAGE_MAX_BYTES = 64 * 1024  // the relay's, for what the other agents get
+
 // savePendingProfile({ host, notes, tools }): stores an AI-saved profile for
 // the user to Keep or Discard (background.js); resolves to a refusal response
 // instead if the session may not save for that host. Site lock (optional):
 // pinTab(tabId) → injection target for the tab's current document, or throws
 // an error with the 403 `response`; navRefusal(url) → that response for a
 // /navigate target outside the allowed sites, or null. sessionInfo() → extra
-// /page_info fields. notify(text, name | null, { options } | null, tell) shows a message or question as a system notification and in the bar → the reply; tell(text, { by }) gives it to the other agents.
+// /page_info fields. notify(text, name | null, { options } | null, tell) shows a message or question as a system notification and in the bar → the reply; tell(text) gives it to the other agents.
 export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusal, sessionInfo, notify, popOut }) {
   const target = pageTarget(getTabId, pinTab)
   return [
@@ -840,7 +842,10 @@ export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusa
         if (!text) return bad("expected { text: string }")
         const { options, error } = cleanOptions(args.options)
         if (error) return bad(error)
-        return notify(text, cleanName(args.by), options.length || args.wait === true ? { options } : null, ctx.say)
+        if (new TextEncoder().encode(text).byteLength > MESSAGE_MAX_BYTES) return { status: 413, body: { error: { code: "body_too_large", message: "A message is at most 64 KiB. Keep a notification short, and /say the rest." } } }
+        // The name as given: the relay tells agents that share a link apart by it.
+        const tell = (t) => ctx.say(t, typeof args.by === "string" ? { by: args.by } : {})
+        return notify(text, cleanName(args.by), options.length || args.wait === true ? { options } : null, tell)
       },
     }]),
 

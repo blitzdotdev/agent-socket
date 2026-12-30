@@ -2129,6 +2129,7 @@ async function main() {
       await waitFor(async () => !(await notes()).some((n) => n.includes(`|${id}|`)))
       if (!(await notes()).some((n) => n.startsWith(`as|${key}|-|`))) throw new Error("the message's notification went with the answer")
       if ((await callAt(base, "/notify", {})).status !== 400) throw new Error("no text taken")
+      if ((await callAt(base, "/notify", { text: "é".repeat(40_000) })).status !== 413) throw new Error("a huge text taken")
     })
 
     await step("/notify: a tab closed while the worker was stopped takes its notifications with it", async () => {
@@ -2211,6 +2212,32 @@ async function main() {
       await waitFor(async () => !!(await snapOf(tabA)).talk.last.sent)
       const all = (await (await fetch(`${base}/read`)).json()).messages.filter((m) => m.text === "Written offline")
       if (all.length !== 1 || all[0].from !== "person") throw new Error(JSON.stringify(all))
+    })
+
+    await step("the relay refuses for now: typed just then, the person is told; written offline, it stays and waits", async () => {
+      const page = await browser.newPage()
+      await page.goto(`${testUrl}?too-many`, { waitUntil: "load" })
+      const id = await tabIdOf(page)
+      await sendToSW(popupPage, { type: "connect", tabId: id })
+      const write = (text) => sendToSW(popupPage, { type: "person_say", tabId: id, text })
+      let refused
+      for (let i = 0; i < 61 && !refused; i++) { const r = await write(`m${i}`); if (!r.ok) refused = r }
+      if (!/messages a minute/.test(refused?.error)) throw new Error(JSON.stringify(refused))
+      const texts = async () => (await snapOf(id)).talk.thread.map((e) => e.text)
+      if ((await texts()).includes("m60")) throw new Error("the refused one is both a draft and in the thread")
+      relay.pause()
+      try {
+        await fetch(`${RELAY_BASE}/_debug/kill-ws/${(await snapOf(id)).sessionId}`, { method: "POST", signal: AbortSignal.timeout(300) }).catch(() => {})
+      } finally { relay.resume() }
+      await waitFor(async () => (await snapOf(id)).status.status !== "connected")
+      if (!(await write("Written offline")).ok) throw new Error("not taken while offline")
+      await waitFor(async () => (await snapOf(id)).events.some((e) => e.type === "message_refused" && e.at > Date.now() - 5000) && (await snapOf(id)).status.status === "connected", 15000)
+      const { last } = (await snapOf(id)).talk
+      if (last.text !== "Written offline" || !last.waiting) throw new Error(JSON.stringify(last))
+      if (process.env.SLOW) await waitFor(async () => !(await snapOf(id)).talk.last.waiting, 90_000)
+      await sendToSW(popupPage, { type: "disconnect", tabId: id })
+      await page.close()
+      await testPage.bringToFront()
     })
 
     await step("two agents given the same link, and the person: each hears the others; a long message is whole on the Messages page", async () => {

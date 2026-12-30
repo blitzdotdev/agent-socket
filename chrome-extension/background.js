@@ -22,7 +22,7 @@ import { createActivityStore, describeCall, eventSummary, levelOf, parseArgs, re
 import { MESSAGE_SENDERS, SNAPSHOT_VERSION, senderAllowed, senderKind } from "./lib/messages.js"
 import { closedFrames, frameList, takeFrame, withFrame } from "./lib/frames.js"
 import { cleanName, cleanNote, noteShows, takeNote, withNote } from "./lib/notes.js"
-import { ANSWERS_KEPT, ASKS_MAX, aiAsks, aiSays, answer, firstSeen, hasHeard, lastOf, newTalk, nextWaiting, openTasks, personSays, plainText, relayHas, takeBack } from "./lib/talk.js"
+import { ANSWERS_KEPT, ASKS_MAX, aiAsks, aiSays, answer, firstSeen, hasHeard, lastOf, newTalk, nextWaiting, openTasks, personSays, plainText, relayHas, shownThread, takeBack, wontSend } from "./lib/talk.js"
 import { pageForbidsCode } from "./lib/page-code.js"
 import { notificationId, notificationLive, parseNotificationId, sessionKey, sessionOfNotification } from "./lib/notify-ids.js"
 import { STORE } from "./lib/target.js"
@@ -56,6 +56,7 @@ function newTabSession(tabId) {
     note: null,            // { text, by, at, stays }: what an AI last said it is doing, and its name or null (lib/notes.js)
     talk: newTalk(),       // the conversation, and open questions (lib/talk.js)
     sending: null,         // sendWaiting's run, while it gives the relay what the person wrote
+    sendLater: null,       // the timer of its next try, after the relay didn't take one
     toolName: null,        // the tool of that call, for the pill ("last: click 2m ago")
     // Set when the link changed after the user already had one (the relay
     // refused a resume, so the SDK opened a new session with a new link):
@@ -440,25 +441,36 @@ function addQuestion(ts, id, text, by, options, at) {
   redrawPill(ts)
 }
 
-// Gives the relay what the person wrote, in order: now, or once the session is back.
+// Gives the relay what the person wrote, in order: now, or once the session is
+// back. Rejects when the relay refuses one; what it may take later stays.
+const LATER = new Set(["rate_limited", "too_many_messages"])
+const RETRY_MS = 60_000
 function sendWaiting(ts) {
   ts.sending ??= (async () => {
     for (let e; ts.session?.connected && live(ts) && (e = nextWaiting(ts.talk));) {
       const talk = ts.talk
       try {
-        const { n } = await ts.session.say(e.text)
+        // Its id makes a second try safe: the relay may have it although its reply got lost.
+        const { n } = await ts.session.say(e.text, { once: e.id })
         relayHas(talk, e.id, n, Date.now())
       } catch (err) {
-        // Without a code the connection dropped: it goes after the reconnect.
-        if (!err?.code) return
-        takeBack(talk, e.id)
+        // Without a code the connection dropped (it goes after the reconnect), or there was no answer.
+        if (!err?.code) return void sendSoon(ts)
         logEvent("message_refused", { code: err.code, tab: ts.tabId })
-        throw new Error(err.code === "unsupported" ? "the relay in Settings is too old to carry messages" : err.message)
+        const why = err.code === "unsupported" ? "the relay in Settings is too old to carry messages" : err.message
+        if (LATER.has(err.code)) sendSoon(ts)
+        else wontSend(talk, e.id, why)
+        throw new Error(why)
       } finally { await saveSession(ts) }
     }
   })().finally(() => { ts.sending = null })
   return ts.sending
 }
+function sendSoon(ts) {
+  clearTimeout(ts.sendLater)
+  ts.sendLater = setTimeout(() => sendInBackground(ts), RETRY_MS)
+}
+const sendInBackground = (ts) => void sendWaiting(ts).catch(() => {})  // the Messages page says what wasn't sent
 
 // /notify: what /say does, and a system notification. The tool is the
 // extension's own, as only it can show one, so it also passes the message on
@@ -468,7 +480,7 @@ const notifyOn = (ts) => async (text, by, question, tell) => {
   if (!tab) return { status: 409, body: { error: { code: "tab_gone", message: "The tab is closed." } } }
   if (!(await notificationsOn())) return { status: 409, body: { error: { code: "notifications_off", message: "The person hasn't turned on notifications in the extension (Settings → Let the AI send notifications). Use /say, or write in the chat." } } }
   if (question && ts.talk.asks.length >= ASKS_MAX) return { status: 429, body: { error: { code: "too_many_questions", message: `${ASKS_MAX} questions are already waiting for the person.` } } }
-  void tell(text, by ? { by } : {}).catch((e) => console.warn("[as-ext] the other agents didn't get a notification's text:", e?.message ?? e))
+  void tell(text).catch((e) => console.warn("[as-ext] the other agents didn't get a notification's text:", e?.message ?? e))
   const id = question ? `say_${crypto.randomUUID()}` : null
   if (question) addQuestion(ts, id, text, by, question.options, Date.now())
   else {
@@ -1136,7 +1148,7 @@ async function doConnect(ts, saved) {
         logEvent("resumed", { sessionId, tab: ts.tabId })
         ts.status = { status: "connected", sessionId }
         void saveSession(ts)
-        sendWaiting(ts).catch(() => {})
+        sendInBackground(ts)
       },
       onMessage: (m) => agentSaid(ts, m),
       onHeard: (n) => {
@@ -1172,7 +1184,7 @@ async function doConnect(ts, saved) {
         noteSessionId(ts, sessionId)
         ts.status = { status: "connected", sessionId }
         await saveSession(ts)
-        sendWaiting(ts).catch(() => {})
+        sendInBackground(ts)
       },
       resume,
     })
@@ -1233,7 +1245,7 @@ async function doConnect(ts, saved) {
   await saveSession(ts)
   ts.status = { status: "connected", sessionId: ts.session.sessionId }
   await showIndicator(ts)
-  sendWaiting(ts).catch(() => {})
+  sendInBackground(ts)
   if (siteAnswer) applyLateRegistry(ts, registry, siteAnswer)
   // A Keep or delete, or the tab moving to another site, while we were
   // connecting: pick it up (no-op otherwise).
@@ -1321,7 +1333,7 @@ async function snapshot(tabId) {
     navAsk: navAskOf(ts),
     // In a window of its own (Pop out), and not since moved back, or into another window with tabs, by hand.
     popped: !!(ts?.popped && tab && tab.windowId !== ts.popped.fromWindow && await aloneInWindow(tab)),
-    talk: ts ? { note: noteOf(ts), ask: askOf(ts), last: lastOf(ts.talk), openAsks: ts.talk.asks.map((a) => a.id), thread: ts.talk.thread.slice(-60) } : null,
+    talk: ts ? { note: noteOf(ts), ask: askOf(ts), last: lastOf(ts.talk), openAsks: ts.talk.asks.map((a) => a.id), thread: shownThread(ts.talk) } : null,
     others,
     max: MAX_SESSIONS,
     // This tab's connection events (and the worker's own).
@@ -1449,7 +1461,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const e = personSays(ts.talk, msg.text, Date.now())
         if (!e) throw new Error("nothing to send")
         await saveSession(ts)
-        await sendWaiting(ts)  // refused: the person sees why, and keeps the draft
+        try { await sendWaiting(ts) } catch (err) {
+          // Refused: the person sees why and keeps the draft, so this one doesn't also wait here.
+          if (e.n === undefined) {
+            takeBack(ts.talk, e.id)
+            await saveSession(ts)
+            throw err
+          }
+        }
         void logPersonSaid(ts, e.text)
         sendResponse({ ok: true })
       } else if (msg?.type === "remove_origin") {
