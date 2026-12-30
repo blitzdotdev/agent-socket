@@ -485,8 +485,7 @@ class SessionImpl {
         for (const w of waiters)
             err ? w.reject(err) : w.resolve();
     }
-    // In order, one at a time; read once the app's handler is done with it. One whose handler fails comes again after a
-    // reconnect.
+    // In order, one at a time; read once the app's handler is done with it.
     _takeMessage({ n, by, text, at, ask }) {
         const session = this._sessionId;
         this._messageChain = this._messageChain.then(async () => {
@@ -497,7 +496,6 @@ class SessionImpl {
             }
             catch (e) {
                 console.error("[agent-socket] onMessage failed:", e);
-                return;
             }
             if (session !== this._sessionId)
                 return;
