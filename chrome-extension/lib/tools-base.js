@@ -867,7 +867,7 @@ export function buildBaseTools({ getTabId, savePendingProfile, pinTab, navRefusa
     // Safari has no windows to move a tab into.
     ...(SAFARI ? [] : [{
       path: "/pop_out",
-      description: "Move this tab into its own small window at the edge of the screen, without reloading, so the page keeps running (rendering, timers, video) while the person uses other tabs. For long work in the page; you may do it on your own when `on_screen` is false and the person is away. `width` and `height` size the window (the page's viewport changes with it). `{\"back\": true}` puts the tab back where it was. The person can do both from the extension. Result: { popped, window: { width, height } }.",
+      description: "Move this tab into its own small window at the edge of the screen, without reloading. There it is its window's front tab, so the person switching tabs elsewhere doesn't pause it (rendering, timers, video), as long as part of that window stays in sight: a window that is fully covered or minimized can still be slowed; ask the person to keep a corner of it visible. For long work in the page; you may do it on your own when `on_screen` is false and the person is away. `width` and `height` size the window (the page's viewport changes with it). `{\"back\": true}` puts the tab back where it was. The person can do both from the extension. Result: { popped, window: { width, height } }.",
       input_schema: {
         type: "object",
         properties: {
