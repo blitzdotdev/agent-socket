@@ -563,7 +563,7 @@ export class SessionServer extends Server<Env> {
     let sender = APP_READER
     if (msg.call === undefined) said.from = msg.from === "person" ? "person" : "app"
     else {
-      const link = typeof msg.call === "string" ? this.pending.get(msg.call)?.linkId : undefined
+      const link = typeof msg.call === "string" ? this.linkOfCall(msg.call) : undefined
       const known = link === undefined ? undefined : this.tokens.get(link)
       if (!known) return refuse("protocol_error", "call must be a tool call this app hasn't answered yet")
       sender = link!
@@ -592,7 +592,7 @@ export class SessionServer extends Server<Env> {
     const riding = this.messages!.ride(linkId, key)
     this.rearm()
     const person = riding.filter((m) => m.from === "person").map((m) => ({ text: m.text, at: m.at }))
-    const others = riding.filter((m) => m.from !== "person").map((m) => ({ by: m.by, text: m.text, at: m.at }))
+    const others = riding.filter((m) => m.from !== "person").map((m) => ({ by: m.by, ...(m.your_link ? { your_link: true } : {}), text: m.text, at: m.at }))
     const left = this.messages!.unread(linkId)
     const added = JSON.stringify({ ...(person.length ? { person_says: person } : {}), ...(others.length ? { agents_say: others } : {}), ...(left ? { unread_messages: left } : {}) }).slice(1, -1)
     if (!added) return new Response(text, rest)
@@ -710,7 +710,7 @@ export class SessionServer extends Server<Env> {
         // Nothing from others yet: the worker waits, then asks again.
         return json({ messages: [], last: after }, req.headers.has(READ_AGAIN_HEADER) ? undefined : { [READ_WAIT_HEADER]: new URLSearchParams({ link: linkId, after: String(after) }).toString() })
       }
-      const got = messages.read(linkId, after, key, this.ownOf(linkId))
+      const got = messages.read(linkId, after, key, !!link.shared)
       if (got.messages.length) this.rearm()
       return json(got)
     }
@@ -1092,6 +1092,12 @@ export class SessionServer extends Server<Env> {
     const taskId = generateVerifier()
     this.results().exec("INSERT INTO results (id, task, call, link, expires, link_id) VALUES (?, 1, ?, ?, ?, ?)", taskId, callId, link ? 1 : 0, Date.now() + this.resultKeepMs(), linkId)
     return taskPending(taskId, { "x-as-task": taskId, ...(preferred ? { "preference-applied": "respond-async" } : {}) })
+  }
+
+  // The link a call came on, until the app has answered it; a slow one is a relay-made task by now.
+  private linkOfCall(callId: string): string | undefined {
+    return this.pending.get(callId)?.linkId
+      ?? this.results().exec<{ link_id: string | null }>("SELECT link_id FROM results WHERE call = ? AND status IS NULL", callId).toArray()[0]?.link_id ?? undefined
   }
 
   // A tool_reply to a call that became a relay-made task.

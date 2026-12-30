@@ -285,6 +285,7 @@ async function heardAndPassedOn(a) {
   const { session, got, heard, link } = await app([
     { path: "/info", description: "an object", handler: () => ({ ok: true }) },
     { path: "/notify", description: "passes on what its agent says", handler: async (ctx) => { late = ctx; return { said: (await ctx.say(JSON.parse(ctx.body).text, { by: JSON.parse(ctx.body).by })).n } } },
+    { path: "/slow", description: "says something after the relay made it a task", handler: async (ctx) => { await sleep(500); return { said: (await ctx.say("slowly", { by: "Claude" })).n } } },
   ])
   const [A, B] = [await link(), await link()]
   const n1 = (await session.say("first")).n, n2 = (await session.say("second")).n
@@ -292,11 +293,13 @@ async function heardAndPassedOn(a) {
   await sleep(200)
   a.equal(heard, [], "nobody has read it yet")
   await A.call("/info")
-  await until(() => heard.length === 2, "what rode on a reply was heard")
+  await until(() => heard.length === 1, "what rode on a reply was heard")
   await A.call("/info")
   await B.get("/read")
-  await until(() => heard.length === 4, "the other agent's reading")
-  a.equal(heard, [1, 2, 1, 2], "the app hears once per agent that a message was read, riding or by /read")
+  await until(() => heard.length === 2, "the other agent's reading")
+  a.equal(heard, [2, 2], "the app hears up to where each agent has read, riding or by /read")
+  await (await link()).get("/read")
+  await until(() => heard.length === 3, "a link made later reads them too")
 
   const notify = (l, body) => fetch(`${l.base}/notify`, { method: "POST", body: JSON.stringify(body) }).then((r) => r.json())
   const r = await notify(A, { text: "All done", by: "Claude" })
@@ -308,9 +311,13 @@ async function heardAndPassedOn(a) {
   await notify(A, { text: "no name given" })
   a.equal((await B.get("/read?after=4")).json.messages[0].by, "Codex", "without a name, the one its agent gave last")
   a.equal(got.map((m) => m.text), ["named"], "the app isn't sent what it passed on")
+  const slow = await fetch(`${A.base}/slow`, { method: "POST", body: "{}", headers: { prefer: "respond-async" } })
+  const { taskId } = await slow.json()
+  await until(async () => (await A.get(`/_as_tasks/${taskId}`)).status === 200, "the slow call")
+  a.ok(slow.status === 202 && (await A.get(`/_as_tasks/${taskId}`)).json.said === 6, "also from a call that is a task by now")
   a.equal(await late.say("too late").then(() => "taken", (e) => e.code), "protocol_error", "not once the call is answered")
   await sleep(200)
-  a.equal(heard.length, 4, "the app doesn't hear about messages that aren't its own")
+  a.equal(heard.length, 3, "the app doesn't hear about messages that aren't its own")
   session.close()
 }
 
@@ -324,9 +331,9 @@ async function oneLinkForTwo(a) {
   await sleep(300)
   await L.say("Then I'll take the footer", "Codex")
   const got = (await waiting).json.messages
-  a.equal(got.map((m) => [m.by, m.text, m.mine]), [["Codex", "Then I'll take the footer", undefined]], "a second name on it: the first agent's wait ends with what the second said")
+  a.equal(got.map((m) => [m.by, m.text, m.mine, m.your_link]), [["Codex", "Then I'll take the footer", undefined, true]], "a second name on it: the first agent's wait ends with what the second said")
   await L.say("Good", "Claude")
-  a.equal((await L.call("/info")).json.agents_say?.map((m) => m.by), ["Claude"], "…and what is said on the link comes with its replies")
+  a.equal((await L.call("/info")).json.agents_say?.map((m) => [m.by, m.your_link]), [["Claude", true]], "…and what is said on the link comes with its replies")
   a.equal((await other.get("/read")).json.messages.map((m) => m.text), ["I'll take the header", "Then I'll take the footer", "Good"], "an agent on its own link has them all, once")
   session.close()
 }

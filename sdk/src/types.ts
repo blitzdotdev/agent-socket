@@ -130,7 +130,7 @@ export interface ConnectOptions {
   onMessage?: (message: AgentMessage) => void | Promise<void>
   /**
    * An agent has read message `n`, one `session.say()` sent; so it has those before it. Called for each agent that
-   * reads it. Not called for what was read while the app was away.
+   * reads it, perhaps more than once. Not called for what was read while the app was away.
    */
   onHeard?: (n: number) => void
   /**

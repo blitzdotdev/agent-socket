@@ -208,7 +208,7 @@ export interface MessagesReadFrame { type: "messages_read"; n: number; send?: bo
 export interface SayFrame { type: "say"; id: string; text: string; from?: "person" | "app"; by?: string; call?: string }
 export interface SayReplyFrame { type: "say_reply"; id: string; ok: boolean; /** The message's number. */ n?: number; error?: { code: string; message?: string } }
 
-// Relay → app: an agent has read message `n`, one the app sent with `say`. Each agent's reading says so once.
+// Relay → app: an agent has read message `n`, one the app sent with `say`, and so those before it. It may come again.
 export interface HeardFrame { type: "heard"; n: number }
 
 export interface EndReplyFrame {
