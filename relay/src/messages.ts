@@ -213,15 +213,21 @@ export class Messages {
   constructor(private readonly db: SqlStorage, private readonly env: Env) {}
 
   private exists(): boolean {
-    return this.ready ||= this.db.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'messages'").toArray().length > 0
+    if (!this.ready && this.db.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'messages'").toArray().length) this.addRides()
+    return this.ready
+  }
+
+  // On its own: messages may have been stored before there were rides.
+  private addRides(): void {
+    this.db.exec("CREATE TABLE IF NOT EXISTS rides (link TEXT NOT NULL, n INTEGER NOT NULL, until INTEGER NOT NULL, PRIMARY KEY (link, n)) WITHOUT ROWID")
+    this.ready = true
   }
 
   private sql(): SqlStorage {
     if (!this.exists()) {
       // sealed last: counting what a link hasn't read then doesn't read past the texts. AUTOINCREMENT: a number is never given twice, also after the newest message was deleted.
       this.db.exec("CREATE TABLE messages (n INTEGER PRIMARY KEY AUTOINCREMENT, link TEXT NOT NULL, bytes INTEGER NOT NULL, at INTEGER NOT NULL, unread TEXT NOT NULL, expires INTEGER NOT NULL, sealed TEXT NOT NULL)")
-      this.db.exec("CREATE TABLE rides (link TEXT NOT NULL, n INTEGER NOT NULL, until INTEGER NOT NULL, PRIMARY KEY (link, n)) WITHOUT ROWID")
-      this.ready = true
+      this.addRides()
     }
     return this.db
   }
@@ -292,7 +298,7 @@ export class Messages {
     }
     for (const { n } of again) {
       const row = this.db.exec<Row>("SELECT n, link, sealed, bytes, at, unread FROM messages WHERE n = ?", n).toArray()[0]
-      const said = row && size + row.bytes <= RIDE_BYTES ? openToken(row.sealed, key) : null
+      const said = row && (!out.length || size + row.bytes <= RIDE_BYTES) ? openToken(row.sealed, key) : null
       if (!said) continue
       size += row!.bytes
       out.push(shown(row!, JSON.parse(said) as Said, link))

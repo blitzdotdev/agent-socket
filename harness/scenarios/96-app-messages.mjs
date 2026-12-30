@@ -9,8 +9,12 @@
 //   - what everyone, the app included, has read is deleted;
 //   - such an app can't have its own /say or /read; an app without messages: true gets no frames and can't say.
 
+import { mkdtempSync, readdirSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { connect } from "@agent-socket/sdk"
 import { Assert } from "../lib/assert.mjs"
+import { bootRelay } from "../lib/boot.mjs"
 import { RELAY_HTTP, debugState, evict, killWs, needsDebug, openRawWs, until } from "../lib/relay.mjs"
 
 const KEEP = Number(process.env.MESSAGE_READ_KEEP_MS)
@@ -39,7 +43,7 @@ export default async function () {
   const skip = await needsDebug()
   if (skip) return skip
   const a = new Assert("96-app-messages")
-  await Promise.all([talking(a), questions(a), refused(a), order(a), riding(a), restarted(a)])
+  await Promise.all([talking(a), questions(a), refused(a), order(a), riding(a), restarted(a), olderStore(a)])
   await away(a)
 }
 
@@ -164,7 +168,38 @@ async function riding(a) {
   const rpc = await fetch(`${RELAY_HTTP}/mcp`, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "call", arguments: { link: `${A.base}/agents.md`, path: "/native" } } }) })
   const content = (await rpc.json()).result.content.map((c) => c.text)
   a.ok(content[0].endsWith("native") && content.some((t) => t.includes('"person_says"') && t.includes("over MCP")), "over MCP it comes too when the app answers in MCP's own shape", { content: content.map((t) => t.slice(0, 80)) })
+  const L = await link()
+  await session.say(big)
+  await L.call("/empty")
+  a.ok((await L.call("/empty")).json.person_says?.[0].text === big, "a long one rides again too")
   session.close()
+}
+
+// Messages stored by a relay from before there were rides (that table is taken away between two boots).
+async function olderStore(a) {
+  const state = mkdtempSync(join(tmpdir(), "as-harness-state-"))
+  const vars = { DEBUG: "1", SESSIONS_PER_IP_DAY: "0", LIVE_SESSIONS_PER_IP: "0", LINK_CALLS_PER_SEC: "0", GLOBAL_SESSIONS_PER_MIN: "0", GLOBAL_CALLS_PER_MIN: "0" }
+  let relay = await bootRelay({ vars, state })
+  try {
+    const made = await (await fetch(`${relay.url}/v1/link`, { method: "POST" })).json()
+    const at = (link) => agent(new URL(link).pathname.replace(/\/agents\.md$/, "").replace(/^/, relay.url))
+    await at(made.link).say("from before")
+    await relay.stop()
+    const { DatabaseSync } = await import("node:sqlite")
+    let dropped = 0
+    for (const f of readdirSync(state, { recursive: true }).filter((f) => f.endsWith(".sqlite"))) {
+      const db = new DatabaseSync(join(state, f))
+      if (db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'rides'").get()) { db.exec("DROP TABLE rides"); dropped++ }
+      db.close()
+    }
+    relay = await bootRelay({ vars, state })
+    const read = await at(made.invite).get("/read")
+    const say = await at(made.invite).say("and after")
+    a.ok(dropped === 1 && read.json?.messages?.[0].text === "from before" && say.status === 200, "messages an older relay stored are read, and the session goes on", { dropped, read: read.status, say: say.status })
+  } finally {
+    await relay.stop()
+    rmSync(state, { recursive: true, force: true })
+  }
 }
 
 // An app that starts anew with its saved session.
