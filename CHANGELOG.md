@@ -3,8 +3,13 @@
 ## Unreleased
 
 - **Extension, iPhone and iPad**: a bar the person dragged to the top no longer goes out of sight when the keyboard opens (iOS scrolls the visible part down): it stays inside what can be seen, the AI's message and a question's answers included, and goes back to its place when the keyboard closes.
+
+## 0.9.0
+
+Chrome/Safari extension 0.11.0. SDK `@agent-socket/sdk` 0.4.0 and shell `@agent-socket/shell` 0.2.1 unchanged.
+
 - **Extension, on updating**: as with earlier versions, a tab connected before the update needs a new link: Chrome's update reloads the extension and its background worker, so the old link answers `503 app_offline` until the user connects the tab again and gives the AI the new link.
-- **Extension (Chrome)**: **Pop out**: `/pop_out` and a popup row move the connected tab into its own small window at the screen edge, without reloading, so it keeps running behind other windows; `{"back": true}` or **Put back** returns it.
+- **Extension (Chrome)**: **Pop out**: `/pop_out` and a popup row move the connected tab into its own small window, without reloading: there it is its window's front tab, so switching tabs in the other window no longer pauses it (keep part of its window in sight: a window that is fully covered or minimized can still be slowed); `{"back": true}` or **Put back** returns it.
 - **Extension (Chrome)**: `/notify`, like `/say` plus a system notification (click: the tab comes forward; two options: buttons that answer). Off until the person turns on "Let the AI send notifications" in Settings (an optional permission); until then it answers 409 `notifications_off`.
 - **Extension**: Chrome no longer unloads (discards) the tab the AI is working in to save memory; the tab is back to normal when the session ends. The tab's agents.md tells the AI to ask the person to bring the tab forward when the work needs the page on screen and `on_screen` is false.
 - **Extension bar**: its status light is now the Agent Socket mark (the socket with its two holes), still in the state's colour.
