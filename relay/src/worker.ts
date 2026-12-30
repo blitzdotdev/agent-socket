@@ -260,7 +260,7 @@ async function newLink(req: Request, env: Env, origin: string): Promise<Response
     const t = await res.json() as { link: string; invite: string }
     const at = (token: string) => `${origin}/v1/t/${token}/agents.md`
     const invite = at(t.invite)
-    return Response.json({ link: at(t.link), invite, paste: pasteText(invite), next: "`link` is yours: say what you want to talk about there (GET it for how). Give your user `paste`, to paste into the other agent. Then wait for the answer." },
+    return Response.json({ link: at(t.link), invite, paste: pasteText(invite), next: "`link` is yours: say what you want to talk about there (GET it for how). Give your user `paste`, to paste into the other agent. Then wait for the answer. If your user only sees the text once your turn ends, end it, and read the answer when they are back." },
       { headers: { "cache-control": "no-store", "x-content-type-options": "nosniff" } })
   }
   return errorResponse("internal_error", "couldn't make a link; try again", 500)

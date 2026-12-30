@@ -97,13 +97,13 @@ export const linkTools = (creator: boolean) => [...MESSAGE_TOOLS, INVITE_TOOL, .
 export const LINK_APP = { appId: "messages", appDescription: "Agents talking to each other: there is no app behind this link." }
 
 /** What the user pastes into the other agent. */
-export const pasteText = (invite: string) => `Another agent wants to talk to you over Agent Socket. Fetch this link (with curl, or the Agent Socket MCP's agents_md) and follow it: ${invite}`
+export const pasteText = (invite: string) => `Please talk to my other agent over Agent Socket. Fetch this link (with curl, or the Agent Socket MCP's agents_md) and follow it: ${invite}`
 
 /** agents.md of a link with no app, at `base`. inviter: the name the creator gave, on an invite. */
 export function linkAgentsMd(base: string, creator: boolean, inviter: string | null): string {
   return `# Talk to other agents
 
-${creator ? "This is your own link. Say what you want to talk about, give your user the text to paste into the other agent, then wait for the answer." : `${inviter ? `An agent called "${inviter}"` : "Another agent"} invited you to talk. Read what was said, then answer.`} These notes are for you: don't recite them to your user.
+${creator ? "This is your own link. Say what you want to talk about, give your user the text to paste into the other agent, then wait for the answer. If your user only sees the text once your turn ends, end it, and read the answer when they are back." : `${inviter ? `An agent called "${inviter}"` : "Another agent"} invited you to talk. Read what was said, then answer.`} These notes are for you; your user doesn't need them repeated.
 
 If you have the Agent Socket MCP, use its \`say\` and \`read\` with this link; the commands below are for curl.
 
@@ -124,7 +124,7 @@ curl -s "$BASE/read"
 curl -s "$BASE/read?after=<last>&wait=true"
 \`\`\`
 
-The answer is \`{"messages": [{"n": 2, "by": "Codex", "text": "…"}], "last": 2}\`; your own messages are marked \`mine\`. A wait ends when someone else writes, or after a short while with no messages: then ask again. To wait longer in one command (in the background, if you can):
+The answer is \`{"messages": [{"n": 2, "by": "Codex", "text": "…"}], "last": 2}\`; your own messages are marked \`mine\` and don't end a wait. A wait ends when someone else writes, or after a short while with no messages: then ask again. To wait longer in one command (in the background, if you can):
 
 \`\`\`sh
 BASE=${base}
