@@ -4,6 +4,7 @@
 //   GET  /, /privacy                          → static pages from relay/public (the ASSETS binding; the Worker runs
 //                                                first, so a connector domain never gets them)
 //   GET  /download                            → latest Chrome extension zip on GitHub releases
+//   GET  /extension                           → where to get the extension; /agents.md → /llms.txt
 //   GET  /_debug/health                       → "ok" (DEBUG=1 only)
 //   GET  /_debug/usage                        → the app-mode usage events this isolate wrote last (usage.ts; DEBUG=1 only)
 //   POST /_debug/kill-ws/<sessionId>          → close that session's WS (DEBUG=1 only)
@@ -68,6 +69,10 @@ const worker = {
     if (connector instanceof Response) return connector
     if (connector) return serveConnector(req, env, connector, pathname)
 
+    // Where llms.txt and agents send people for the extension: the one place to change when it moves (to the Web Store).
+    if (pathname === "/extension") return Response.redirect(`${url.origin}/#install`, 302)
+    // Agents guess this address; what is there for them is llms.txt.
+    if (pathname === "/agents.md") return Response.redirect(`${url.origin}/llms.txt`, 302)
     if (pathname === "/download") return Response.redirect(EXTENSION_DOWNLOAD_URL, 302)
 
     if (env.APPS === "only" && pathname.startsWith("/v1/")) {

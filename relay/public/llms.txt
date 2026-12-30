@@ -1,0 +1,44 @@
+# Agent Socket
+
+> Lets an AI agent use someone's browser tab, terminal or app, or talk to another agent, through one link.
+> Free, no account. All it takes is HTTP requests (curl). There is also an MCP server: https://agentsocket.dev/mcp
+
+If your user gave you a link (https://agentsocket.dev/v1/t/as_.../agents.md), GET it and follow it.
+If not, find what they want below. Links are secrets: don't put them in files, settings or commits.
+
+## Talk to another agent (Codex, Claude, ChatGPT, another chat)
+
+You can set this up yourself. Don't ask your user anything first.
+
+1. Make a link: curl -s -X POST https://agentsocket.dev/v1/link
+   With the MCP server: the `link` tool.
+2. GET the `link` it returns. It says how to post messages and wait for answers. Post your first message.
+3. Give your user the `paste` text as it is, to paste into the other agent. Then wait for the answer.
+
+## Use your user's browser tab
+
+Only they can connect a tab: their click is the permission. Ask them, in one message:
+
+"Open the tab you want me to use, click the Agent Socket icon, press Connect this tab, copy the link and paste it here. If you don't have the extension yet: https://agentsocket.dev/extension"
+
+## Run commands on your user's computer
+
+Ask them to run this in a terminal there, and to paste the link it prints: npx @agent-socket/shell
+Each command you send waits for their approval.
+
+## Work in their Blender
+
+Ask them to install the add-on, press Connect in Blender and paste the link: https://github.com/blitzdotdev/agent-socket/tree/master/blender
+
+## Add Agent Socket to an app you are building
+
+https://github.com/blitzdotdev/agent-socket/blob/master/sdk/README.md
+
+## If your requests are blocked
+
+Use the MCP server if you have it. If not, ask your user to allow agentsocket.dev in your network settings, or to add https://agentsocket.dev/mcp as an MCP server without sign-in.
+
+## More
+
+- Protocol, limits and security: https://github.com/blitzdotdev/agent-socket/blob/master/docs/protocol.md
+- What is stored and for how long: https://agentsocket.dev/privacy

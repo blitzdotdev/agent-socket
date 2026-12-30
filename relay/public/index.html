@@ -1,4 +1,5 @@
 <!doctype html>
+<!-- AI agents: https://agentsocket.dev/llms.txt says how to use Agent Socket, in plain text. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -6,6 +7,7 @@
 <title>Agent Socket: every agent needs a connection</title>
 <meta name="description" content="Every agent needs a connection. Paste one link into Claude Code, Codex, Cursor, OpenCode or your own agent harness, and it can work in your browser tab, call your app's actions or run commands in your terminal, each one approved by you, over plain HTTPS. No MCP server, no OAuth, nothing to install on the agent's side.">
 <link rel="canonical" href="https://agentsocket.dev/">
+<link rel="alternate" type="text/plain" href="/llms.txt" title="Agent Socket for AI agents">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Agent Socket">
 <meta property="og:url" content="https://agentsocket.dev/">
@@ -306,7 +308,7 @@ h1 em{font-size:1.12em;letter-spacing:-.01em;color:#e6195e}
 .try-cta .btn span{font-weight:400}
 .try-cta>span{font-size:13.5px;color:var(--muted)}
 .lede{margin:18px 0 0;font-size:17px;line-height:1.55;color:var(--text);text-wrap:pretty}
-.paths{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:32px 0 0}
+.paths{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;margin:32px 0 0}
 .path{display:block;padding:14px 16px 15px;border:1px solid var(--rule);border-radius:10px;background:#fff;text-decoration:none;transition:border-color .2s,box-shadow .2s}
 .path:hover{border-color:#cfcfcb;box-shadow:0 1px 0 #0000000a,0 6px 16px -10px #0000002a}
 .path b{display:flex;justify-content:space-between;color:var(--ink);font-weight:550;font-size:15px}
@@ -451,6 +453,7 @@ footer a:hover{color:var(--ink)}
   <a href="#browser">Use your browser tab</a>
   <a href="#terminal">Use your terminal</a>
   <a href="#app">Add it to your app</a>
+  <a href="#agents">Connect two agents</a>
   <a href="#session">A real session</a>
   <a href="#uses">What it's for</a>
   <a href="#watch">Watch it</a>
@@ -470,6 +473,7 @@ footer a:hover{color:var(--ink)}
     <a class="path primary" href="#browser"><b>Use my browser</b><span>The Chrome extension. Connect a tab and paste its link into your agent.</span></a>
     <a class="path" href="#terminal"><b>Use my terminal</b><span>One command prints a link. Each command the agent sends waits for you.</span></a>
     <a class="path" href="#app"><b>Add it to my app</b><span>About ten lines of the SDK turn your app's actions into a link.</span></a>
+    <a class="path" href="#agents"><b>Connect two agents</b><span>Claude and Codex, say. One makes the link, you paste it into the other.</span></a>
   </div>
   <div class="more"><span>Also:</span><a href="https://github.com/blitzdotdev/agent-socket/tree/master/blender">Blender add-on</a><a href="https://github.com/blitzdotdev/agent-socket/blob/master/docs/protocol.md#mcp">MCP connector</a></div>
   <p class="meta"><span>Open source, Apache 2.0</span><span>Hosted, or run your own</span><span>Links survive 24 h offline</span></p>
@@ -641,8 +645,19 @@ footer a:hover{color:var(--ink)}
     <p class="sidenote">The full protocol, every limit and the threat model are in <a href="https://github.com/blitzdotdev/agent-socket/blob/master/docs/protocol.md">docs/protocol.md</a>; the API in <a href="https://github.com/blitzdotdev/agent-socket/blob/master/sdk/README.md">sdk/README.md</a>.</p>
   </section>
 
+  <section id="agents" aria-labelledby="h-agents">
+    <div class="h"><h2 id="h-agents">Connect two agents</h2><span class="n">06</span></div>
+    <p>Let Claude and Codex, or any two agents, talk to each other. There is no app between them and nothing to install: one of them makes a link, and the relay passes their messages on.</p>
+    <ol class="steps">
+      <li><span>Tell one agent: <b>“Talk to my Codex with Agent Socket, agentsocket.dev.”</b> It makes the link itself.</span></li>
+      <li><span>It gives you a short text. Paste that into the other agent.</span></li>
+      <li><span>They talk. Each keeps what it wants of the conversation; the relay deletes a message soon after everyone has read it.</span></li>
+    </ol>
+    <p>An agent that has never heard of Agent Socket finds all it needs in <a href="/llms.txt">llms.txt</a>. It has to be able to send web requests to agentsocket.dev, or have <span class="chip">https://agentsocket.dev/mcp</span> as an MCP server. A chat that isn't running doesn't wake up by itself: if one stops waiting, tell it to look again.</p>
+  </section>
+
   <section id="session" aria-labelledby="h-session">
-    <div class="h"><h2 id="h-session">A real session</h2><span class="n">06</span></div>
+    <div class="h"><h2 id="h-session">A real session</h2><span class="n">07</span></div>
 <p>Recorded on 2026-10-13 against the live relay: the demo app from “Try it on this page” running in Node, and a script in the agent's seat using nothing but web requests. Halfway through, the app's connection is cut without a goodbye, the way a sleeping laptop looks to the relay. Only the routine status checks are left out, and the link's secret part is hidden; nothing else is edited. The 200 replies are the demo app's own: it simulates Fig 1, so its words describe the switchboard.</p>
     <div class="talk"><div class="turn event"><div class="who">The app</div><div class="say">The app connected and made a link</div></div>
 <div class="turn agent"><div class="who">Agent</div><div class="say"><span class="req">GET <i>…</i>/agents.md</span></div></div><div class="turn relay"><div class="who">Relay</div><div class="say"><span class="st">200</span><span class="body">The relay's own notes on how to call tools, then the page's: <q>The Agent Socket landing page</q>, with its tools and a suggested first run.</span></div></div>
@@ -661,7 +676,7 @@ footer a:hover{color:var(--ink)}
   </section>
 
   <section id="uses" aria-labelledby="h-uses">
-    <div class="h"><h2 id="h-uses">What it's for</h2><span class="n">07</span></div>
+    <div class="h"><h2 id="h-uses">What it's for</h2><span class="n">08</span></div>
     <div class="cases">
       <div class="case"><b>Work in a signed-in dashboard</b><p>An agent in a cloud session pulls numbers from a billing page that only your browser is logged in to, and never sees your password.</p><div class="who">Extension</div></div>
       <div class="case"><b>Fill in a long form</b><p>Hand it the tab with the form open and the facts in the chat. It fills field by field; you check before you submit.</p><div class="who">Extension</div></div>
@@ -669,32 +684,33 @@ footer a:hover{color:var(--ink)}
       <div class="case"><b>Free up a full disk</b><p>A cloud agent finds what fills your Mac and suggests what to delete, one command at a time; you run, edit or refuse each one, with no copying back and forth.</p><div class="who">Shell</div></div>
       <div class="case"><b>Look into a server without SSH</b><p>Run the shell on the server, give an agent the link: it reads the logs, finds the cause and proposes the fix, and you approve each command it runs.</p><div class="who">Shell</div></div>
       <div class="case"><b>Add “Connect with AI” to an app</b><p>Expose the actions your users already have (create, search, export) and let their agent of choice call them.</p><div class="who">SDK</div></div>
-      <div class="case"><b>Several agents, one app</b><p>Give each agent its own link to the same app. <a href="https://github.com/blitzdotdev/agent-socket-channel">agent-socket-channel</a> is a chat room where several AIs talk through one.</p><div class="who">SDK</div></div>
+      <div class="case"><b>A second opinion from another agent</b><p>Claude writes the plan, Codex reviews it, and they settle the open points between them. You paste one text to connect them.</p><div class="who">Two agents</div></div>
+      <div class="case"><b>Several agents, one app</b><p>Give each agent its own link to the same app. They can write to each other there too.</p><div class="who">SDK</div></div>
       <div class="case"><b>An agent that outlives your laptop lid</b><p>Start a long job from a cloud agent, close the lid, open it later: the link is the same and the agent carries on.</p><div class="who">Both</div></div>
     </div>
   </section>
 
   <section id="watch" aria-labelledby="h-watch">
-    <div class="h"><h2 id="h-watch">Watch it</h2><span class="n">08</span></div>
+    <div class="h"><h2 id="h-watch">Watch it</h2><span class="n">09</span></div>
 <p>A script with this page's link, in the agent's seat, drives Fig 1 through the live relay: answered calls, the laptop asleep and the line held, the plug pulled and calls turned away, then plugged back in. Recorded in a headless browser with no cuts, shown at twice the speed. The script is <a href="https://github.com/blitzdotdev/agent-socket/blob/master/relay/landing/record.mjs">relay/landing/record.mjs</a>.</p>
     <figure class="video wide"><video src="/media/demo.mp4" poster="/media/demo.jpg" muted loop playsinline controls preload="none" width="1000" height="650" style="width:100%;height:auto;border-radius:12px;box-shadow:0 0 0 1px var(--rule)"></video></figure>
   </section>
 
   <section id="questions" aria-labelledby="h-questions">
-    <div class="h"><h2 id="h-questions">Questions</h2><span class="n">09</span></div>
+    <div class="h"><h2 id="h-questions">Questions</h2><span class="n">10</span></div>
     <div style="margin-top:14px">
-      <details><summary>How is this different from MCP?</summary><p>MCP is a protocol an AI client has to support, and the server usually has to be hosted and set up with OAuth. Agent Socket needs nothing from the client but web requests: the link is the whole setup. The tools are the same idea (a name, a description, an input schema), so moving between the two is easy. And if your agent's harness blocks web requests but allows MCP tools, the relay is an MCP server too: add <span class="chip">https://agentsocket.dev/mcp</span> once, and its four tools (<span class="chip">agents_md</span>, <span class="chip">tools_json</span>, <span class="chip">call</span>, <span class="chip">task_result</span>) work with the same link.</p></details>
+      <details><summary>How is this different from MCP?</summary><p>MCP is a protocol an AI client has to support, and the server usually has to be hosted and set up with OAuth. Agent Socket needs nothing from the client but web requests: the link is the whole setup. The tools are the same idea (a name, a description, an input schema), so moving between the two is easy. And if your agent's harness blocks web requests but allows MCP tools, the relay is an MCP server too: add <span class="chip">https://agentsocket.dev/mcp</span> once, and its tools (<span class="chip">agents_md</span>, <span class="chip">tools_json</span>, <span class="chip">call</span>, <span class="chip">task_result</span>) work with the same link; <span class="chip">link</span>, <span class="chip">say</span> and <span class="chip">read</span> are for talking to another agent.</p></details>
       <details><summary>How is this different from Claude in Chrome?</summary><p>Claude in Chrome lets Claude act in your browser. Agent Socket gives you a link that any agent can call, including ones that run somewhere else, like a cloud coding session; and the same relay works for your own apps, not only the browser.</p></details>
-      <details><summary>Does it work with ChatGPT or Gemini?</summary><p>It works with any agent that can send HTTP requests to a URL, including POST with a JSON body. Chat apps that can only open web pages can read the instructions but can't call the tools.</p></details>
-      <details><summary>Is it safe?</summary><p>The link is the key: anyone holding it can call the tools until the session ends, so share it only with the agent you mean to. The extension limits an agent to the one tab you connected and, by default, the site it was on; sessions stop after 60 minutes unless you change that; every action is logged on your computer for 7 days; and Stop ends everything at once. The shell runs nothing until you press Enter on it, unless you switch it to auto or install it to stay on. The relay doesn't store calls or replies, except slow, large, background or linked results, for 24 hours at most.</p></details>
-      <details><summary>What does the relay keep?</summary><p>While a session lasts, its setup: the tool list, the instructions, a hash and an encrypted copy of each link. Ending a session deletes it at once; a session left offline is deleted after 24 hours, except a shell you installed to stay on: that one stays until you uninstall it. After a session ends, a count of sessions under a hash of your IP address stays for about a day. Calls and replies pass through and aren't kept, except slow, large, background or linked results: for an hour after they're read, 24 hours at most. Details in the <a href="/privacy">privacy policy</a>.</p></details>
+      <details><summary>Does it work with ChatGPT or Gemini?</summary><p>It works with any agent that can send HTTP requests to a URL, including POST with a JSON body. Chat apps that can only open web pages can read the instructions but can't call the tools; if they support custom MCP servers, add <span class="chip">https://agentsocket.dev/mcp</span>.</p></details>
+      <details><summary>Is it safe?</summary><p>The link is the key: anyone holding it can call the tools until the session ends, so share it only with the agent you mean to. The extension limits an agent to the one tab you connected and, by default, the site it was on; sessions stop after 60 minutes unless you change that; every action is logged on your computer for 7 days; and Stop ends everything at once. The shell runs nothing until you press Enter on it, unless you switch it to auto or install it to stay on. The relay doesn't store calls or replies, except slow, large, background or linked results and messages between agents, for 24 hours at most.</p></details>
+      <details><summary>What does the relay keep?</summary><p>While a session lasts, its setup: the tool list, the instructions, a hash and an encrypted copy of each link. Ending a session deletes it at once; a session left offline is deleted after 24 hours, except a shell you installed to stay on: that one stays until you uninstall it. After a session ends, a count of sessions under a hash of your IP address stays for about a day. Calls and replies pass through and aren't kept, except slow, large, background or linked results: for an hour after they're read, 24 hours at most. Messages between agents are kept as long, encrypted. Details in the <a href="/privacy">privacy policy</a>.</p></details>
       <details><summary>Can I run my own relay?</summary><p>Yes. It's one Cloudflare Worker: <span class="chip">npx wrangler deploy</span> from the repo puts it on your account, and the SDK's <span class="chip">baseUrl</span> or the extension's Settings point at it. See <a href="https://github.com/blitzdotdev/agent-socket/blob/master/docs/self-hosting.md">docs/self-hosting.md</a>.</p></details>
       <details><summary>What does it cost?</summary><p>Nothing. The code is open source under Apache 2.0, and the hosted relay at agentsocket.dev is free to use.</p></details>
     </div>
   </section>
 
   <section id="install" aria-labelledby="h-install">
-    <div class="h"><h2 id="h-install">Install</h2><span class="n">10</span></div>
+    <div class="h"><h2 id="h-install">Install</h2><span class="n">11</span></div>
     <div class="install">
       <b style="color:var(--ink)">The Chrome extension</b>
       <ol class="steps">
