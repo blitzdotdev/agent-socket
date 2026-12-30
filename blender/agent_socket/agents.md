@@ -23,7 +23,7 @@ You are working in their file, so:
 - `POST $BASE/render` `{"kind": "viewport" | "final", "max_size": 512}`: `viewport` is the 3D view rendered fast; `final` renders through the scene camera with the scene's engine, scaled down so the long side is at most `max_size`. A final render freezes Blender while it runs, so keep it small; a slow one answers `202` with a task.
 - `POST $BASE/python` `{"code": "...", "why": "..."}`: run a script once the user approves it. You can also send the code as a `text/plain` body with the reason in an `x-why` header.
 
-`/python` answers within about 25 s. If the person hasn't decided by then, or the script is still running, you get `202 {"taskId": "…"}`. Poll `GET $BASE/_as_tasks/<taskId>` every couple of seconds: it answers `202` until the result is ready, then gives the result once. People take a while to read a script; keep polling.
+If the person hasn't decided after a while, or the script is still running, `/python` answers `202 {"taskId": "…"}`. Poll `GET $BASE/_as_tasks/<taskId>` every couple of seconds: it answers `202` until the result is ready, then gives the result. People take a while to read a script; keep polling.
 
 The `/python` result is JSON:
 

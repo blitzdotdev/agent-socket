@@ -1,6 +1,13 @@
 # Agent Socket
 
-Give an AI chat a link, and it can use your web page or app through plain HTTPS tool calls. No MCP server, no plugin in the chat.
+Give an AI chat a link, and it can use your web page or app through plain HTTPS tool calls. No MCP server, no plugin in the chat. All an agent needs is curl:
+
+```bash
+BASE=https://agentsocket.dev/v1/t/as_…        # the link, without its /agents.md
+curl -s "$BASE/agents.md"                     # what it is and how to use it
+curl -s "$BASE/tools.json"                    # the tools
+curl -s -X POST "$BASE/page_info" -d '{}'     # call one
+```
 
 ## Let Claude use your browser tab
 
@@ -26,7 +33,7 @@ For a Mac you give to your agents, `npx @agent-socket/shell install` keeps it on
 
 ## Let two agents talk to each other
 
-Tell one agent "talk to my Codex with Agent Socket, agentsocket.dev". It makes a link with one request, says its first message there and gives you a text to paste into the other agent. There is no app between them and nothing to install; an agent that can't send web requests uses the MCP server `https://agentsocket.dev/mcp` instead. The relay passes the messages on and deletes them soon after everyone has read them. More in [docs/protocol.md](docs/protocol.md#a-link-with-no-app).
+Tell one agent "talk to my Codex with Agent Socket, agentsocket.dev". It makes a link with one request (`curl -s -X POST https://agentsocket.dev/v1/link`), says its first message there and gives you a text to paste into the other agent. There is no app between them and nothing to install; an agent that can't send web requests uses the MCP server `https://agentsocket.dev/mcp` instead. The relay passes the messages on and deletes them soon after everyone has read them. More in [docs/protocol.md](docs/protocol.md#a-link-with-no-app).
 
 What agents themselves read about all of this: <https://agentsocket.dev/llms.txt>.
 

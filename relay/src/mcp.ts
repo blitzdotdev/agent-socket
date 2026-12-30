@@ -28,6 +28,7 @@
 // `task_result` below, on LINK_ORIGIN, and so do those calls' MCP tasks.
 
 import type { Env } from "./types"
+import { resultReadKeepMs } from "./app-manifest"
 import { type Content, type Json, type McpServer, mcpContent, pullImages, RELAY_HOSTS, type Rpc, TASKS_EXT, UI_EXT, UI_MIME, declaresUi, offersTasks, openTaskId, rpcError, rpcResult, sealTaskId, serveMcp, taskKey, taskShape } from "./mcp-core"
 import { APP_EVENT, TASK_EVENT, type EventTarget, type EventType, type EventsFailure, answerEvents, busyPoll, failure, linkEventsReply } from "./events"
 import { type AppDoor, type LinkCall, appDoor, isAppRequest } from "./apps"
@@ -128,7 +129,7 @@ const TOOLS = [
   {
     name: "task_result",
     title: "Get the result of a running Agent Socket call",
-    description: "Poll a call that answered 202 with a task id. Answers 202 again while it is still running; the finished result stays readable for an hour after the first read.",
+    description: "Poll a call that answered 202 with a task id. Answers 202 again while it is still running; the finished result stays readable for a while after the first read.",
     inputSchema: { type: "object", properties: { link: linkProp, task_id: { type: "string" } }, required: ["link", "task_id"], additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: true },
   },
@@ -208,7 +209,7 @@ export async function handleMcp(req: Request, forward: Forward, env: Env, connec
     answer: async (m) => {
       if (apps?.owns(m)) return apps.answer(m, declaresUi(req, m), tools)
       if (appsOff && isAppRequest(m)) return rpcError(m.id ?? null, -32603, appsOff)
-      return answer(m, tools, origin, linkAt, forward, key, links, client, connector && { connector, env })
+      return answer(m, tools, origin, linkAt, forward, key, links, client, resultReadKeepMs(env), connector && { connector, env })
     },
     events: (m) => {
       const ui = !!apps && declaresUi(req, m)
@@ -223,7 +224,7 @@ export async function handleMcp(req: Request, forward: Forward, env: Env, connec
 
 // tools: the link tools this relay serves (none with APPS=only). linkAt: where a link task's polls go (this host, or a
 // connector domain's LINK_ORIGIN; null: none).
-async function answer(m: Rpc, tools: readonly { name: string }[], origin: URL, linkAt: URL | null, forward: Forward, key: CryptoKey | null, links: boolean, client: Record<string, string>, at?: ConnectorAt): Promise<object> {
+async function answer(m: Rpc, tools: readonly { name: string }[], origin: URL, linkAt: URL | null, forward: Forward, key: CryptoKey | null, links: boolean, client: Record<string, string>, keepMs: number, at?: ConnectorAt): Promise<object> {
   const id = m.id ?? null
   switch (m.method) {
     case "tools/list":
@@ -251,7 +252,7 @@ async function answer(m: Rpc, tools: readonly { name: string }[], origin: URL, l
       // think it's cancelled while the app may still run it.
       if (m.method === "tasks/cancel") return rpcError(id, -32601, "Agent Socket can't cancel a call in progress: the app decides (the user can refuse or stop it there). The task keeps its status.")
       try {
-        return rpcResult(id, { resultType: "complete", ...await getTask(String(m.params!.taskId), task, linkAt!, forward, links) })
+        return rpcResult(id, { resultType: "complete", ...await getTask(String(m.params!.taskId), task, linkAt!, forward, links, keepMs) })
       } catch (e) {
         if (e instanceof TaskGone) return rpcError(id, -32602, e.message)
         throw e
@@ -269,9 +270,8 @@ async function answer(m: Rpc, tools: readonly { name: string }[], origin: URL, l
 // Its sealed id (mcp-core.ts) carries the link's token, the task id and when
 // it started, so it never shows the token. tasks/get asks /_as_tasks/<id>
 // under the link each time, so a stopped session or a revoked link stops it;
-// a finished result stays readable there for an hour after its first read.
+// a finished result stays readable there for RESULT_READ_KEEP_MS after its first read.
 const TASK_PREFIX = "as2"
-const TASK_READ_KEEP_MS = 3_600_000   // the relay keeps a read result this long
 type TaskRef = { token: string; task: string; created: number }
 // tasks/get ends an MCP task whose app has been offline this long (seconds)
 // with that news as its result: longer than an app's usual reconnect.
@@ -286,17 +286,17 @@ async function openLinkTask(id: Json | undefined, key: CryptoKey): Promise<TaskR
   return { token, task, created }
 }
 
-// A working task lives as long as the session; a finished one about an hour more.
-const linkTaskShape = (taskId: string, ref: TaskRef, status: "working" | "completed", extra: object = {}) =>
-  taskShape(taskId, ref.created, status, status === "working" ? null : Math.max(0, Date.now() - ref.created) + TASK_READ_KEEP_MS, extra)
+// A working task lives as long as the session; a finished one that much longer (keepMs).
+const linkTaskShape = (taskId: string, ref: TaskRef, status: "working" | "completed", extra: object = {}, keepMs = 0) =>
+  taskShape(taskId, ref.created, status, status === "working" ? null : Math.max(0, Date.now() - ref.created) + keepMs, extra)
 
-async function getTask(taskId: string, ref: TaskRef, origin: URL, forward: Forward, links: boolean): Promise<object> {
+async function getTask(taskId: string, ref: TaskRef, origin: URL, forward: Forward, links: boolean, keepMs: number): Promise<object> {
   // The body, not an automatic link: an MCP client may have no way to download (a task asked as a link stays one).
   const res = await forward(new Request(`${origin.origin}/v1/t/${ref.token}/_as_tasks/${ref.task}`, { headers: { prefer: "return=representation" } }))
   // The relay tags its own task answers (x-as-task-state); an app's result can
   // be any status, 202 and 404 included.
   const state = res.headers.get("x-as-task-state")
-  if (state === "unknown") throw new TaskGone(`this task is gone: its result was read over an hour ago, or the session ended and was cleared`)
+  if (state === "unknown") throw new TaskGone(`this task is gone: its result was read a while ago, or the session ended and was cleared`)
   if (state === "pending") {
     const offline = await appOffline(res)
     // A client polls a working task without showing the agent anything, for as
@@ -304,7 +304,7 @@ async function getTask(taskId: string, ref: TaskRef, origin: URL, forward: Forwa
     // agent the state as the task's result, and the relay's task id to poll on.
     if (offline && offline.forS >= OFFLINE_HANDBACK_S) {
       const text = `HTTP 202 — not finished, and the app is offline: this call finishes only if the app reconnects. Tell the user; once the app is back, call task_result with the same link and task_id "${ref.task}" for the result.\n${offline.message}`
-      return linkTaskShape(taskId, ref, "completed", { result: { content: [{ type: "text", text }], isError: false }, statusMessage: "The app is offline; the call isn't finished." })
+      return linkTaskShape(taskId, ref, "completed", { result: { content: [{ type: "text", text }], isError: false }, statusMessage: "The app is offline; the call isn't finished." }, keepMs)
     }
     return linkTaskShape(taskId, ref, "working", { statusMessage: offline?.message ?? "The app is still working on this call (for example, waiting for the user to approve it)." })
   }
@@ -312,7 +312,7 @@ async function getTask(taskId: string, ref: TaskRef, origin: URL, forward: Forwa
   if (state === null && res.status === 429) return linkTaskShape(taskId, ref, "working", { statusMessage: "Polling too fast for this link; the call may still be running." })
   // Anything else is the outcome: the app's result, or why there is none (a
   // revoked link, an ended session) as an error result.
-  return linkTaskShape(taskId, ref, "completed", { result: await toResult(res, undefined, links), statusMessage: "The app finished this call." })
+  return linkTaskShape(taskId, ref, "completed", { result: await toResult(res, undefined, links), statusMessage: "The app finished this call." }, keepMs)
 }
 
 async function callTool(name: string, args: { [k: string]: Json }, origin: URL, forward: Forward, ctx: { taskKey?: CryptoKey | null; links?: boolean; client?: Record<string, string>; at?: ConnectorAt } = {}): Promise<object> {

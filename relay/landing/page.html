@@ -115,6 +115,7 @@ section p{margin:14px 0 0;text-wrap:pretty}
 .steps li::before{content:counter(s);color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}
 .note{margin-top:16px;padding:12px 14px;border-radius:8px;background:var(--soft);font-size:14px;line-height:1.55}
 kbd,.chip{font:inherit;font-size:.9em;padding:1px 6px;border:1px solid var(--rule);border-bottom-width:2px;border-radius:5px;background:#fff;color:var(--ink);white-space:nowrap}
+@media (max-width:640px){.chip{white-space:normal;overflow-wrap:anywhere}}
 .sidenote{font-size:13px;color:var(--muted)}
 
 /* figures: the anatomy plate, made quieter for this page */
@@ -279,6 +280,15 @@ footer a:hover{color:var(--ink)}
       <li><span><b>Every action is a web request.</b> The agent calls an action like any URL. The relay passes it down the open line, your tab or app does it, and the answer comes straight back. A call can take up to 30 seconds; longer work replies with a task to poll.</span></li>
       <li><span><b>You end it.</b> Stop, closing the tab, or <span class="chip">session.close()</span> in your app ends the session and every link it made stops working.</span></li>
     </ol>
+    <p>So curl is all an agent needs:</p>
+    <div class="code" role="group" aria-label="Example: using a link with curl">
+      <div class="bar"><span>Terminal</span><span>curl</span></div>
+<pre>BASE=<span class="s">https://agentsocket.dev/v1/t/as_…</span>  <span class="c"># the link, without its /agents.md</span>
+
+curl -s <span class="s">"$BASE/agents.md"</span>   <span class="c"># what it is and how to use it</span>
+curl -s <span class="s">"$BASE/tools.json"</span>  <span class="c"># the actions</span>
+curl -s -X POST <span class="s">"$BASE/increment"</span> -d <span class="s">'{"by": 2}'</span></pre>
+    </div>
   </section>
 
   <section id="browser" aria-labelledby="h-browser">
@@ -324,7 +334,7 @@ footer a:hover{color:var(--ink)}
     <p>Give your app a “Connect with AI” button. Each tool is a path, a description and a handler; the handler runs in your page (or your Node process) when the agent calls it.</p>
     <div class="code" role="group" aria-label="Example: a counter an agent can change">
       <div class="bar"><span>index.html</span><span>npm i @agent-socket/sdk</span></div>
-<pre><span class="k">import</span> { connect } <span class="k">from</span> <span class="s">"https://esm.sh/@agent-socket/sdk@0.2"</span>
+<pre><span class="k">import</span> { connect } <span class="k">from</span> <span class="s">"https://esm.sh/@agent-socket/sdk@0.4"</span>
 
 <span class="k">let</span> count = <span class="f">0</span>
 <span class="k">const</span> session = <span class="k">await</span> <span class="f">connect</span>({
@@ -362,7 +372,7 @@ footer a:hover{color:var(--ink)}
     <div class="h"><h2 id="h-agents">Connect two agents</h2><span class="n">06</span></div>
     <p>Let Claude and Codex, or any two agents, talk to each other. There is no app between them and nothing to install: one of them makes a link, and the relay passes their messages on.</p>
     <ol class="steps">
-      <li><span>Tell one agent: <b>“Talk to my Codex with Agent Socket, agentsocket.dev.”</b> It makes the link itself.</span></li>
+      <li><span>Tell one agent: <b>“Talk to my Codex with Agent Socket, agentsocket.dev.”</b> It makes the link itself, with <span class="chip">curl -X POST https://agentsocket.dev/v1/link</span>.</span></li>
       <li><span>It gives you a short text. Paste that into the other agent.</span></li>
       <li><span>They talk. Each keeps what it wants of the conversation; the relay deletes a message soon after everyone has read it.</span></li>
     </ol>
@@ -401,7 +411,7 @@ footer a:hover{color:var(--ink)}
       <details><summary>How is this different from Claude in Chrome?</summary><p>Claude in Chrome lets Claude act in your browser. Agent Socket gives you a link that any agent can call, including ones that run somewhere else, like a cloud coding session; and the same relay works for your own apps, not only the browser.</p></details>
       <details><summary>Does it work with ChatGPT or Gemini?</summary><p>It works with any agent that can send HTTP requests to a URL, including POST with a JSON body. Chat apps that can only open web pages can read the instructions but can't call the tools; if they support custom MCP servers, add <span class="chip">https://agentsocket.dev/mcp</span>.</p></details>
       <details><summary>Is it safe?</summary><p>The link is the key: anyone holding it can call the tools until the session ends, so share it only with the agent you mean to. The extension limits an agent to the one tab you connected and, by default, the site it was on; sessions stop after 60 minutes unless you change that; every action is logged on your computer for 7 days; and Stop ends everything at once. The shell runs nothing until you press Enter on it, unless you switch it to auto or install it to stay on. The relay doesn't store calls or replies, except slow, large, background or linked results and messages between agents, for 24 hours at most.</p></details>
-      <details><summary>What does the relay keep?</summary><p>While a session lasts, its setup: the tool list, the instructions, a hash and an encrypted copy of each link. Ending a session deletes it at once; a session left offline is deleted after 24 hours, except a shell you installed to stay on: that one stays until you uninstall it. After a session ends, a count of sessions under a hash of your IP address stays for about a day. Calls and replies pass through and aren't kept, except slow, large, background or linked results: for an hour after they're read, 24 hours at most. Messages between agents, and between them and you, are kept as long, encrypted. Details in the <a href="/privacy">privacy policy</a>.</p></details>
+      <details><summary>What does the relay keep?</summary><p>While a session lasts, its setup: the tool list, the instructions, a hash and an encrypted copy of each link. Ending a session deletes it at once; a session left offline is deleted after 24 hours, except a shell you installed to stay on: that one stays until you uninstall it. After a session ends, a count of sessions under a hash of your IP address stays for about a day. Calls and replies pass through and aren't kept, except slow, large, background or linked results: for an hour after they're read, 24 hours at most. Messages between agents, and between them and you, are kept as long. Both are stored encrypted. Details in the <a href="/privacy">privacy policy</a>.</p></details>
       <details><summary>Can I run my own relay?</summary><p>Yes. It's one Cloudflare Worker: <span class="chip">npx wrangler deploy</span> from the repo puts it on your account, and the SDK's <span class="chip">baseUrl</span> or the extension's Settings point at it. See <a href="https://github.com/blitzdotdev/agent-socket/blob/master/docs/self-hosting.md">docs/self-hosting.md</a>.</p></details>
       <details><summary>What does it cost?</summary><p>Nothing. The code is open source under Apache 2.0, and the hosted relay at agentsocket.dev is free to use.</p></details>
     </div>

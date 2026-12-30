@@ -35,7 +35,7 @@ import { envNum } from "./app-manifest"
 import type { Env } from "./types"
 import { openToken, sealToken } from "./tokens"
 
-/** Every number of this file, each a var of the relay (README.md); unset = the default. */
+/** What an operator may want to change about messages, each a var of the relay (README.md); unset = the default. */
 export const messageSettings = (env: Env) => ({
   readKeepMs: envNum(env.MESSAGE_READ_KEEP_MS, 3_600_000),
   keepMs: envNum(env.MESSAGE_KEEP_MS, 24 * 3_600_000),
@@ -47,6 +47,7 @@ export const messageSettings = (env: Env) => ({
   // A link with no app: how long it lasts after its last message or read, and if nobody ever says anything.
   linkIdleMs: envNum(env.LINK_IDLE_MS, 7 * 24 * 3_600_000),
   linkUnusedMs: envNum(env.LINK_UNUSED_MS, 3_600_000),
+  linksPerAddressHour: envNum(env.LINKS_PER_ADDRESS_HOUR, 1000),
 })
 
 export const SAY_PATH = "/say"
