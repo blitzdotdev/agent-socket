@@ -430,8 +430,9 @@ const sayOn = (ts) => async (text, by, question, { notify = false } = {}) => {
 }
 
 // /pop_out (and the popup's Pop out / Put back): the tab moves into its own small
-// window at the bottom right of the one it was in, without reloading, so it stays
-// on screen (and keeps running) behind the person's other windows. `ts.popped`
+// window at the bottom right of the one it was in, without reloading: there it is
+// its window's front tab, so switching tabs elsewhere doesn't pause it (a window
+// that is fully covered or minimized can still be slowed). `ts.popped`
 // remembers where it came from.
 const POP_SIZE = { width: 520, height: 420 }
 const aloneInWindow = async (tab) => (await chrome.tabs.query({ windowId: tab.windowId })).length === 1
