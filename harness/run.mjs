@@ -44,6 +44,9 @@ const BOOT_VARS = {
   APP_SESSIONS_PER_ADDRESS_HOUR: "40", APP_EVENTS_PER_MIN: "30", APP_EVENTS_MAX: "10", APP_SESSION_MAX_BYTES: "40000",
   APP_PAGE_ORIGINS: "https://pages.other-host.example",
   EVENTS_STREAM: "1", EVENTS_MAX_STREAMS: "3",
+  // Messages (93): waits and deletion in seconds, limits low enough to reach.
+  MESSAGE_WAIT_MS: "3000", MESSAGE_READ_KEEP_MS: "2500", MESSAGE_KEEP_MS: "9000", MESSAGES_PER_MIN: "12", MESSAGE_BYTES_HELD: "400000",
+  LINK_UNUSED_MS: "4000", LINK_IDLE_MS: "7000", LINKS_PER_ADDRESS_HOUR: "0",
 }
 
 async function bootMainRelay() {

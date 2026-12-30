@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Agent Socket client: call a tool behind a link, wait if it goes async, and
-# save any images it returns as files. Needs curl and python3 (and openssl for
-# --seal). Read it before you run it; it only talks to the link you give it.
+# save any images it returns as files. Needs bash and curl (and openssl for
+# --seal). A shortcut: everything it does is plain HTTP, described in the link's
+# agents.md. Read it before you run it; it only talks to the link you give it.
 #
 #   bash client.sh [--seal <file>] <link> <tool path> [body]
 #
@@ -33,11 +34,31 @@ body=${3:-}
 out=${OUT:-./as-out}
 
 # The body goes to curl as a file, never as an argument: a big one (files for /set_files) is over the system's limit.
-tmp=$(mktemp); req=$(mktemp)
-trap 'rm -f "$tmp" "$req"' EXIT
+# The first string field of that name in the JSON reply: for the relay's own small replies, and "sealed".
+field() { grep -o '"'"$1"'": *"[^"]*"' "$2" | head -n 1 | sed 's/^"[^"]*": *"//; s/"$//' || true; }
+# A response header. The relay's own x-as-… ones tell its "still running" from a tool's own 202.
+header() { awk -v h="$1:" 'tolower($1) == h { sub(/\r$/, "", $2); v = $2 } END { print v }' "$hdr"; }
+# A text file as a JSON string, with its last line's newline if it has one.
+json_string() {
+  local tab cr
+  tab=$(printf '\t'); cr=$(printf '\r')
+  if [ "$(LC_ALL=C tr -d '\011\012\015\040-\377' < "$1" | wc -c)" -gt 0 ]; then
+    echo "$1 has control characters: send it as JSON yourself (@file.json)" >&2; return 1
+  fi
+  printf '"'
+  LC_ALL=C sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e "s/$tab/\\\\t/g" -e "s/$cr/\\\\r/g" "$1" | LC_ALL=C awk 'NR > 1 { printf "\\n" } { printf "%s", $0 }' || return 1
+  if [ -s "$1" ] && [ -z "$(tail -c 1 "$1")" ]; then printf '\\n'; fi
+  printf '"'
+}
+
+tmp=$(mktemp); req=$(mktemp); hdr=$(mktemp)
+trap 'rm -f "$tmp" "$req" "$hdr"' EXIT
+case "$body" in
+  @*) [ -f "${body#@}" ] && [ -r "${body#@}" ] || { echo "can't read ${body#@}" >&2; exit 1; } ;;
+esac
 case "$body" in
   "") printf '{}' > "$req" ;;
-  @*.js) python3 -c 'import json,sys;print(json.dumps({"code":open(sys.argv[1]).read()}))' "${body#@}" > "$req" ;;
+  @*.js) code=$(json_string "${body#@}"); printf '{"code":%s}' "$code" > "$req" ;;
   @*) cat "${body#@}" > "$req" ;;
   *) printf '%s' "$body" > "$req" ;;
 esac
@@ -57,28 +78,31 @@ if [ -n "$seal_out" ]; then
   headers+=(-H "x-as-seal-to: $(openssl pkey -in "$key" -pubout -outform DER | openssl enc -base64 -A)")
 fi
 
-code=$(curl -sS -o "$tmp" -w '%{http_code}' -X "${METHOD:-POST}" "${headers[@]}" --data-binary @"$req" "$base$path")
+code=$(curl -sS -D "$hdr" -o "$tmp" -w '%{http_code}' -X "${METHOD:-POST}" "${headers[@]}" --data-binary @"$req" "$base$path")
 
-# A 202 with a taskId: poll until it answers something else.
-while [ "$code" = "202" ]; do
-  task=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("taskId",""))' "$tmp" 2>/dev/null || true)
-  [ -n "$task" ] || break
-  offline=$(python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));print(d.get("message","") if d.get("app")=="offline" else "")' "$tmp" 2>/dev/null || true)
+# A 202 that started a task: poll until the relay says it is done.
+task=
+[ "$code" != "202" ] || task=$(header x-as-task)
+while [ -n "$task" ]; do
+  offline=
+  [ "$(field app "$tmp")" = "offline" ] && offline=$(field message "$tmp")
   [ -n "$offline" ] && echo "waiting: $offline" >&2
   sleep 2
-  code=$(curl -sS -o "$tmp" -w '%{http_code}' -H 'prefer: images=link' "$base/_as_tasks/$task")
+  code=$(curl -sS -D "$hdr" -o "$tmp" -w '%{http_code}' -H 'prefer: images=link' "$base/_as_tasks/$task")
+  [ "$(header x-as-task-state)" = "pending" ] || break
 done
 
 if [ -n "$seal_out" ]; then
   # Only the sealed value is read; a reply without one is described, not printed.
-  sealed=$(python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));print(d.get("sealed","") if isinstance(d,dict) and isinstance(d.get("sealed"),str) else "")' "$tmp" 2>/dev/null || true)
+  sealed=$(field sealed "$tmp")
   if [ "$code" != "200" ] || [ -z "$sealed" ]; then
-    why=$(python3 -c 'import json,sys;e=json.load(open(sys.argv[1])).get("error");print(str(e.get("code",""))+": "+str(e.get("message","")) if isinstance(e,dict) else "")' "$tmp" 2>/dev/null || true)
+    why=
+    if [ "$code" != "200" ] && grep -q '"error": *{' "$tmp"; then why="$(field code "$tmp"): $(field message "$tmp")"; fi
     echo "HTTP $code: no sealed secret in the reply${why:+ ($why)}" >&2
     exit 1
   fi
   plain=$(mktemp "$(dirname "$seal_out")/.as-seal.XXXXXX")
-  trap 'rm -f "$tmp" "$req" "$plain"' EXIT
+  trap 'rm -f "$tmp" "$req" "$hdr" "$plain"' EXIT
   printf '%s' "$sealed" | openssl enc -d -base64 -A | openssl pkeyutl -decrypt -inkey "$key" -pkeyopt rsa_padding_mode:oaep > "$plain" 2>/dev/null \
     || { echo "couldn't decrypt the sealed reply with $key" >&2; exit 1; }
   chmod 600 "$plain"
@@ -90,25 +114,8 @@ fi
 echo "HTTP $code"
 cat "$tmp"; echo
 
-# Save the image links (…/_as_results/<id>) found in a JSON result, with curl
-# (Cloudflare refuses Python's default HTTP client on agentsocket.dev).
-urls=$(python3 - "$tmp" "$base" <<'PY'
-import json, sys
-path, base = sys.argv[1:3]
-try:
-    data = json.load(open(path))
-except Exception:
-    sys.exit(0)
-def walk(v):
-    if isinstance(v, str) and v.startswith(base + "/_as_results/"):
-        print(v)
-    elif isinstance(v, dict):
-        for x in v.values(): walk(x)
-    elif isinstance(v, list):
-        for x in v: walk(x)
-walk(data)
-PY
-)
+# Save the image links ("<link>/_as_results/<id>") found in the result.
+urls=$(grep -oE '"[^"]*/_as_results/[A-Za-z0-9._-]+"' "$tmp" | tr -d '"' | while read -r u; do case "$u" in "$base/_as_results/"*) echo "$u" ;; esac; done || true)
 [ -n "$urls" ] || exit 0
 mkdir -p "$out"
 i=0

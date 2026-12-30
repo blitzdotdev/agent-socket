@@ -15,6 +15,18 @@ export interface Env {
   // How long a stored result is kept at most, in ms (24 h).
   RESULT_KEEP_MS?: string
   RESULT_BYTES_HELD?: string
+  // Messages on a session (messages.ts); unset = the default, and for the last three 0 = no limit.
+  MESSAGE_READ_KEEP_MS?: string    // how long a message is kept once everyone has read it (1 h)
+  MESSAGE_KEEP_MS?: string         // … and at most, read or not (24 h)
+  MESSAGE_WAIT_MS?: string         // how long GET /read?wait=true waits for a message (25000)
+  MESSAGE_MAX_BYTES?: string       // one message's text (65536)
+  MESSAGES_HELD?: string           // messages a session holds at once (500)
+  MESSAGE_BYTES_HELD?: string      // … and their text in all (4 MiB)
+  MESSAGES_PER_MIN?: string        // messages a minute on one link (60)
+  // Links with no app (POST /v1/link).
+  LINK_IDLE_MS?: string            // one ends this long after its last message or read (7 days)
+  LINK_UNUSED_MS?: string          // … or this long after it was made, if nobody said anything (1 h)
+  LINKS_PER_ADDRESS_HOUR?: string  // new ones a rolling hour per client address (1000); 0 = no limit
   // How long a dropped app's session is held for resume. 0 disables resume.
   RESUME_GRACE_MS?: string
   // Optional limits for a hosted relay; unset or 0 = off (limits.ts, relay-do.ts).
@@ -116,6 +128,10 @@ export type Frame =
   | PongFrame
   | EndFrame
   | EndReplyFrame
+  | MessageFrame
+  | MessagesReadFrame
+  | SayFrame
+  | SayReplyFrame
 
 export interface RegisterFrame {
   type: "register"
@@ -125,6 +141,8 @@ export interface RegisterFrame {
   tools: ToolDef[]
   /** Hold the session while the app is away until the app ends it, instead of for RESUME_GRACE_MS. */
   keep?: boolean
+  /** The app shows the session's messages to a person (messages.ts): it gets `message` frames and may `say`. */
+  messages?: boolean
 }
 
 // Sent as the first frame on /v1/_ws?session=<sessionId> to reattach to a
@@ -140,6 +158,7 @@ export interface ResumeFrame {
   tools: ToolDef[]
   /** As in `register`. */
   keep?: boolean
+  messages?: boolean
   /** Tokens the app revoked while it was offline. */
   revokeTokens?: string[]
   /**
@@ -166,6 +185,27 @@ export interface EndFrame {
   secret: string
 }
 
+// Relay → app: an agent said something; also what came while the app was away, once the app asks for it (messages_read).
+export interface MessageFrame {
+  type: "message"
+  n: number
+  /** The name the agent gave. */
+  by: string | null
+  text: string
+  /** ISO time. */
+  at: string
+  /** A question for the person: answer it with task_complete {taskId: ask.id, body: {answer}}. options: [] = a typed answer. */
+  ask?: { id: string; options: string[] }
+}
+
+// App → relay: the app has every message up to `n` (it won't be sent them again). send: and send me the rest; an app
+// says so once after each register or resume, when it is ready for them.
+export interface MessagesReadFrame { type: "messages_read"; n: number; send?: boolean }
+
+// App → relay: a message to every agent on the session, from the person using the app, or from the app itself.
+export interface SayFrame { type: "say"; id: string; text: string; from?: "person" | "app"; by?: string }
+export interface SayReplyFrame { type: "say_reply"; id: string; ok: boolean; error?: { code: string; message?: string } }
+
 export interface EndReplyFrame {
   type: "end_reply"
   ok: boolean
@@ -181,6 +221,8 @@ export interface RegisterReplyFrame {
   resumeSecret?: string
   /** True when this reply answers a `resume`. */
   resumed?: boolean
+  /** The app registered with `messages: true`, and this relay has them. */
+  messages?: boolean
   /** "resume_failed" (followed by close 4401) when a resume is refused. */
   error?: { code: string; message?: string }
 }

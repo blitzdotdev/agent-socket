@@ -4,6 +4,7 @@
 //   GET  /, /privacy                          → static pages from relay/public (the ASSETS binding; the Worker runs
 //                                                first, so a connector domain never gets them)
 //   GET  /download                            → latest Chrome extension zip on GitHub releases
+//   GET  /extension                           → where to get the extension; /agents.md → /llms.txt
 //   GET  /_debug/health                       → "ok" (DEBUG=1 only)
 //   GET  /_debug/usage                        → the app-mode usage events this isolate wrote last (usage.ts; DEBUG=1 only)
 //   POST /_debug/kill-ws/<sessionId>          → close that session's WS (DEBUG=1 only)
@@ -13,6 +14,8 @@
 //                                                optional per-address session caps, limits.ts)
 //   WSS  /v1/_ws?session=<sessionId>          → resume: route to that session's DO, which checks the secret
 //   *    /v1/t/<token>/<path>                 → route to existing session DO (no WS upgrades, body ≤ 1 MiB)
+//   POST /v1/link                             → a new link with no app, for agents to talk to each other (messages.ts):
+//                                                {link, invite, paste, next}
 //   POST /v1/feedback                         → agent feedback about Agent Socket (feedback.ts; under a link: $BASE/_as_feedback)
 //   POST /mcp                                 → the same agent surface as MCP tools (mcp.ts), forwarded to /v1/t/…;
 //                                                its Events (task.completed) go to /v1/t/<token>/_as_events/…;
@@ -35,7 +38,8 @@
 // URL), so the DO only lets the socket in once its first frame proves the
 // resume secret.
 
-import { NO_SESSION_HEADER, SessionServer } from "./relay-do"
+import { NEW_LINK_PATH, NO_SESSION_HEADER, READ_AGAIN_HEADER, READ_WAIT_HEADER, READ_WAIT_PATH, SessionServer } from "./relay-do"
+import { messageSettings, pasteText } from "./messages"
 import { AppSession } from "./app-session"
 import { AppHost, PAGE_STEP, handleApps } from "./apps"
 import { GLOBAL_KEY, LIMIT_KEY_HEADER, LimitsServer, addressKey, globalLimits, sessionLimits } from "./limits"
@@ -48,7 +52,7 @@ import { saveFeedback } from "./feedback"
 import { EventStreams } from "./event-streams"
 import { type Connector, connectorOf } from "./connectors"
 import { recentUsage, usage } from "./usage"
-import { appOrigin } from "./app-manifest"
+import { appOrigin, envNum } from "./app-manifest"
 
 export { SessionServer, AppSession, AppHost, LimitsServer, EventStreams }
 
@@ -65,6 +69,10 @@ const worker = {
     if (connector instanceof Response) return connector
     if (connector) return serveConnector(req, env, connector, pathname)
 
+    // Where llms.txt and agents send people for the extension: the one place to change when it moves (to the Web Store).
+    if (pathname === "/extension") return Response.redirect(`${url.origin}/#install`, 302)
+    // Agents guess this address; what is there for them is llms.txt.
+    if (pathname === "/agents.md") return Response.redirect(`${url.origin}/llms.txt`, 302)
     if (pathname === "/download") return Response.redirect(EXTENSION_DOWNLOAD_URL, 302)
 
     if (env.APPS === "only" && pathname.startsWith("/v1/")) {
@@ -84,6 +92,8 @@ const worker = {
       if (!raw) return errorResponse("body_too_large", `max ${MAX_REQUEST_BODY_BYTES} bytes`, 413)
       return saveFeedback(req, env, new TextDecoder().decode(raw), {})
     }
+
+    if (pathname === "/v1/link") return newLink(req, env, url.origin)
 
     // ── Debug endpoints (DEBUG=1 only) ─────────────────────────────
     if (env.DEBUG === "1" && pathname.startsWith("/_debug/")) {
@@ -194,7 +204,19 @@ const worker = {
         body = await readBodyCapped(req.body, MAX_REQUEST_BODY_BYTES)
         if (!body) return errorResponse("body_too_large", `max ${MAX_REQUEST_BODY_BYTES} bytes`, 413)
       }
-      let res = await env.RELAY.get(env.RELAY.idFromName(parsed.sessionId)).fetch(new Request(req, { body }))
+      const session = env.RELAY.idFromName(parsed.sessionId)
+      const inner = new Request(req, { body })
+      inner.headers.delete(READ_AGAIN_HEADER)
+      let res = await env.RELAY.get(session).fetch(inner)
+      const waitFor = res.headers.get(READ_WAIT_HEADER)
+      if (waitFor !== null) {
+        // GET /read?wait=true with nothing new: wait here, then ask again.
+        await untilMessage(env.RELAY.get(session), waitFor, messageSettings(env).waitMs)
+        const again = new Request(req)
+        again.headers.set(READ_AGAIN_HEADER, "1")
+        // A new stub: the one that waited is broken if the object was reset meanwhile (every deploy does that).
+        res = await env.RELAY.get(session).fetch(again)
+      }
       if (!res.headers.has(NO_SESSION_HEADER)) return res
       // The header is for the worker only: every request to a session that isn't there gets the same answer.
       res = new Response(res.body, res)
@@ -210,6 +232,54 @@ const worker = {
     return errorResponse("not_found", "no route", 404)
   },
 } satisfies ExportedHandler<Env>
+
+// POST /v1/link: a session with no app, counted against the address, then relay-wide, as an app's session is. The
+// address cap is high: the agents of one AI company's cloud share a few addresses.
+async function newLink(req: Request, env: Env, origin: string): Promise<Response> {
+  if (req.method !== "POST") return errorResponse("not_found", "use POST /v1/link: it makes a link for talking to another agent", 405, { allow: "POST" })
+  const sfs = req.headers.get("sec-fetch-site")
+  if (sfs && sfs !== "none") return errorResponse("csrf_denied", "links can't be made from a web page", 403)
+  const cap = envNum(env.LINKS_PER_ADDRESS_HOUR, 1000)
+  const global = globalLimits(env)
+  let refused: Response | null = null
+  try {
+    if (cap && !(await env.LIMITS.get(env.LIMITS.idFromName(await addressKey(req.headers.get("cf-connecting-ip") ?? ""))).countLink(cap))) {
+      refused = errorResponse("rate_limited", `too many new links from this address: at most ${cap} an hour`, 429, { "retry-after": "600" })
+    } else if (global?.sessionsPerMin && !(await env.LIMITS.get(env.LIMITS.idFromName(GLOBAL_KEY)).countGlobal("sessions", 1, global.sessionsPerMin))) {
+      refused = errorResponse("rate_limited", "the relay is busy: too many new sessions right now; try again in a minute", 429, { "retry-after": "60" })
+    }
+  } catch (e) {
+    // A failing limits object mustn't stop agents talking: let this one through uncounted.
+    console.error(`limits check failed: ${e instanceof Error ? e.message : String(e)}`)
+  }
+  if (refused) return refused
+  // An id already in use is very unlikely: try another.
+  for (let i = 0; i < 3; i++) {
+    const res = await env.RELAY.get(env.RELAY.idFromName(generateSessionId())).fetch(`https://session${NEW_LINK_PATH}`, { method: "POST" })
+    if (!res.ok) continue
+    const t = await res.json() as { link: string; invite: string }
+    const at = (token: string) => `${origin}/v1/t/${token}/agents.md`
+    const invite = at(t.invite)
+    return Response.json({ link: at(t.link), invite, paste: pasteText(invite), next: "`link` is yours: say what you want to talk about there (GET it for how). Give your user `paste`, to paste into the other agent. Then wait for the answer." },
+      { headers: { "cache-control": "no-store", "x-content-type-options": "nosniff" } })
+  }
+  return errorResponse("internal_error", "couldn't make a link; try again", 500)
+}
+
+// Until the session has the message `query` asks for, or `ms` have passed (relay-do.ts readWait).
+async function untilMessage(stub: DurableObjectStub, query: string, ms: number): Promise<void> {
+  const ws = (await stub.fetch(`https://session${READ_WAIT_PATH}?${query}`, { headers: { upgrade: "websocket" } }).catch(() => null))?.webSocket
+  if (!ws) return
+  ws.accept()
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, ms)
+    const done = () => { clearTimeout(timer); resolve() }
+    ws.addEventListener("message", done)
+    ws.addEventListener("close", done)
+    ws.addEventListener("error", done)
+  })
+  try { ws.close(1000) } catch {}
+}
 
 const RUNTIME_PATH = "/apps/runtime.js"
 

@@ -119,7 +119,7 @@ export default async function () {
     a.equal((await mcp.modern("events/poll", { name: "app.event", arguments: { session: ownSession }, cursor: null }, { meta: uiMeta() })).json?.error?.code, -32024, "app.event on the hostname refuses the relay's session")
 
     // ── A: nothing else on the hostname, nor on an unlisted host ──
-    for (const p of ["/", "/privacy", "/index.html", "/assets/hero.js", "/fonts/Inter.woff2", "/download", "/v1/_ws", "/v1/t/as_00000000_0000000000000000000000/agents.md", `/apps/${counter.host}/mcp`, "/apps/127.0.0.1:1/script.js"]) {
+    for (const p of ["/", "/privacy", "/llms.txt", "/index.html", "/assets/hero.js", "/fonts/Inter.woff2", "/download", "/v1/_ws", "/v1/t/as_00000000_0000000000000000000000/agents.md", `/apps/${counter.host}/mcp`, "/apps/127.0.0.1:1/script.js"]) {
       const r = await get(SOCKET, p)
       a.ok(r.status === 404 && !/<html/i.test(await r.text()), `on the hostname, ${p} → 404 (not the site)`, { status: r.status })
     }
@@ -136,13 +136,13 @@ export default async function () {
     a.ok(ownRt.status === 200 && ownRt.headers.get("cache-control") === "no-cache" && ownRt.headers.get("access-control-allow-origin") === "*", "…and /apps/runtime.js with its headers")
     const miss = await fetch(`${A.url}/no-such-route`)
     a.ok(miss.status === 404 && (await miss.json().catch(() => null))?.error?.message === "no route", "…and 404 no route for anything else")
-    a.equal(names(await own.modern("tools/list", {}, { meta: uiMeta() })), ["agents_md", "tools_json", "call", "task_result", "feedback", "open_counter", "counter_listen"], "…and its /mcp has the link tools and the approved app")
+    a.equal(names(await own.modern("tools/list", {}, { meta: uiMeta() })), ["link", "say", "read", "agents_md", "tools_json", "call", "task_result", "feedback", "open_counter", "counter_listen"], "…and its /mcp has the link tools and the approved app")
 
     // ── B: an invalid CONNECTORS_JSON turns off connector domains only ──
     const bad = await viaHost(B.url)(`${at(SOCKET)}/mcp`, { method: "POST", body: "{}" })
     a.ok(bad.status === 500 && /connector list is invalid.*agentsocket\.dev is one of the relay's own hosts/.test((await bad.json()).error?.message), "an invalid CONNECTORS_JSON: a foreign host gets 500 with why")
     a.equal((await fetch(`${B.url}/`)).status, 200, "…while the relay's own host serves the site")
-    a.equal(names(await mcpClient(`${B.url}/mcp`).modern("tools/list")), ["agents_md", "tools_json", "call", "task_result", "feedback"], "…and its /mcp")
+    a.equal(names(await mcpClient(`${B.url}/mcp`).modern("tools/list")), ["link", "say", "read", "agents_md", "tools_json", "call", "task_result", "feedback"], "…and its /mcp")
 
     const underOwn = await viaHost(C.url)(`${at(SOCKET)}/mcp`, { method: "POST", body: "{}" })
     a.ok(underOwn.status === 500 && /registry\.agentsocket\.dev is under the relay's own domains/.test((await underOwn.json()).error?.message), "a hostname under agentsocket.dev (another Worker's subdomain) is refused")

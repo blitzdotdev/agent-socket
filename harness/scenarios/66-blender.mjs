@@ -21,7 +21,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { Assert } from "../lib/assert.mjs"
-import { RELAY_HTTP, killWs, heartbeatTimeoutMs } from "../lib/relay.mjs"
+import { RELAY_HTTP, killWs, heartbeatTimeoutMs, RELAY_TOOLS } from "../lib/relay.mjs"
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const ADDON = path.resolve(HERE, "../../blender/agent_socket")
@@ -144,7 +144,7 @@ export default async function () {
     const md = await (await fetch(link)).text()
     a.ok(/Every Python script you send waits in Blender/.test(md) && /tools\.json/.test(md), "agents.md: the briefing, with the relay's contract")
     const tj = await (await fetch(`${base}/tools.json`)).json()
-    a.equal(tj.tools.map((t) => `${t.method} ${t.path}`), ["GET /info", "GET /scene", "POST /object", "POST /screenshot", "POST /render", "POST /python"], "tools.json lists the six tools")
+    a.equal(tj.tools.map((t) => `${t.method} ${t.path}`), ["GET /info", "GET /scene", "POST /object", "POST /screenshot", "POST /render", "POST /python", ...RELAY_TOOLS], "tools.json lists the six tools")
 
     // Read tools.
     const info = await (await fetch(`${base}/info`)).json()

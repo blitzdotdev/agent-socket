@@ -164,5 +164,10 @@ export function resumeGraceMs() {
 // trailing whitespace: what scenarios that compare it with the app's text should compare. 92 checks the note itself.
 export function withoutRelayNote(body) {
   const m = /\n\n---\n\n_[^\n]*_\n$/.exec(body)
-  return (m ? body.slice(0, m.index) : body).trimEnd()
+  // … and without the relay's section on messages (93 checks it).
+  return (m ? body.slice(0, m.index) : body).trimEnd().replace(/\n\n## Other agents\n\n[^\n]*$/, "").trimEnd()
 }
+
+/** The relay's own tools, which every session's tools.json ends with (messages, 93). */
+export const RELAY_TOOLS = ["POST /say", "GET /read"]
+export const RELAY_PATHS = RELAY_TOOLS.map((t) => t.split(" ")[1])

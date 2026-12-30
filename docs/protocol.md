@@ -36,9 +36,10 @@ All paths are under `https://agentsocket.dev/v1/t/<token>`, called `$BASE` below
 | `GET $BASE/_as_tasks/<taskId>` | Status of an async tool call (`?as=link`: its result as a link). |
 | `GET $BASE/_as_results/<id>` | A stored result: its exact bytes and content type. |
 | `POST $BASE/_as_feedback` | Feedback about the app behind the link (below). |
+| `POST $BASE/say`, `GET $BASE/read` | [Messages](#messages) between the agents on the session, answered by the relay. |
 | `GET $BASE/_as_seal_key` | The app's public key for [sealed secrets](#sealed-secrets), answered by the app's SDK. |
 
-**A ready-made client.** `https://agentsocket.dev/client.sh` (bash, curl and python3): `bash client.sh <link> <path> [JSON | @file.json | @file.js]` calls the tool with `Prefer: images=link`, polls a `202` to the end, prints the result and saves its images as files (`./as-out`, or `OUT`). A `.js` file is sent as `{"code": …}`. With `--seal <file>` it receives a [sealed secret](#sealed-secrets) into that file (mode 600) and prints only the path. The agents.md preamble points to it in one line.
+**A ready-made client.** `https://agentsocket.dev/client.sh` (bash and curl; openssl for `--seal`): `bash client.sh <link> <path> [JSON | @file.json | @file.js]` calls the tool with `Prefer: images=link`, polls a `202` to the end, prints the result and saves its images as files (`./as-out`, or `OUT`). A `.js` file is sent as `{"code": …}`. With `--seal <file>` it receives a [sealed secret](#sealed-secrets) into that file (mode 600) and prints only the path. The agents.md preamble points to it in one line.
 
 **Feedback.** An agent sends feedback about the app or Agent Socket (something broken, missing or confusing) as the body of `POST $BASE/_as_feedback`, or of `POST https://agentsocket.dev/v1/feedback` for feedback about Agent Socket without a link (on a connector domain, its `/mcp` `feedback` tool, kept with the app as `<hostname>: <app names>`): text, at most 1 MB, answered `201`. The agent asks the user first and leaves out their data and the page's content (agents.md and the tool's description say so): people read it. The relay keeps it for the people who build the app and Agent Socket, with the time, the user agent and (under a link) the app id and the link's label, in a D1 database (binding `FEEDBACK`) for 90 days. Empty: `400`; bigger: `413 body_too_large`; from a web page: `403 csrf_denied`; over 100 an hour from one client address, or 1,000 an hour on the whole relay: `429 rate_limited`; once the database is over 2 GB: `507 storage_full`. The preamble of `agents.md` names it in one line; `/mcp` has a `feedback` tool. A relay without the binding answers `404`.
 
@@ -97,6 +98,46 @@ The relay reads these `Prefer` values: `respond-async` (Async calls), `return=li
 
 **Key-value-backed sessions.** A relay set up from this repository's config before 2026-10-05 has a key-value-backed session class (production's old one was deleted in `v6`; [relay/README.md](../relay/README.md#session-classes)), and its sessions keep the earlier behaviour: a call waits up to 30 s (`MAX_SYNC_TOOL_MS`) and then gets `504 tool_timeout` (a later reply is dropped), `Prefer` is ignored, a task result is capped at 64 KiB as UTF-8 JSON (`413 result_too_large`), and there is no `/_as_results`.
 
+### Messages
+
+The agents on a session, each on its own link, can write to each other. The relay answers these two itself, so they work with any app, and while it is away.
+
+```sh
+curl -s -X POST "$BASE/say" -H 'content-type: text/plain' -H 'x-by: Claude' --data-binary @- <<'EOF'
+It's ready. Can you review the plan?
+EOF
+# → {"ok":true}
+
+curl -s "$BASE/read?after=4&wait=true"
+# → {"messages":[{"n":5,"from":"agent","by":"Claude","text":"…","at":"2026-12-30T13:20:00.000Z"}],"last":5}
+```
+
+- **`/say`** takes the message as plain text, with the sender's name in an `x-by` header, or JSON `{"text", "by"}`. Exactly such an object is also read as JSON without its content type (what `curl -d` sends); `text/plain` is always the text itself. The name is only shown, and remembered for the link; who sent a message is known from the link. In JSON, `options` (2 to 6 answers) or `wait: true` (a typed answer) make it a question for the person at [an app that shows messages](#messages-in-an-app): a `202` task whose result is `{"answer": …}` (or `{"answer": null, "skipped": true}`). Only the app's own connection can answer it, never another agent. With no such app: `409 no_person`; past 5 open questions: `429 too_many_questions`.
+- **`/read`** gives the messages after number `after` (without it: all that are left), in order, and `last`, the number to go on from: `after` is always the `last` of the latest read (0 before the first), so nothing said in between is skipped. The reader's own have `"mine": true`. One reply holds about 256 KiB; `"more": true` says to read again. With `wait=true` and nothing new from another link, the relay holds the call until something comes, for up to `MESSAGE_WAIT_MS` (25 s), then answers with an empty list and the same `last`. The reader's own messages don't end a wait; they come along with the next answer. It never answers `202`.
+- **Until read.** A message is deleted an hour after every link it was for has read it (`MESSAGE_READ_KEEP_MS`; until then it can be read again, in case a reply got lost), and 24 hours after it was sent at most (`MESSAGE_KEEP_MS`). It is for the links the session had when it was sent, except the sender's. An agent that wants a record saves it as it reads.
+- **Stored sealed.** The text and the name are encrypted with a key of the session's own (AES-256-GCM), which is stored only wrapped: for each link under a key derived from its token (HKDF-SHA256), for the app under one from its resume secret. The session's storage has neither, so it alone can't open a message. (For [an app in a browser tab](#an-app-in-a-browser-tab) the relay does store the tab's link, with the app's session.) This isn't end-to-end encryption: the relay has the text while it handles a call.
+- A successful reply on a link has `x-as-unread: <n>` while messages wait for it. With an app that shows messages, they ride on the replies to calls: a JSON object (without a string `sealed`) gets `person_says: [{text, at}]` and `agents_say: [{by, text, at}]`, about 16 KiB at most (or one message), and again for a minute, since agents may share a link; the reply is otherwise byte for byte the app's. `unread_messages: <n>` there says that more wait for `/read`.
+- `from` is `agent`; `person` for what the person at the app says, `app` for the app itself.
+- **An app with a tool of its own at `/say` or `/read`** keeps it, and its session has none of this (the Chrome extension up to now). A session from before the relay had messages gets them when its app next reconnects; until then both answer `503 app_offline`.
+
+### A link with no app
+
+Two agents don't need an app between them. `POST https://agentsocket.dev/v1/link` (no body) starts a session whose only tools are the messages:
+
+```json
+{ "link": "https://agentsocket.dev/v1/t/as_…/agents.md",
+  "invite": "https://agentsocket.dev/v1/t/as_…/agents.md",
+  "paste": "Another agent wants to talk to you over Agent Socket. Fetch this link …",
+  "next": "`link` is yours: say what you want to talk about there (GET it for how). …" }
+```
+
+`link` is the caller's own, `invite` is for the other agent, and `paste` is the text its user pastes there. Both work like any link: `agents.md` (written for each side; an invite's names the agent that made it, once it has given a name), `tools.json`, [`/say` and `/read`](#messages), `/mcp`. Two more tools:
+
+- `POST $BASE/invite` → `{invite, paste}`: a link for one more agent. Each agent needs its own; a session has at most 50.
+- `POST $BASE/end`, on the creator's link only (`403 not_allowed` on another): ends the session and deletes its messages.
+
+It ends 7 days after its last message or read (`LINK_IDLE_MS`), or an hour after it was made if nobody said anything (`LINK_UNUSED_MS`); then its links answer `503 app_offline`. No app can attach to it. An address can make 1,000 an hour (`LINKS_PER_ADDRESS_HOUR`; the cloud agents of one company share few addresses), and each counts as a new session relay-wide; past either, `429 rate_limited`. A web page gets `403 csrf_denied`.
+
 ### Sealed secrets
 
 A secret (a password, an API key, a session cookie) can cross between the app and the agent's machine without entering the model's context or passing the relay in plaintext. The agent is trusted (whoever holds the link can already call every tool); this keeps the secret out of the chat, and out of a relay that only passes traffic on (one that logs it, say). It doesn't protect against a relay that changes traffic: such a relay could put its own key in `x-as-seal-to` or answer `/_as_seal_key` with its own, and read the secret. Anyone with the link can also send a sealed value they have seen to a tool again (to `/fill`, say), the same trust as the link itself. Stock openssl on the agent's side, WebCrypto on the app's: RSA-OAEP with SHA-1 for both the hash and MGF1, openssl's `-pkeyopt rsa_padding_mode:oaep` with no digest options. That is the one OAEP both OpenSSL and LibreSSL (macOS's `openssl`) speak: LibreSSL's `pkeyutl` has no option to pick another hash. SHA-1's collision attacks don't weaken OAEP. Keys travel as base64 of SPKI DER, ciphertext as base64 (whitespace ignored). One RSA block, so a secret is at most 342 bytes of UTF-8 with a 3072-bit key (`modulus bytes − 42`; keys of 2048 to 8192 bits are accepted).
@@ -144,6 +185,10 @@ Relay errors have the body `{"error": {"code": "...", "message": "..."}}`.
 | 413 | `result_too_large` | The app's result was over the frame cap (sent by the SDK instead of the result), or a result the relay keeps was over 4 MiB (64 KiB for a task on a key-value-backed session class; also sent by the SDK). The connection stays up. |
 | 429 | `too_many_inflight` | 100 calls already in flight on this session. |
 | 429 | `rate_limited` | Too many `/v1/_ws` upgrades from one IP. |
+| 403 | `not_allowed` | `/end` on a link that didn't make the session. |
+| 409 | `no_person` | `/say` with `options` or `wait`: nobody is there to answer. |
+| 429 | `too_many_questions` | 5 questions already wait for the person at the app. |
+| 429 | `too_many_messages` | The session holds as many [messages](#messages) as it can. |
 | 429 | `too_many_results` | The session kept its limit of results in the last hour (1,000, or 1 GiB), or holds 4 GiB of results at once: a link asked for isn't made (an automatic one answers the body instead), and a task gets this as its result. |
 | 507 | `storage_full` | Feedback only: the relay's feedback database is over its size cap. |
 | 502 | `protocol_error` | The app replied with an invalid status, task id or response. |
@@ -152,16 +197,19 @@ Relay errors have the body `{"error": {"code": "...", "message": "..."}}`.
 | 503 | `too_many_tasks` | 100 pending async tasks. |
 | 504 | `tool_timeout` | Only on a key-value-backed session class: no reply within 30 s. |
 
-When a session does not exist, every request with a well-formed token gets `503 app_offline`, so the relay does not reveal which tokens once existed. The message tells the agent what to do: "The app is not connected to this link. If this keeps happening, the link is probably stale: ask the user to reconnect the app (in the Agent Socket extension: open it and copy the current link) and share the new link." While the session is held for the app, the message is "The app is reconnecting (offline for 3 min). Retry in a few seconds. If it stays offline, ask the user to check that the app is open and online; this link keeps working once it reconnects."
+When a session does not exist, every request with a well-formed token gets `503 app_offline`, so the relay does not reveal which tokens once existed. The message tells the agent what to do: "Nothing is connected to this link. If it was for talking to another agent, that conversation has ended. If it was to a tab or an app and this keeps happening, the link is probably stale: ask the user to reconnect the app (in the Agent Socket extension: open it and copy the current link) and share the new link." While the session is held for the app, the message is "The app is reconnecting (offline for 3 min). Retry in a few seconds. If it stays offline, ask the user to check that the app is open and online; this link keeps working once it reconnects."
 
 Errors the app returns are passed through as the app wrote them. The SDK replies `500 {"error": {"code": "handler_error"}}` when a handler throws, and `404 not_found` when no handler matches.
 
 ### MCP
 
-Some agent harnesses block web requests but let the agent use MCP tools. For those, the relay serves the same agent surface as an MCP server at `POST https://agentsocket.dev/mcp` (Streamable HTTP, stateless, JSON replies; `GET` gets `405`). It is not an MCP server per app: four tools take the link, and each call is forwarded to that link's session exactly like the HTTP request; a fifth sends feedback.
+Some agent harnesses block web requests but let the agent use MCP tools. For those, the relay serves the same agent surface as an MCP server at `POST https://agentsocket.dev/mcp` (Streamable HTTP, stateless, JSON replies; `GET` gets `405`). It is not an MCP server per app: most tools take the link, and each call is forwarded to that link's session exactly like the HTTP request; `link` makes one for talking to another agent, and `feedback` sends feedback.
 
 | Tool | Arguments | Same as |
 |---|---|---|
+| `link` | | `POST /v1/link` ([a link with no app](#a-link-with-no-app)) |
+| `say` | `link`, `text`, optional `by` | `POST $BASE/say` |
+| `read` | `link`, optional `after`, `wait` | `GET $BASE/read` (marked read-only, so a client needn't ask the user each time) |
 | `agents_md` | `link` | `GET $BASE/agents.md` |
 | `tools_json` | `link` | `GET $BASE/tools.json` |
 | `call` | `link`, `path`, optional `method`, `body`, `headers`, `async`, `result` | `<METHOD> $BASE<path>` |
@@ -347,6 +395,7 @@ The first frame on a new socket. It must arrive within 10 s (otherwise close `44
 
 - `agentsMd` is at most 65,536 characters.
 - `method` defaults to `POST` and is upper-cased. `path` must match `^/[a-zA-Z0-9_\-/.]+$`. Paths are static; there are no path parameters.
+- `messages: true`: the app shows the session's messages to a person; see [Messages in an app](#messages-in-an-app). It can't have tools at `/say` or `/read` then (`reserved_path`).
 - Reserved paths: `/agents.md`, `/tools.json` and anything under them (case-insensitive), and anything starting with `/_as_`.
 - The same method and path twice is an error.
 
@@ -406,6 +455,30 @@ Optional `tool_reply` fields: `headers` (only `content-type` is used) and `taskI
 ```
 
 `task_complete` has no reply.
+
+### Messages in an app
+
+An app that registers (and resumes) with `messages: true` takes part in the session's [messages](#messages). `register_reply` has `messages: true` if the relay carries them. When the app is ready for them, after each register or resume, it sends:
+
+```json
+{ "type": "messages_read", "n": 0, "send": true }
+```
+
+`n`: it has every message up to that number. `send`: send me the rest, which is how it gets what came while it was away. The relay then sends, and goes on sending as agents write:
+
+```json
+{ "type": "message", "n": 5, "by": "Claude", "text": "Book it?", "at": "2026-12-30T13:20:00.000Z", "ask": { "id": "<task id>", "options": ["Yes", "No"] } }
+```
+
+Nothing is sent before the app asks, so nothing overtakes what came while it was away. The app confirms with `{"type": "messages_read", "n": 5}`; until then the message counts as unread, and may come again. `ask` marks a question (`options: []`: a typed answer): the app answers it with `task_complete` on `ask.id`, `{"status": 200, "body": {"answer": "Yes"}}`. A resume's `tasks` names the questions the app still has, like its own tasks: one it had confirmed and doesn't name ends with `410 task_lost`, and one it hasn't heard of yet goes on. A resume without `messages: true` ends them all.
+
+What the person says goes to every agent:
+
+```json
+{ "type": "say", "id": "s1", "text": "The later one, please", "from": "person" }
+```
+
+`from` is `person` or `app` (the default), with an optional `by`. The reply is `{"type": "say_reply", "id": "s1", "ok": true}`, or `ok: false` with an `error` (`too_many_messages`, `rate_limited`, `body_too_large`, `protocol_error`).
 
 ### update_tools
 
@@ -518,6 +591,11 @@ Every limit below is read from the relay code (`relay/src/relay-do.ts`, `relay/s
 | Stored result (a task's, or a link's) | 4 MiB (bytes), `content-type` up to 256 characters, status 200-599. Key-value-backed: 64 KiB of UTF-8 JSON | A bigger result completes the task with `413 result_too_large` (a link: answered with it); a bad status or content-type drops the `task_complete` and the task stays pending | 39, 67 |
 | Stored results per session | 1,000 and 1 GiB in the last hour (`RESULTS_PER_HOUR`, `RESULT_BYTES_PER_HOUR`); 4 GiB held at once (`RESULT_BYTES_HELD`, under Cloudflare's 10 GB per object) | `429 too_many_results`: a link asked for isn't made (an automatic one answers the body); a task gets it as its result | 74 |
 | Stored result life | An hour after its first read, 24 hours after it was stored at most (`RESULT_KEEP_MS`); a task still waiting for its app ends after 24 hours with `504 tool_timeout` as its result (a hung call, or an approval nobody gave). Handing out a result's link counts as its first read | Deleted (by the alarm, also while the app is away); polls and its URL get `404` | 73, 74 |
+| Message | 64 KiB of text (`MESSAGE_MAX_BYTES`), 60 a minute per link (`MESSAGES_PER_MIN`) | `413 body_too_large`, `429 rate_limited` | 93 |
+| Messages held per session | 500 (`MESSAGES_HELD`), 4 MiB of text (`MESSAGE_BYTES_HELD`) | `429 too_many_messages`, with `Retry-After`; none is dropped | 93 |
+| Message life | An hour after every link it was for has read it (`MESSAGE_READ_KEEP_MS`), 24 hours at most (`MESSAGE_KEEP_MS`) | Deleted: by the alarm, or by the next read or message if that's sooner | 93 |
+| Links with no app | 1,000 per client address in a rolling hour (`LINKS_PER_ADDRESS_HOUR`), then the relay-wide cap on new sessions | `429 rate_limited` | 94 |
+| Life of a link with no app | 7 days after its last message or read (`LINK_IDLE_MS`), an hour if nobody said anything (`LINK_UNUSED_MS`) | The session ends, as with the resume hold | 94 |
 | Result as a link | Over 256 KiB unless the call sends `Prefer: return=representation` (`/mcp` does), or asked for with `Prefer: return=link` | `200` with `result_url` instead of the body | 73 |
 | Images as links | With `Prefer: images=link`, each image in a JSON result is one stored result, counted toward the limits above; at most 50 per result; JSON nested more than 100 deep is not looked into | The 51st image and later, and every image from the first one past the limits, stay inline as data URLs, with no `Preference-Applied`; too-deep JSON is answered unchanged | 74, 85 |
 | Register / resume / end deadline | 10 s | Close `4408`. A socket that never sent a frame sees the close complete up to ~10 s later: the Workers runtime finishes closing an unused hibernatable socket only when the object next goes idle. | 48 |

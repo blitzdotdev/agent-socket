@@ -116,6 +116,14 @@ export interface ConnectOptions {
    */
   keep?: boolean
   /**
+   * The app shows the session's messages to the person using it. Called with each thing an agent says (`POST /say` on its
+   * link, answered by the relay itself), in order, also with what came while the app was away; possibly twice after a
+   * reconnect (`n` tells). Not before `connect()` has returned. When it is done (also when it fails, which is only logged) the relay counts the message as read. One with
+   * `ask` is a question only the person can answer: `session.completeTask(m.ask.id, { body: { answer: "…" } })`, or
+   * `{ answer: null, skipped: true }`. Write back with `session.say()`. The app can't have tools of its own at /say and /read.
+   */
+  onMessage?: (message: AgentMessage) => void | Promise<void>
+  /**
    * Called when the WS drops, and again after each failed reconnect.
    * App decides when (or whether) to reconnect. Not called when the
    * initial connect() fails — that promise rejects instead.
@@ -143,6 +151,19 @@ export interface ConnectOptions {
    * Default 50000.
    */
   heartbeatTimeoutMs?: number
+}
+
+/** Something an agent said, for the person using the app. */
+export interface AgentMessage {
+  /** Its number in the session. */
+  n: number
+  /** The name the agent gave. */
+  by: string | null
+  text: string
+  /** ISO time. */
+  at: string
+  /** A question: the answers to choose from, or none for a typed one. */
+  ask?: { id: string; options: string[] }
 }
 
 export interface DisconnectInfo {
@@ -256,6 +277,14 @@ export interface Session {
    * onDisconnect gives up) first.
    */
   updateTools(tools: Tool[], agentsMd?: string): Promise<void>
+  /**
+   * Say something to every agent on the session: as the person using the app (the default), or as the app itself. They
+   * read it with `GET /read`, and it comes along with the replies to their calls (`person_says`, `agents_say`). Needs
+   * `onMessage`; waits for the connection; rejects with a `code` if the relay refuses (`too_many_messages`, …).
+   */
+  say(text: string, opts?: { from?: "person" | "app"; by?: string }): Promise<void>
+  /** Whether the relay carries messages: true after connecting with `onMessage` to a relay that has them. */
+  readonly messages: boolean
   /**
    * Complete an async task. The handler must have previously returned
    * `{ status: 202, taskId }`. The agent's poll on `<URL>/_as_tasks/<taskId>`

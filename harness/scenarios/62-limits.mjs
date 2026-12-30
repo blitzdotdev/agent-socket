@@ -7,7 +7,7 @@
 //   - at most 4 sockets may wait on /v1/_ws?session=; the 5th gets 4409.
 
 import { Assert } from "../lib/assert.mjs"
-import { openRawWs, httpGet, evict, needsDebug } from "../lib/relay.mjs"
+import { openRawWs, httpGet, evict, needsDebug, withoutRelayNote } from "../lib/relay.mjs"
 
 export default async function () {
   const skip = await needsDebug()
@@ -42,7 +42,7 @@ export default async function () {
   await c.closed
   const md = (await httpGet(`/v1/t/${mint.token}/agents.md`)).body
   const tj = (await httpGet(`/v1/t/${mint.token}/tools.json`)).body
-  a.ok(md === before.md && md.endsWith(agentsMd), "agents.md identical after the reset")
+  a.ok(md === before.md && withoutRelayNote(md).endsWith(agentsMd), "agents.md identical after the reset")
   a.ok(tj === before.tj, "tools.json identical after the reset")
 
   // Pending resume sockets.

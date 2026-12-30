@@ -11,7 +11,7 @@
 // via the DEBUG ?hold= override (the harness relay's own grace is 3 s).
 
 import { Assert } from "../lib/assert.mjs"
-import { openRawWs, httpGet, httpPost, killWs, evict, debugState, needsDebug, RELAY_HTTP } from "../lib/relay.mjs"
+import { openRawWs, httpGet, httpPost, killWs, evict, debugState, needsDebug, RELAY_HTTP, RELAY_PATHS } from "../lib/relay.mjs"
 import { logMark, logSince } from "../lib/logs.mjs"
 
 const GAP_MS = parseInt(process.env.LONG_GAP_MS ?? "62000", 10)
@@ -59,7 +59,7 @@ export default async function () {
   a.ok(md.status === 200 && md.body.includes("# durable"), `agents.md served ${Math.round(GAP_MS / 1000)} s after the drop, after an eviction`, { status: md.status })
   a.ok(/\[DO\] loaded sessionId=/.test(logSince(mark)), "state was reloaded from storage", { log: logSince(mark).slice(-800) })
   const tj = JSON.parse((await httpGet(`/v1/t/${keep}/tools.json`)).body)
-  a.equal(tj.tools.map((t) => t.path), ["/echo", "/slow"], "tools.json from storage")
+  a.equal(tj.tools.map((t) => t.path), ["/echo", "/slow", ...RELAY_PATHS], "tools.json from storage")
   a.equal((await httpGet(`/v1/t/${gone}/agents.md`)).status, 401, "revoked token still 401 after the reload")
   const poll = await httpGet(`/v1/t/${keep}/_as_tasks/t1`)
   a.ok(poll.status === 202 && JSON.parse(poll.body).completed === false, "pending task still pollable", { poll })

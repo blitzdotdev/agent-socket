@@ -2,7 +2,7 @@
 // every agents.md the relay serves, after the app's own text; without it, agents.md ends with the app's text.
 
 import { Assert } from "../lib/assert.mjs"
-import { openRawWs, RELAY_IS_LOCAL } from "../lib/relay.mjs"
+import { openRawWs, RELAY_IS_LOCAL, withoutRelayNote } from "../lib/relay.mjs"
 import { bootRelay } from "../lib/boot.mjs"
 
 const NOTE = "Agent Socket is a free public service. Use it freely, but please don't abuse it."
@@ -27,12 +27,12 @@ export default async function () {
   try {
     const md = "# My app\n\nApp text.\n"
     const body = await agentsMd(relay.url, md)
-    a.ok(body.endsWith(`App text.\n\n---\n\n_${NOTE}_\n`), "the note is last, after the app's own text", { tail: body.slice(-200) })
+    a.ok(body.endsWith(`\n\n---\n\n_${NOTE}_\n`) && withoutRelayNote(body).endsWith("App text."), "the note is last, after the app's own text", { tail: body.slice(-200) })
     a.ok(body.includes("Tool-calling reference"), "the calling contract is still first")
   } finally { await relay.stop() }
   relay = await bootRelay({ vars })
   try {
     const body = await agentsMd(relay.url, "# My app\n\nApp text.\n")
-    a.ok(body.endsWith("App text.\n") && !body.includes("free public service"), "without AGENTS_MD_NOTE (a self-hosted relay), no note")
+    a.ok(withoutRelayNote(body).endsWith("App text.") && !body.includes("free public service"), "without AGENTS_MD_NOTE (a self-hosted relay), no note")
   } finally { await relay.stop() }
 }

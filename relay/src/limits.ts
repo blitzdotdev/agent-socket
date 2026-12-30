@@ -8,6 +8,7 @@
 //   APP_SESSIONS_PER_ADDRESS_HOUR  app mode: new app sessions per address in a rolling hour (apps.ts)
 //   FEEDBACK_PER_ADDRESS_HOUR      agent feedback per address in a rolling hour (feedback.ts);
 //                                  FEEDBACK_PER_HOUR counts it relay-wide in the global object
+//   LINKS_PER_ADDRESS_HOUR         new links with no app per address in a rolling hour (worker.ts)
 //
 // Unset or 0 turns a limit off. An entry stops counting as open after LIVE_MS
 // (longer than the 24 h resume hold), so a lost "ended" call can't lock an
@@ -190,6 +191,7 @@ export class LimitsServer extends DurableObject<Env> {
       sql.exec("CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, opened INTEGER NOT NULL, live_until INTEGER NOT NULL)")
       sql.exec("CREATE TABLE IF NOT EXISTS app_starts (session TEXT PRIMARY KEY, at INTEGER NOT NULL)")
       sql.exec("CREATE TABLE IF NOT EXISTS feedback_at (at INTEGER NOT NULL)")
+      sql.exec("CREATE TABLE IF NOT EXISTS links_at (at INTEGER NOT NULL)")
       this.ready = true
     }
     return sql
@@ -246,11 +248,20 @@ export class LimitsServer extends DurableObject<Env> {
 
   /** Counts one feedback if the address sent fewer than `cap` in the last hour. */
   countFeedback(cap: number): boolean {
+    return this.countHour("feedback_at", cap)
+  }
+
+  /** Counts one new link with no app if the address made fewer than `cap` in the last hour. */
+  countLink(cap: number): boolean {
+    return this.countHour("links_at", cap)
+  }
+
+  private countHour(table: "feedback_at" | "links_at", cap: number): boolean {
     const sql = this.table()
     const now = Date.now()
-    sql.exec("DELETE FROM feedback_at WHERE at <= ?", now - HOUR_MS)
-    if (sql.exec<{ n: number }>("SELECT count(*) AS n FROM feedback_at").one().n >= cap) return false
-    sql.exec("INSERT INTO feedback_at (at) VALUES (?)", now)
+    sql.exec(`DELETE FROM ${table} WHERE at <= ?`, now - HOUR_MS)
+    if (sql.exec<{ n: number }>(`SELECT count(*) AS n FROM ${table}`).one().n >= cap) return false
+    sql.exec(`INSERT INTO ${table} (at) VALUES (?)`, now)
     void this.ctx.storage.setAlarm(now + HOUR_MS + 60_000)
     return true
   }
@@ -261,7 +272,8 @@ export class LimitsServer extends DurableObject<Env> {
     sql.exec("DELETE FROM sessions WHERE opened < ? AND live_until < ?", now - DAY_MS, now)
     sql.exec("DELETE FROM app_starts WHERE at <= ?", now - HOUR_MS)
     sql.exec("DELETE FROM feedback_at WHERE at <= ?", now - HOUR_MS)
-    const left = sql.exec<{ n: number }>("SELECT (SELECT count(*) FROM sessions) + (SELECT count(*) FROM app_starts) + (SELECT count(*) FROM feedback_at) AS n").one().n
+    sql.exec("DELETE FROM links_at WHERE at <= ?", now - HOUR_MS)
+    const left = sql.exec<{ n: number }>("SELECT (SELECT count(*) FROM sessions) + (SELECT count(*) FROM app_starts) + (SELECT count(*) FROM feedback_at) + (SELECT count(*) FROM links_at) AS n").one().n
     if (left > 0) {
       await this.ctx.storage.setAlarm(now + HOUR_MS)
       return
