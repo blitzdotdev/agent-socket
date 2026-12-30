@@ -41,7 +41,7 @@
     .say b { color: #ff5c98; font-weight: 700; }
     .pill.saying { flex-wrap: wrap; width: min(calc(100vw - 24px), 400px); box-sizing: border-box; border-radius: 16px; padding: 9px 10px 8px 12px; }
     .pill.saying .text { flex: 1; min-width: 0; }
-    .opts { flex: 1 1 100%; order: -1; display: flex; flex-wrap: wrap; gap: 6px; }
+    .opts { flex: 1 1 100%; order: -1; display: flex; flex-wrap: wrap; gap: 6px; overflow-y: auto; }
     .opts[hidden] { display: none; }
     .opts button { flex: 1 1 auto; max-width: 100%; white-space: normal; overflow-wrap: anywhere; background: #f2f2f5; color: #16161a; }
     .pill.touch .opts button { max-width: 100%; white-space: normal; }
@@ -80,21 +80,36 @@
   // ── dragging ──
   const POS_KEY = "pill_pos"
   function place(x, y) {
+    fitHeight()
     const r = pill.getBoundingClientRect()
     x = Math.min(Math.max(0, x), innerWidth - r.width)
-    y = Math.min(Math.max(0, y), innerHeight - covered() - r.height)
+    // Inside what can be seen: below what is scrolled off the top, above what covers the bottom.
+    y = Math.max(hiddenTop(), Math.min(y, innerHeight - covered() - r.height))
     Object.assign(pill.style, { left: `${x}px`, top: `${y}px`, bottom: "auto" })
     return { x, y }
   }
-  // iPhone: how much of the page's bottom is out of sight (the keyboard, which the AI filling a field can open, or
-  // Safari's bottom toolbar as it grows). The bar, with Stop on it, stays above whatever covers it, by any amount.
+  // iPhone and iPad: how much of the page's bottom is out of sight (the keyboard, which the AI filling a field can open,
+  // or Safari's bottom toolbar as it grows). The bar, with Stop on it, stays above whatever covers it, by any amount.
   const vv = window.visualViewport
   const covered = () => (ios && vv && vv.scale === 1 ? Math.max(0, Math.round(innerHeight - vv.offsetTop - vv.height)) : 0)
-  let lifted = 0
+  // …and how much of its top: with the keyboard open iOS scrolls the visible part down, so a bar the person placed at
+  // the top would sit above it, its first line (what the AI says) out of sight.
+  const hiddenTop = () => (ios && vv && vv.scale === 1 ? Math.max(0, Math.round(vv.offsetTop)) : 0)
+  // A bar taller than what can be seen (the keyboard open, a question with many long answers): its answers scroll
+  // inside it, so the AI's words at the top and Stop at the bottom both stay in sight.
+  function fitHeight() {
+    if (opts.hidden) { if (opts.style.maxHeight) opts.style.maxHeight = ""; return }
+    const room = (ios && vv && vv.scale === 1 ? vv.height : innerHeight) - 24
+    const natural = pill.getBoundingClientRect().height - opts.clientHeight + opts.scrollHeight
+    const want = natural > room ? `${Math.max(48, Math.floor(opts.scrollHeight - (natural - room)))}px` : ""
+    if (opts.style.maxHeight !== want) opts.style.maxHeight = want
+  }
+  let lifted = "0 0"
   function lift() {
-    const h = covered()
-    if (drag || h === lifted) return
-    lifted = h
+    const h = covered(), seen = `${h} ${hiddenTop()}`  // a change at either edge moves it
+    if (drag || seen === lifted) return
+    lifted = seen
+    fitHeight()
     if (pill.style.top) return restore()  // the user placed it: back to that place, or as near as fits
     pill.style.bottom = h ? `${h + 12}px` : ""
   }
@@ -143,11 +158,12 @@
     }).catch(() => {})
   }
   addEventListener("resize", restore)
-  // The text changes length ("last: page_info 3s ago"); keep a placed pill on screen.
+  // The text changes length ("last: page_info 3s ago", a message above it); keep a placed pill in sight.
   const fit = new ResizeObserver(() => {
+    fitHeight()
     if (!pill.style.top || drag) return
     const r = pill.getBoundingClientRect()
-    if (r.right > innerWidth || r.bottom > innerHeight) place(r.left, r.top)
+    if (r.right > innerWidth || r.top < hiddenTop() || r.bottom > innerHeight - covered()) place(r.left, r.top)
   })
   fit.observe(pill)
 
