@@ -7,6 +7,8 @@
 //   - a restarted app: questions it lost end, those it names or hasn't heard go on; messages wait for connect();
 //   - while the app is away messages and questions are kept, and reach it after it resumes; none is given twice;
 //   - what everyone, the app included, has read is deleted;
+//   - two agents on one link hear each other once both gave their names;
+//   - the app hears when an agent has read its message, and a tool can pass on what its agent says;
 //   - such an app can't have its own /say or /read; an app without messages: true gets no frames and can't say.
 
 import { mkdtempSync, readdirSync, rmSync } from "node:fs"
@@ -44,7 +46,7 @@ export default async function () {
   const skip = await needsDebug()
   if (skip) return skip
   const a = new Assert("96-app-messages")
-  await Promise.all([talking(a), questions(a), refused(a), order(a), riding(a), heardAndPassedOn(a), restarted(a), olderStore(a)])
+  await Promise.all([talking(a), questions(a), refused(a), order(a), riding(a), heardAndPassedOn(a), oneLinkForTwo(a), restarted(a), olderStore(a)])
   await away(a)
 }
 
@@ -309,6 +311,23 @@ async function heardAndPassedOn(a) {
   a.equal(await late.say("too late").then(() => "taken", (e) => e.code), "protocol_error", "not once the call is answered")
   await sleep(200)
   a.equal(heard.length, 4, "the app doesn't hear about messages that aren't its own")
+  session.close()
+}
+
+// A person pastes the same link into two agents.
+async function oneLinkForTwo(a) {
+  const { session, link } = await app([{ path: "/info", description: "an object", handler: () => ({ ok: true }) }])
+  const L = await link(), other = await link()
+  await L.say("I'll take the header", "Claude")
+  a.ok((await L.get("/read")).json.messages[0].mine === true && !(await L.call("/info")).json.agents_say, "one name on a link: its messages are its own")
+  const waiting = L.get("/read?after=1&wait=true")
+  await sleep(300)
+  await L.say("Then I'll take the footer", "Codex")
+  const got = (await waiting).json.messages
+  a.equal(got.map((m) => [m.by, m.text, m.mine]), [["Codex", "Then I'll take the footer", undefined]], "a second name on it: the first agent's wait ends with what the second said")
+  await L.say("Good", "Claude")
+  a.equal((await L.call("/info")).json.agents_say?.map((m) => m.by), ["Claude"], "…and what is said on the link comes with its replies")
+  a.equal((await other.get("/read")).json.messages.map((m) => m.text), ["I'll take the header", "Then I'll take the footer", "Good"], "an agent on its own link has them all, once")
   session.close()
 }
 

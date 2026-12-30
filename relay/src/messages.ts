@@ -9,6 +9,9 @@
 // read it (a lost reply can be read again meanwhile), and MESSAGE_KEEP_MS after it was sent at most. It is for every
 // link the session had when it was sent, but the sender's; with none, anyone who joins may still read it.
 //
+// People paste one link into two agents. Once two names have spoken on a link it is `shared`: what is said there is for
+// that link too, and nothing is `mine`. The one who said it gets it back; without that the other would never hear it.
+//
 // At rest a message (its text and the sender's name) is sealed with the session's message key, AES-256-GCM. The key is
 // stored only wrapped: once per link under a key derived from the link's verifier, and once under the app's token key,
 // which comes from the resume secret (relay-do.ts). The session's object stores neither, so its storage alone can't open
@@ -203,8 +206,8 @@ function cleanOptions(v: unknown): string[] | null {
 type Row = { n: number; link: string; sealed: string; bytes: number; at: number; unread: string }
 export type Message = { n: number; from: "agent" | "person" | "app"; by: string | null; mine?: true; text: string; at: string }
 
-const shown = (row: Pick<Row, "n" | "link" | "at">, said: Said, link: string): Message =>
-  ({ n: row.n, from: said.from ?? "agent", by: said.by, ...(row.link === link ? { mine: true as const } : {}), text: said.text, at: new Date(row.at).toISOString() })
+const shown = (row: Pick<Row, "n" | "link" | "at">, said: Said, own: string | null): Message =>
+  ({ n: row.n, from: said.from ?? "agent", by: said.by, ...(row.link === own ? { mine: true as const } : {}), text: said.text, at: new Date(row.at).toISOString() })
 
 export class Messages {
   // The table exists; false again once the session's storage is wiped.
@@ -236,7 +239,7 @@ export class Messages {
   /** The session's storage was wiped. */
   reset(): void { this.ready = false }
 
-  /** Stores what `link` said, for `readers` (link ids, the sender's not among them). Why not, if it can't. */
+  /** Stores what `link` said, for `readers` (link ids). Why not, if it can't. */
   say(said: Said, link: string, readers: string[], key: string): { n: number; at: number } | { code: "rate_limited" | "too_many_messages"; retryAfter: number; message: string } {
     const s = messageSettings(this.env)
     const now = Date.now()
@@ -256,8 +259,8 @@ export class Messages {
     return { n, at: now }
   }
 
-  /** The messages after `after`, which `link` has now read. */
-  read(link: string, after: number, key: string): { messages: Message[]; last: number; more?: true } {
+  /** The messages after `after`, which `link` has now read. own: whose messages are the reader's own (null: nobody's, several agents share the link). */
+  read(link: string, after: number, key: string, own: string | null): { messages: Message[]; last: number; more?: true } {
     if (!this.exists()) return { messages: [], last: after }
     const now = Date.now()
     this.purge(now)
@@ -273,7 +276,7 @@ export class Messages {
       const said = openToken(row.sealed, key)
       if (said === null) continue
       size += bytes
-      messages.push(shown(row, JSON.parse(said) as Said, link))
+      messages.push(shown(row, JSON.parse(said) as Said, own))
       if (this.drop(row, link, now, readKeepMs) && row.link === APP_READER) this.heard(n)
     }
     return { messages, last: messages.at(-1)?.n ?? after, ...(more ? { more: true as const } : {}) }
@@ -293,7 +296,7 @@ export class Messages {
     for (const { row, said } of this.unreadBy(link, key)) {
       if (out.length && size + row.bytes > RIDE_BYTES) break
       size += row.bytes
-      out.push(shown(row, said, link))
+      out.push(shown(row, said, null))
       if (this.drop(row, link, now, readKeepMs) && row.link === APP_READER) this.heard(row.n)
       this.db.exec("INSERT OR IGNORE INTO rides (link, n, until) VALUES (?, ?, ?)", link, row.n, now + RIDE_MS)
     }
@@ -302,7 +305,7 @@ export class Messages {
       const said = row && (!out.length || size + row.bytes <= RIDE_BYTES) ? openToken(row.sealed, key) : null
       if (!said) continue
       size += row!.bytes
-      out.push(shown(row!, JSON.parse(said) as Said, link))
+      out.push(shown(row!, JSON.parse(said) as Said, null))
     }
     return out.sort((a, b) => a.n - b.n)
   }
@@ -343,9 +346,9 @@ export class Messages {
     for (const row of this.db.exec<Pick<Row, "n" | "unread">>("SELECT n, unread FROM messages WHERE instr(unread, ?) > 0", link).toArray()) this.drop(row, link, Date.now(), readKeepMs)
   }
 
-  /** Whether another link than `link` said something after `after`. */
-  hasNews(link: string, after: number): boolean {
-    return this.exists() && this.db.exec("SELECT 1 FROM messages WHERE n > ? AND link <> ? AND expires > ? LIMIT 1", after, link, Date.now()).toArray().length > 0
+  /** Whether anyone but `own` said something after `after`. */
+  hasNews(own: string | null, after: number): boolean {
+    return this.exists() && this.db.exec("SELECT 1 FROM messages WHERE n > ? AND link <> ? AND expires > ? LIMIT 1", after, own ?? "", Date.now()).toArray().length > 0
   }
 
   /** How many messages `link` hasn't read. */

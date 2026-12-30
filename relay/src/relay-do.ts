@@ -266,6 +266,8 @@ interface StoredToken {
   messageKey?: string
   /** The name this link's agent gave last with a message, sealed with the message key. */
   by?: string
+  /** Agents with different names have spoken on it, so it was given to several (messages.ts). */
+  shared?: true
   /** A link with no app: its creator's own. */
   creator?: true
 }
@@ -529,6 +531,14 @@ export class SessionServer extends Server<Env> {
     return key && this.meta?.messageKey ? openToken(this.meta.messageKey, messageWrapKey(key)) : null
   }
 
+  // Whose messages are the link's own: its, or nobody's when several agents share it.
+  private ownOf(link: string): string | null { return this.tokens.get(link)?.shared ? null : link }
+  // The links a message from `sender` is for.
+  private readersOf(sender: string): string[] {
+    const own = this.ownOf(sender)
+    return [...this.tokens.keys()].filter((id) => id !== own)
+  }
+
   // Sends the app what it hasn't confirmed yet (messages_read). It may get one twice; `n` tells.
   private sendMessages(): void {
     if (!this.reg?.messages) return
@@ -559,10 +569,10 @@ export class SessionServer extends Server<Env> {
       sender = link!
       said.by ??= known.by ? openToken(known.by, key) : null
     }
-    const r = this.messages!.say(said, sender, [...this.tokens.keys()].filter((id) => id !== sender), key)
+    const r = this.messages!.say(said, sender, this.readersOf(sender), key)
     if ("code" in r) return refuse(r.code, r.message)
     this.rearm()
-    this.wakeReaders(sender)
+    this.wakeReaders(this.ownOf(sender))
     this.send({ type: "say_reply", id: msg.id, ok: true, n: r.n })
   }
 
@@ -612,7 +622,7 @@ export class SessionServer extends Server<Env> {
     const link = url.searchParams.get("link") ?? ""
     this.ctx.acceptWebSocket(server, [READ_WAIT_TAG])
     server.serializeAttachment({ link })
-    if (!this.meta || !this.messages || this.messages.hasNews(link, Number(url.searchParams.get("after")) || 0)) this.wakeReader(server)
+    if (!this.meta || !this.messages || this.messages.hasNews(this.ownOf(link), Number(url.searchParams.get("after")) || 0)) this.wakeReader(server)
     return new Response(null, { status: 101, webSocket: client })
   }
 
@@ -696,11 +706,11 @@ export class SessionServer extends Server<Env> {
       if (!Number.isSafeInteger(after) || after < 0) return errorResponse("protocol_error", "after must be a message's number", 400)
       this.keepLink(false)
       const wait = ["true", "1"].includes(url.searchParams.get("wait") ?? "")
-      if (wait && !messages.hasNews(linkId, after)) {
+      if (wait && !messages.hasNews(this.ownOf(linkId), after)) {
         // Nothing from others yet: the worker waits, then asks again.
         return json({ messages: [], last: after }, req.headers.has(READ_AGAIN_HEADER) ? undefined : { [READ_WAIT_HEADER]: new URLSearchParams({ link: linkId, after: String(after) }).toString() })
       }
-      const got = messages.read(linkId, after, key)
+      const got = messages.read(linkId, after, key, this.ownOf(linkId))
       if (got.messages.length) this.rearm()
       return json(got)
     }
@@ -711,7 +721,7 @@ export class SessionServer extends Server<Env> {
     const known = link.by ? openToken(link.by, key) : null
     if (plain.by === null) plain.by = known
     else if (plain.by !== known) {
-      const stored = { ...link, by: sealToken(plain.by, key) }
+      const stored: StoredToken = { ...link, by: sealToken(plain.by, key), ...(known === null ? {} : { shared: true }) }
       this.tokens.set(linkId, stored)
       this.write(this.ctx.storage.put(`t:${linkId}`, stored))
     }
@@ -721,13 +731,13 @@ export class SessionServer extends Server<Env> {
       if (asked >= MAX_QUESTIONS) return errorResponse("too_many_questions", `${MAX_QUESTIONS} questions are already waiting for the person.`, 429)
       plain.ask = { id: generateVerifier(), options: question }
     }
-    const readers = [...this.tokens.keys()].filter((id) => id !== linkId)
+    const readers = this.readersOf(linkId)
     if (this.reg!.messages) readers.push(APP_READER)
     const r = messages.say(plain, linkId, readers, key)
     if ("code" in r) return errorResponse(r.code, r.message, 429, { "retry-after": String(r.retryAfter) })
     this.rearm()
     this.keepLink(true)
-    this.wakeReaders(linkId)
+    this.wakeReaders(this.ownOf(linkId))
     if (this.reg!.messages && this.appWs && stateOf(this.appWs)?.hears) this.sendMessage(r.n, plain, r.at)
     if (plain.ask) {
       this.results().exec("INSERT INTO results (id, task, via, expires, link_id) VALUES (?, 1, ?, ?, ?)", plain.ask.id, ASK_VIA, Date.now() + Math.min(this.resultKeepMs(), messageSettings(this.env).keepMs), linkId)
