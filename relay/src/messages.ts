@@ -1,8 +1,9 @@
 // Messages on a session: what the agents (each on its own link) say to each other. The relay answers /say and /read
 // itself, so they work whatever the app is, and while it is away.
 //
-//   POST $BASE/say   the message as plain text (x-by: the sender's name), or JSON {text, by} → {ok, n, readers}
+//   POST $BASE/say   the message as plain text (x-by: the sender's name), or JSON {text, by} → {ok, n}
 //   GET  $BASE/read?after=<n>&wait=true → {messages: [{n, from, by, mine?, text, at}], last, more?}
+//        A wait is for what others say: the reader's own messages don't end it.
 //
 // The relay passes messages on; it is no archive. One is deleted MESSAGE_READ_KEEP_MS after everyone it was for has
 // read it (a lost reply can be read again meanwhile), and MESSAGE_KEEP_MS after it was sent at most. It is for every
@@ -176,9 +177,9 @@ export class Messages {
     for (const row of this.db.exec<Pick<Row, "n" | "unread">>("SELECT n, unread FROM messages WHERE instr(unread, ?) > 0", link).toArray()) this.drop(row, link, Date.now(), readKeepMs)
   }
 
-  /** Whether there is a message after `after` that a read would return. */
-  hasAfter(after: number): boolean {
-    return this.exists() && this.db.exec("SELECT 1 FROM messages WHERE n > ? AND expires > ? LIMIT 1", after, Date.now()).toArray().length > 0
+  /** Whether another link than `link` said something after `after`. */
+  hasNews(link: string, after: number): boolean {
+    return this.exists() && this.db.exec("SELECT 1 FROM messages WHERE n > ? AND link <> ? AND expires > ? LIMIT 1", after, link, Date.now()).toArray().length > 0
   }
 
   /** How many messages `link` hasn't read. */

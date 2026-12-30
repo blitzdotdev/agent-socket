@@ -287,9 +287,9 @@ function stateOf(c: Connection): SocketState | null {
   try { return (c.state as SocketState | null) ?? null } catch { return null }
 }
 
-/** Worker → session object: a socket that hears when there is a message after `after` (readWait). */
+/** Worker → session object: a socket that hears when another link than `link` said something after `after` (readWait). */
 export const READ_WAIT_PATH = "/_as_read_wait"
-/** Session object → worker, never to the agent: nothing to read after this number yet, and the agent wants to wait. */
+/** Session object → worker, never to the agent: it wants to wait and nothing came yet; the query for the wait's socket. */
 export const READ_WAIT_HEADER = "x-as-read-wait"
 
 export class SessionServer extends Server<Env> {
@@ -525,10 +525,10 @@ export class SessionServer extends Server<Env> {
   // so a waiting agent doesn't keep the object awake. It only hears that there is something; the worker reads again.
   private readWait(url: URL): Response {
     const { 0: client, 1: server } = new WebSocketPair()
-    const after = Number(url.searchParams.get("after")) || 0
+    const link = url.searchParams.get("link") ?? ""
     this.ctx.acceptWebSocket(server, [READ_WAIT_TAG])
-    server.serializeAttachment({ after })
-    if (!this.meta || !this.messages || this.messages.hasAfter(after)) this.wakeReader(server)
+    server.serializeAttachment({ link })
+    if (!this.meta || !this.messages || this.messages.hasNews(link, Number(url.searchParams.get("after")) || 0)) this.wakeReader(server)
     return new Response(null, { status: 101, webSocket: client })
   }
 
@@ -536,8 +536,11 @@ export class SessionServer extends Server<Env> {
     try { ws.send("read"); ws.close(1000, "read") } catch { /* the worker already gave up */ }
   }
 
-  private wakeReaders(): void {
-    for (const ws of this.ctx.getWebSockets(READ_WAIT_TAG)) this.wakeReader(ws)
+  // by: the link that said something (its own waits go on), or null: the session ended.
+  private wakeReaders(by: string | null): void {
+    for (const ws of this.ctx.getWebSockets(READ_WAIT_TAG)) {
+      if (by === null || (ws.deserializeAttachment() as { link: string }).link !== by) this.wakeReader(ws)
+    }
   }
 
   private handleMessages(req: Request, url: URL, body: string, verifier: string, linkId: string, link: StoredToken): Response {
@@ -550,11 +553,15 @@ export class SessionServer extends Server<Env> {
       const given = url.searchParams.get("after")
       const after = given === null || given === "" ? 0 : Number(given)
       if (!Number.isSafeInteger(after) || after < 0) return errorResponse("protocol_error", "after must be a message's number", 400)
-      const wait = ["true", "1"].includes(url.searchParams.get("wait") ?? "")
+      // "over": the worker's, once the wait has ended.
+      const wait = url.searchParams.get("wait") ?? ""
+      if (["true", "1", "over"].includes(wait) && !messages.hasNews(linkId, after)) {
+        // Nothing from others yet: the worker waits, then asks again.
+        return json({ messages: [], last: after }, wait === "over" ? undefined : { [READ_WAIT_HEADER]: new URLSearchParams({ link: linkId, after: String(after) }).toString() })
+      }
       const got = messages.read(linkId, after, key)
       if (got.messages.length) this.rearm()
-      // Nothing yet: the worker waits, then asks again.
-      return json(got, wait && !got.messages.length ? { [READ_WAIT_HEADER]: String(after) } : undefined)
+      return json(got)
     }
     if (req.method !== "POST") return errorResponse("not_found", `use POST ${SAY_PATH}`, 405, { allow: "POST" })
     const said = parseSaid(body, req.headers.get("content-type"), req.headers.get("x-by"), messageSettings(this.env).maxBytes)
@@ -566,12 +573,11 @@ export class SessionServer extends Server<Env> {
       this.tokens.set(linkId, stored)
       this.write(this.ctx.storage.put(`t:${linkId}`, stored))
     }
-    const readers = [...this.tokens.keys()].filter((id) => id !== linkId)
-    const r = messages.say(said, linkId, readers, key)
+    const r = messages.say(said, linkId, [...this.tokens.keys()].filter((id) => id !== linkId), key)
     if ("code" in r) return errorResponse(r.code, r.message, 429, { "retry-after": String(r.retryAfter) })
     this.rearm()
-    this.wakeReaders()
-    return json({ ok: true, n: r.n, readers: readers.length })
+    this.wakeReaders(linkId)
+    return json({ ok: true, n: r.n })
   }
 
   private setDeadline(c: Connection, onExpiry: () => void): void {
@@ -667,7 +673,7 @@ export class SessionServer extends Server<Env> {
     this.resultsReady = false
     this.subs?.reset()
     this.messages?.reset()
-    this.wakeReaders()
+    this.wakeReaders(null)
     if (this.debug) console.log(`[DO] session ended sessionId=${this.sessionId}`)
   }
 

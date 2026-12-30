@@ -197,12 +197,12 @@ const worker = {
       }
       const stub = env.RELAY.get(env.RELAY.idFromName(parsed.sessionId))
       let res = await stub.fetch(new Request(req, { body }))
-      const waitAfter = res.headers.get(READ_WAIT_HEADER)
-      if (waitAfter !== null) {
-        // GET /read?wait=true with nothing to read: wait here, then read again without waiting.
-        await untilMessage(stub, waitAfter, messageSettings(env).waitMs)
+      const waitFor = res.headers.get(READ_WAIT_HEADER)
+      if (waitFor !== null) {
+        // GET /read?wait=true with nothing new: wait here, then ask again.
+        await untilMessage(stub, waitFor, messageSettings(env).waitMs)
         const again = new URL(req.url)
-        again.searchParams.delete("wait")
+        again.searchParams.set("wait", "over")
         res = await stub.fetch(new Request(again, req))
       }
       if (!res.headers.has(NO_SESSION_HEADER)) return res
@@ -221,9 +221,9 @@ const worker = {
   },
 } satisfies ExportedHandler<Env>
 
-// Until the session has a message after `after`, or `ms` have passed (relay-do.ts readWait).
-async function untilMessage(stub: DurableObjectStub, after: string, ms: number): Promise<void> {
-  const ws = (await stub.fetch(`https://session${READ_WAIT_PATH}?after=${after}`, { headers: { upgrade: "websocket" } })).webSocket
+// Until the session has the message `query` asks for, or `ms` have passed (relay-do.ts readWait).
+async function untilMessage(stub: DurableObjectStub, query: string, ms: number): Promise<void> {
+  const ws = (await stub.fetch(`https://session${READ_WAIT_PATH}?${query}`, { headers: { upgrade: "websocket" } })).webSocket
   if (!ws) return
   ws.accept()
   await new Promise<void>((resolve) => {
