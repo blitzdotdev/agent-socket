@@ -539,6 +539,18 @@ export class SessionServer extends Server<Env> {
     return [...this.tokens.keys()].filter((id) => id !== own)
   }
 
+  // The name to show with what is said on a link: the one given with it, which the link keeps, or else its last one. A
+  // second name means that a second agent has the link.
+  private nameOn(linkId: string, given: string | null, key: string): string | null {
+    const link = this.tokens.get(linkId)!
+    const known = link.by ? openToken(link.by, key) : null
+    if (given === null || given === known) return known
+    const stored: StoredToken = { ...link, by: sealToken(given, key), ...(known === null ? {} : { shared: true }) }
+    this.tokens.set(linkId, stored)
+    this.write(this.ctx.storage.put(`t:${linkId}`, stored))
+    return given
+  }
+
   // Sends the app what it hasn't confirmed yet (messages_read). It may get one twice; `n` tells.
   private sendMessages(): void {
     if (!this.reg?.messages) return
@@ -564,10 +576,9 @@ export class SessionServer extends Server<Env> {
     if (msg.call === undefined) said.from = msg.from === "person" ? "person" : "app"
     else {
       const link = typeof msg.call === "string" ? this.linkOfCall(msg.call) : undefined
-      const known = link === undefined ? undefined : this.tokens.get(link)
-      if (!known) return refuse("protocol_error", "call must be a tool call this app hasn't answered yet")
-      sender = link!
-      said.by ??= known.by ? openToken(known.by, key) : null
+      if (link === undefined || !this.tokens.has(link)) return refuse("protocol_error", "call must be a tool call this app hasn't answered yet")
+      sender = link
+      said.by = this.nameOn(link, said.by, key)
     }
     const r = this.messages!.say(said, sender, this.readersOf(sender), key)
     if ("code" in r) return refuse(r.code, r.message)
@@ -718,13 +729,7 @@ export class SessionServer extends Server<Env> {
     const said = parseSaid(body, req.headers.get("content-type"), req.headers.get("x-by"), messageSettings(this.env).maxBytes, !!this.reg?.messages)
     if ("status" in said) return errorResponse(said.code, said.message, said.status)
     const { question, ...plain } = said
-    const known = link.by ? openToken(link.by, key) : null
-    if (plain.by === null) plain.by = known
-    else if (plain.by !== known) {
-      const stored: StoredToken = { ...link, by: sealToken(plain.by, key), ...(known === null ? {} : { shared: true }) }
-      this.tokens.set(linkId, stored)
-      this.write(this.ctx.storage.put(`t:${linkId}`, stored))
-    }
+    plain.by = this.nameOn(linkId, plain.by, key)
     if (question) {
       this.purgeResults()
       const asked = this.results().exec<{ c: number }>("SELECT count(*) AS c FROM results WHERE via = ? AND status IS NULL", ASK_VIA).one().c

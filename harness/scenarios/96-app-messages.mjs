@@ -307,9 +307,9 @@ async function heardAndPassedOn(a) {
   const read = (await B.get("/read?after=2")).json.messages
   a.equal(read.map((m) => [m.from, m.by, m.text, m.mine]), [["agent", "Claude", "All done", undefined]], "…the others get it as that agent's")
   a.equal((await A.get("/read?after=2")).json.messages[0].mine, true, "…and it is the agent's own")
-  await A.say("named", "Codex")
+  await A.say("named", "Claude")
   await notify(A, { text: "no name given" })
-  a.equal((await B.get("/read?after=4")).json.messages[0].by, "Codex", "without a name, the one its agent gave last")
+  a.equal((await B.get("/read?after=4")).json.messages[0].by, "Claude", "without a name, the one its agent gave last")
   a.equal(got.map((m) => m.text), ["named"], "the app isn't sent what it passed on")
   const slow = await fetch(`${A.base}/slow`, { method: "POST", body: "{}", headers: { prefer: "respond-async" } })
   const { taskId } = await slow.json()
@@ -317,6 +317,8 @@ async function heardAndPassedOn(a) {
   a.ok(slow.status === 202 && (await A.get(`/_as_tasks/${taskId}`)).json.said === 6, "also from a call that is a task by now")
   a.equal(await late.say("too late").then(() => "taken", (e) => e.code), "protocol_error", "not once the call is answered")
   await sleep(200)
+  await notify(A, { text: "I have this link too", by: "Codex" })
+  a.equal((await A.call("/info")).json.agents_say?.map((m) => m.by), ["Codex"], "a second name given that way shows that two agents have the link")
   a.equal(heard.length, 3, "the app doesn't hear about messages that aren't its own")
   session.close()
 }
