@@ -483,11 +483,11 @@ class SessionImpl implements Session {
     })
   }
 
-  say(text: string, opts: { from?: "person" | "app"; by?: string } = {}): Promise<{ n: number }> {
-    return this._say(text, { from: opts.from ?? "person", by: opts.by })
+  say(text: string, opts: { from?: "person" | "app"; by?: string; once?: string } = {}): Promise<{ n: number }> {
+    return this._say(text, { from: opts.from ?? "person", by: opts.by, ...(opts.once ? { once: opts.once } : {}) })
   }
 
-  async _say(text: string, { by, ...as }: { from?: "person" | "app"; call?: string; by?: string }): Promise<{ n: number }> {
+  async _say(text: string, { by, ...as }: { from?: "person" | "app"; call?: string; by?: string; once?: string }): Promise<{ n: number }> {
     if (!this.onMessage) throw new Error("say: connect with onMessage first")
     await this._waitConnected()
     if (!this.messages) throw Object.assign(new Error("say: this relay has no messages"), { code: "unsupported" })
@@ -589,7 +589,7 @@ class SessionImpl implements Session {
         this._takeMessage(msg)
         return
       case "heard":
-        try { this.onHeard?.(msg.n) } catch (e) { console.error("[agent-socket] onHeard failed:", e) }
+        this._messageChain = this._messageChain.then(() => this.onHeard?.(msg.n)).catch((e) => { console.error("[agent-socket] onHeard failed:", e) })
         return
       case "ping":
         this._sendFrame({ type: "pong", id: msg.id })
