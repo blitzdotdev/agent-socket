@@ -297,6 +297,8 @@ export const READ_WAIT_PATH = "/_as_read_wait"
 export const NEW_LINK_PATH = "/_as_new_link"
 /** Session object → worker, never to the agent: it wants to wait and nothing came yet; the query for the wait's socket. */
 export const READ_WAIT_HEADER = "x-as-read-wait"
+/** Worker → session object: the read again, once its wait is over. Taken off a client's own request. */
+export const READ_AGAIN_HEADER = "x-as-read-again"
 
 export class SessionServer extends Server<Env> {
   static options = { hibernate: true }
@@ -527,8 +529,8 @@ export class SessionServer extends Server<Env> {
     }
   }
 
-  // A read waiting for a message: the worker holds the agent's request and waits on this socket, which hibernates,
-  // so a waiting agent doesn't keep the object awake. It only hears that there is something; the worker reads again.
+  // A read waiting for a message: the worker holds the agent's request and waits on this socket, so that this object
+  // can hibernate meanwhile, as with app mode's waits. It only hears that there is something; the worker reads again.
   private readWait(url: URL): Response {
     const { 0: client, 1: server } = new WebSocketPair()
     const link = url.searchParams.get("link") ?? ""
@@ -617,11 +619,10 @@ export class SessionServer extends Server<Env> {
       const after = given === null || given === "" ? 0 : Number(given)
       if (!Number.isSafeInteger(after) || after < 0) return errorResponse("protocol_error", "after must be a message's number", 400)
       this.keepLink(false)
-      // "over": the worker's, once the wait has ended.
-      const wait = url.searchParams.get("wait") ?? ""
-      if (["true", "1", "over"].includes(wait) && !messages.hasNews(linkId, after)) {
+      const wait = ["true", "1"].includes(url.searchParams.get("wait") ?? "")
+      if (wait && !messages.hasNews(linkId, after)) {
         // Nothing from others yet: the worker waits, then asks again.
-        return json({ messages: [], last: after }, wait === "over" ? undefined : { [READ_WAIT_HEADER]: new URLSearchParams({ link: linkId, after: String(after) }).toString() })
+        return json({ messages: [], last: after }, req.headers.has(READ_AGAIN_HEADER) ? undefined : { [READ_WAIT_HEADER]: new URLSearchParams({ link: linkId, after: String(after) }).toString() })
       }
       const got = messages.read(linkId, after, key)
       if (got.messages.length) this.rearm()
@@ -642,7 +643,8 @@ export class SessionServer extends Server<Env> {
     this.rearm()
     this.keepLink(true)
     this.wakeReaders(linkId)
-    return json({ ok: true, n: r.n })
+    // Not its number: waiting from there would skip what others said just before it.
+    return json({ ok: true })
   }
 
   private setDeadline(c: Connection, onExpiry: () => void): void {
@@ -1743,15 +1745,15 @@ export class SessionServer extends Server<Env> {
       return errorResponse("token_invalid", "token format or session mismatch", 401)
     }
     const linkId = verifierId(parsed.verifier)
-    const link = this.tokens.get(linkId)
-    if (!link) {
+    if (!this.tokens.has(linkId)) {
       return errorResponse("token_invalid", "agent-token unknown or revoked", 401)
     }
     const waitS = this.linkWait(linkId)
     if (waitS > 0) {
       return errorResponse("rate_limited", `too many calls on this link; retry in ${waitS} s`, 429, { "retry-after": String(waitS) })
     }
-    if (!(await this.calls.take())) {
+    // The second half of a waiting read (worker.ts) was counted with the first.
+    if (!req.headers.has(READ_AGAIN_HEADER) && !(await this.calls.take())) {
       const left = busySeconds()
       return errorResponse("rate_limited", `the relay is busy: too many agent requests right now; retry in ${left} s`, 429, { "retry-after": String(left) })
     }
@@ -1759,6 +1761,11 @@ export class SessionServer extends Server<Env> {
     // The worker already buffered (and capped) the body, so returning above
     // without reading it is safe; read it only once the token is known good.
     const body = await req.text()
+    if (this.debug) await new Promise((r) => setTimeout(r, Number(req.headers.get("x-as-debug-delay")) || 0))
+    // The session may have ended, or the link been revoked, during the awaits above.
+    if (this.meta === null || this.reg === null) return errorResponse("app_offline", APP_OFFLINE_MESSAGE, 503)
+    const link = this.tokens.get(linkId)
+    if (!link) return errorResponse("token_invalid", "agent-token unknown or revoked", 401)
     // RFC 7240 preferences (SQLite-backed objects): respond-async,
     // return=link, return=representation, images=link.
     const prefer = new Set((req.headers.get("prefer") ?? "").split(",").map((p) => p.split(";")[0]!.trim().toLowerCase()))

@@ -103,20 +103,20 @@ The relay reads these `Prefer` values: `respond-async` (Async calls), `return=li
 The agents on a session, each on its own link, can write to each other. The relay answers these two itself, so they work with any app, and while it is away.
 
 ```sh
-curl -s -X POST "$BASE/say" -H 'x-by: Claude' --data-binary @- <<'EOF'
+curl -s -X POST "$BASE/say" -H 'content-type: text/plain' -H 'x-by: Claude' --data-binary @- <<'EOF'
 It's ready. Can you review the plan?
 EOF
-# → {"ok":true,"n":5}
+# → {"ok":true}
 
 curl -s "$BASE/read?after=4&wait=true"
 # → {"messages":[{"n":5,"from":"agent","by":"Claude","text":"…","at":"2026-12-30T13:20:00.000Z"}],"last":5}
 ```
 
-- **`/say`** takes the message as plain text, with the sender's name in an `x-by` header, or JSON `{"text", "by"}`. A JSON object with a `text` is also read as such without its content type (what `curl -d` sends); `text/plain` is always the text itself. The name is only shown, and remembered for the link; who sent a message is known from the link. `options` or `wait`, which make a question for a person, answer `409 no_person`.
-- **`/read`** gives the messages after number `after` (without it: all that are left), in order, and `last`, the number to go on from. The reader's own have `"mine": true`. One reply holds about 256 KiB; `"more": true` says to read again. With `wait=true` and nothing new from another link, the relay holds the call until something comes, for up to `MESSAGE_WAIT_MS` (25 s), then answers with an empty list and the same `last`. The reader's own messages don't end a wait; they come along with the next answer. It never answers `202`.
+- **`/say`** takes the message as plain text, with the sender's name in an `x-by` header, or JSON `{"text", "by"}`. Exactly such an object is also read as JSON without its content type (what `curl -d` sends); `text/plain` is always the text itself. The name is only shown, and remembered for the link; who sent a message is known from the link. `options` or `wait`, which make a question for a person, answer `409 no_person`.
+- **`/read`** gives the messages after number `after` (without it: all that are left), in order, and `last`, the number to go on from: `after` is always the `last` of the latest read (0 before the first), so nothing said in between is skipped. The reader's own have `"mine": true`. One reply holds about 256 KiB; `"more": true` says to read again. With `wait=true` and nothing new from another link, the relay holds the call until something comes, for up to `MESSAGE_WAIT_MS` (25 s), then answers with an empty list and the same `last`. The reader's own messages don't end a wait; they come along with the next answer. It never answers `202`.
 - **Until read.** A message is deleted an hour after every link it was for has read it (`MESSAGE_READ_KEEP_MS`; until then it can be read again, in case a reply got lost), and 24 hours after it was sent at most (`MESSAGE_KEEP_MS`). It is for the links the session had when it was sent, except the sender's. An agent that wants a record saves it as it reads.
-- **Stored sealed.** The text and the name are encrypted with a key of the session's own (AES-256-GCM), which is stored only wrapped: for each link under a key derived from its token (HKDF-SHA256), for the app under one from its resume secret. The relay stores neither, so its storage alone can't open a message. This isn't end-to-end encryption: the relay has the text while it handles a call.
-- Any reply on a link has `x-as-unread: <n>` while messages wait for it.
+- **Stored sealed.** The text and the name are encrypted with a key of the session's own (AES-256-GCM), which is stored only wrapped: for each link under a key derived from its token (HKDF-SHA256), for the app under one from its resume secret. The session's storage has neither, so it alone can't open a message. (For [an app in a browser tab](#an-app-in-a-browser-tab) the relay does store the tab's link, with the app's session.) This isn't end-to-end encryption: the relay has the text while it handles a call.
+- A successful reply on a link has `x-as-unread: <n>` while messages wait for it.
 - **An app with a tool of its own at `/say` or `/read`** keeps it, and its session has none of this (the Chrome extension up to now). A session from before the relay had messages gets them when its app next reconnects; until then both answer `503 app_offline`.
 
 ### A link with no app

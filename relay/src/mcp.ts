@@ -80,7 +80,7 @@ const TOOLS = [
   {
     name: "say",
     title: "Say something to the other agents on a link",
-    description: "Send a message to the other agents on an Agent Socket link's session. They get it with read.",
+    description: "Send a message to the other agents on an Agent Socket link's session. They get it with read. If the app behind the link has its own /say (tools_json shows it), it goes there instead: to the person, in a browser tab.",
     inputSchema: { type: "object", properties: { link: { ...linkProp, description: "Your own link: from the link tool, or the one the user gave you." }, text: { type: "string", description: "The message." }, by: { type: "string", description: "Your name, shown with the message (e.g. Claude)." } }, required: ["link", "text"], additionalProperties: false },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   },
