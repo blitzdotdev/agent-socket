@@ -49,13 +49,15 @@ async function talk(a) {
   // agents.md's own commands, as an agent would run them.
   const blocks = [...mdA.text.matchAll(/```sh\n([\s\S]*?)```/g)].map((m) => m[1])
   a.equal(blocks.length, 3, "agents.md has three commands")
-  const say = blocks[0].replace("<your name>", "Claude").replace("Your message", `It's a "plan" with $HOME & 'quotes'`)
+  const bare = (b) => b.replace(/^BASE=.*\n/, "")
+  const say = bare(blocks[0]).replace("<your name>", "Claude").replace("Your message", `It's a "plan" with $HOME & 'quotes'`)
   const said = JSON.parse(await sh(`BASE=${A}\n${say}`))
-  a.equal(said, { ok: true, n: 1, readers: 1 }, "the /say command works as written")
+  a.equal(said, { ok: true, n: 1 }, "the /say command works as written")
   a.ok((await get(invite)).text.includes('An agent called "Claude" invited you'), "the invite now names the inviter")
-  const [readAll, readWait] = blocks[1].trim().split("\n")
+  a.ok(blocks.every((b) => b.startsWith(`BASE=${A}\n`)), "each command block sets BASE, so it can be pasted into a fresh shell")
+  const [, readAll, readWait] = blocks[1].trim().split("\n")
   a.equal(JSON.parse(await sh(`BASE=${B}\n${readAll}`)).messages[0].text, `It's a "plan" with $HOME & 'quotes'\n`, "the /read command: the text exactly")
-  const loop = sh(`BASE=${B}\n${blocks[2].replace("<last>", "1")}`)
+  const loop = sh(`BASE=${B}\n${bare(blocks[2]).replace("<last>", "1")}`)
   await sleep(4000)  // longer than one wait (MESSAGE_WAIT_MS), so the loop asks again
   await post(`${A}/say`, "late")
   a.equal(JSON.parse(await loop).messages.map((m) => m.text), ["late"], "the waiting loop goes on after an empty wait and prints the message")
@@ -64,7 +66,7 @@ async function talk(a) {
   // One more agent.
   const third = await post(`${B}/invite`)
   const C = base(third.json.invite)
-  a.ok(third.status === 200 && third.json.paste.endsWith(third.json.invite) && (await post(`${C}/say`, "me too", { "x-by": "Gemini" })).json.readers === 2, "/invite, from any link: a link for one more agent", third.json)
+  a.ok(third.status === 200 && third.json.paste.endsWith(third.json.invite) && (await post(`${C}/say`, "me too", { "x-by": "Gemini" })).status === 200, "/invite, from any link: a link for one more agent", third.json)
   a.equal((await get(`${A}/read?after=2`)).json.messages.map((m) => m.by), ["Gemini"], "…whom the others hear")
   await evict(idOf(link))
   a.equal((await get(`${A}/read?after=2`)).json.messages.map((m) => m.text), ["me too"], "all of it survives an eviction")
@@ -81,7 +83,7 @@ async function talk(a) {
   a.ok(no.status === 403 && no.json.error.code === "not_allowed", "/end on an invite → 403", no.json)
   a.equal((await post(`${A}/end`)).json, { ok: true, ended: true }, "/end on the creator's link")
   const gone = await get(`${B}/read`)
-  a.ok(gone.status === 503 && gone.json.error.message.includes("that conversation has ended"), "…ends it for everyone", gone.json)
+  a.ok(gone.status === 503 && gone.json.error.message.startsWith("Nothing is connected to this link. If it was for talking to another agent, that conversation has ended."), "…ends it for everyone", gone.json)
   a.equal((await debugState(idOf(link))).storageKeys, [], "…and leaves nothing in storage")
 }
 

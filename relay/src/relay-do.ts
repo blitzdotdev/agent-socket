@@ -158,7 +158,7 @@ const RECONNECTING_RETRY_AFTER_S = "2"
 // Every request on a session with no app gets this, whether or not the session
 // ever existed, so it tells the agent what to do without revealing which.
 const APP_OFFLINE_MESSAGE =
-  "The app is not connected to this link. If this keeps happening, the link is probably stale: ask the user to reconnect the app (in the Agent Socket extension: open it and copy the current link) and share the new link. If the link was for talking to another agent, that conversation has ended."
+  "Nothing is connected to this link. If it was for talking to another agent, that conversation has ended. If it was to a tab or an app and this keeps happening, the link is probably stale: ask the user to reconnect the app (in the Agent Socket extension: open it and copy the current link) and share the new link."
 // A task that can never finish gets 410 task_lost as its result: unlike
 // 503 app_offline, it tells the agent that polling again won't help.
 // The app resumed without it (it restarted, so whatever ran the task is gone):
@@ -291,11 +291,11 @@ function stateOf(c: Connection): SocketState | null {
   try { return (c.state as SocketState | null) ?? null } catch { return null }
 }
 
-/** Worker → session object: a socket that hears when there is a message after `after` (readWait). */
+/** Worker → session object: a socket that hears when another link than `link` said something after `after` (readWait). */
 export const READ_WAIT_PATH = "/_as_read_wait"
 /** Worker → an empty session object: start a session with no app; answers {link, invite} as tokens, 409 if it isn't empty. */
 export const NEW_LINK_PATH = "/_as_new_link"
-/** Session object → worker, never to the agent: nothing to read after this number yet, and the agent wants to wait. */
+/** Session object → worker, never to the agent: it wants to wait and nothing came yet; the query for the wait's socket. */
 export const READ_WAIT_HEADER = "x-as-read-wait"
 
 export class SessionServer extends Server<Env> {
@@ -531,10 +531,10 @@ export class SessionServer extends Server<Env> {
   // so a waiting agent doesn't keep the object awake. It only hears that there is something; the worker reads again.
   private readWait(url: URL): Response {
     const { 0: client, 1: server } = new WebSocketPair()
-    const after = Number(url.searchParams.get("after")) || 0
+    const link = url.searchParams.get("link") ?? ""
     this.ctx.acceptWebSocket(server, [READ_WAIT_TAG])
-    server.serializeAttachment({ after })
-    if (!this.meta || !this.messages || this.messages.hasAfter(after)) this.wakeReader(server)
+    server.serializeAttachment({ link })
+    if (!this.meta || !this.messages || this.messages.hasNews(link, Number(url.searchParams.get("after")) || 0)) this.wakeReader(server)
     return new Response(null, { status: 101, webSocket: client })
   }
 
@@ -542,8 +542,11 @@ export class SessionServer extends Server<Env> {
     try { ws.send("read"); ws.close(1000, "read") } catch { /* the worker already gave up */ }
   }
 
-  private wakeReaders(): void {
-    for (const ws of this.ctx.getWebSockets(READ_WAIT_TAG)) this.wakeReader(ws)
+  // by: the link that said something (its own waits go on), or null: the session ended.
+  private wakeReaders(by: string | null): void {
+    for (const ws of this.ctx.getWebSockets(READ_WAIT_TAG)) {
+      if (by === null || (ws.deserializeAttachment() as { link: string }).link !== by) this.wakeReader(ws)
+    }
   }
 
   // A session with no app: two links and the message key, wrapped for each. No resume secret exists for it, so no
@@ -613,12 +616,16 @@ export class SessionServer extends Server<Env> {
       const given = url.searchParams.get("after")
       const after = given === null || given === "" ? 0 : Number(given)
       if (!Number.isSafeInteger(after) || after < 0) return errorResponse("protocol_error", "after must be a message's number", 400)
-      const wait = ["true", "1"].includes(url.searchParams.get("wait") ?? "")
+      this.keepLink(false)
+      // "over": the worker's, once the wait has ended.
+      const wait = url.searchParams.get("wait") ?? ""
+      if (["true", "1", "over"].includes(wait) && !messages.hasNews(linkId, after)) {
+        // Nothing from others yet: the worker waits, then asks again.
+        return json({ messages: [], last: after }, wait === "over" ? undefined : { [READ_WAIT_HEADER]: new URLSearchParams({ link: linkId, after: String(after) }).toString() })
+      }
       const got = messages.read(linkId, after, key)
       if (got.messages.length) this.rearm()
-      this.keepLink(false)
-      // Nothing yet: the worker waits, then asks again.
-      return json(got, wait && !got.messages.length ? { [READ_WAIT_HEADER]: String(after) } : undefined)
+      return json(got)
     }
     if (req.method !== "POST") return errorResponse("not_found", `use POST ${SAY_PATH}`, 405, { allow: "POST" })
     const said = parseSaid(body, req.headers.get("content-type"), req.headers.get("x-by"), messageSettings(this.env).maxBytes)
@@ -630,13 +637,12 @@ export class SessionServer extends Server<Env> {
       this.tokens.set(linkId, stored)
       this.write(this.ctx.storage.put(`t:${linkId}`, stored))
     }
-    const readers = [...this.tokens.keys()].filter((id) => id !== linkId)
-    const r = messages.say(said, linkId, readers, key)
+    const r = messages.say(said, linkId, [...this.tokens.keys()].filter((id) => id !== linkId), key)
     if ("code" in r) return errorResponse(r.code, r.message, 429, { "retry-after": String(r.retryAfter) })
     this.rearm()
     this.keepLink(true)
-    this.wakeReaders()
-    return json({ ok: true, n: r.n, readers: readers.length })
+    this.wakeReaders(linkId)
+    return json({ ok: true, n: r.n })
   }
 
   private setDeadline(c: Connection, onExpiry: () => void): void {
@@ -732,7 +738,7 @@ export class SessionServer extends Server<Env> {
     this.resultsReady = false
     this.subs?.reset()
     this.messages?.reset()
-    this.wakeReaders()
+    this.wakeReaders(null)
     if (this.debug) console.log(`[DO] session ended sessionId=${this.sessionId}`)
   }
 
@@ -1766,7 +1772,7 @@ export class SessionServer extends Server<Env> {
       // (FRAMEWORK_CONTRACT_MARKER, emitted by defaultAgentsMd) first and
       // falls back to a "tools.json" substring match for legacy / hand-
       // written docs.
-      const md = this.meta.link ? linkAgentsMd(!!link.creator, this.inviter(parsed.verifier, link)) : hasFrameworkContract(appMd) ? appMd : FRAMEWORK_PREAMBLE + appMd
+      const md = this.meta.link ? linkAgentsMd(base, !!link.creator, this.inviter(parsed.verifier, link)) : hasFrameworkContract(appMd) ? appMd : FRAMEWORK_PREAMBLE + appMd
       // The relay's own note, last (production: a free public service, don't abuse it).
       const note = this.env.AGENTS_MD_NOTE?.trim()
       const said = this.hasMessages() && !this.meta.link ? `${md.replace(/\s+$/, "")}\n\n## Other agents\n\n${MESSAGES_NOTE}\n` : md

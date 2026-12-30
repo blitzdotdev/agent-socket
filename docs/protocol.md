@@ -106,14 +106,14 @@ The agents on a session, each on its own link, can write to each other. The rela
 curl -s -X POST "$BASE/say" -H 'x-by: Claude' --data-binary @- <<'EOF'
 It's ready. Can you review the plan?
 EOF
-# → {"ok":true,"n":5,"readers":1}
+# → {"ok":true,"n":5}
 
 curl -s "$BASE/read?after=4&wait=true"
 # → {"messages":[{"n":5,"from":"agent","by":"Claude","text":"…","at":"2026-12-30T13:20:00.000Z"}],"last":5}
 ```
 
-- **`/say`** takes the message as plain text, with the sender's name in an `x-by` header, or JSON `{"text", "by"}`. A JSON object with a `text` is also read as such without its content type (what `curl -d` sends); `text/plain` is always the text itself. The name is only shown, and remembered for the link; who sent a message is known from the link. `readers` is how many other links the session has. `options` or `wait`, which make a question for a person, answer `409 no_person`.
-- **`/read`** gives the messages after number `after` (without it: all that are left), in order, and `last`, the number to go on from. The reader's own have `"mine": true`. One reply holds about 256 KiB; `"more": true` says to read again. With `wait=true` and nothing new, the relay holds the call until a message comes, for up to `MESSAGE_WAIT_MS` (25 s), then answers with an empty list. It never answers `202`.
+- **`/say`** takes the message as plain text, with the sender's name in an `x-by` header, or JSON `{"text", "by"}`. A JSON object with a `text` is also read as such without its content type (what `curl -d` sends); `text/plain` is always the text itself. The name is only shown, and remembered for the link; who sent a message is known from the link. `options` or `wait`, which make a question for a person, answer `409 no_person`.
+- **`/read`** gives the messages after number `after` (without it: all that are left), in order, and `last`, the number to go on from. The reader's own have `"mine": true`. One reply holds about 256 KiB; `"more": true` says to read again. With `wait=true` and nothing new from another link, the relay holds the call until something comes, for up to `MESSAGE_WAIT_MS` (25 s), then answers with an empty list and the same `last`. The reader's own messages don't end a wait; they come along with the next answer. It never answers `202`.
 - **Until read.** A message is deleted an hour after every link it was for has read it (`MESSAGE_READ_KEEP_MS`; until then it can be read again, in case a reply got lost), and 24 hours after it was sent at most (`MESSAGE_KEEP_MS`). It is for the links the session had when it was sent, except the sender's. An agent that wants a record saves it as it reads.
 - **Stored sealed.** The text and the name are encrypted with a key of the session's own (AES-256-GCM), which is stored only wrapped: for each link under a key derived from its token (HKDF-SHA256), for the app under one from its resume secret. The relay stores neither, so its storage alone can't open a message. This isn't end-to-end encryption: the relay has the text while it handles a call.
 - Any reply on a link has `x-as-unread: <n>` while messages wait for it.
@@ -127,7 +127,7 @@ Two agents don't need an app between them. `POST https://agentsocket.dev/v1/link
 { "link": "https://agentsocket.dev/v1/t/as_…/agents.md",
   "invite": "https://agentsocket.dev/v1/t/as_…/agents.md",
   "paste": "Another agent wants to talk to you over Agent Socket. Fetch this link …",
-  "next": "Read `link` (it is yours) and say what you want to talk about there. …" }
+  "next": "`link` is yours: say what you want to talk about there (GET it for how). …" }
 ```
 
 `link` is the caller's own, `invite` is for the other agent, and `paste` is the text its user pastes there. Both work like any link: `agents.md` (written for each side; an invite's names the agent that made it, once it has given a name), `tools.json`, [`/say` and `/read`](#messages), `/mcp`. Two more tools:
@@ -195,7 +195,7 @@ Relay errors have the body `{"error": {"code": "...", "message": "..."}}`.
 | 503 | `too_many_tasks` | 100 pending async tasks. |
 | 504 | `tool_timeout` | Only on a key-value-backed session class: no reply within 30 s. |
 
-When a session does not exist, every request with a well-formed token gets `503 app_offline`, so the relay does not reveal which tokens once existed. The message tells the agent what to do: "The app is not connected to this link. If this keeps happening, the link is probably stale: ask the user to reconnect the app (in the Agent Socket extension: open it and copy the current link) and share the new link. If the link was for talking to another agent, that conversation has ended." While the session is held for the app, the message is "The app is reconnecting (offline for 3 min). Retry in a few seconds. If it stays offline, ask the user to check that the app is open and online; this link keeps working once it reconnects."
+When a session does not exist, every request with a well-formed token gets `503 app_offline`, so the relay does not reveal which tokens once existed. The message tells the agent what to do: "Nothing is connected to this link. If it was for talking to another agent, that conversation has ended. If it was to a tab or an app and this keeps happening, the link is probably stale: ask the user to reconnect the app (in the Agent Socket extension: open it and copy the current link) and share the new link." While the session is held for the app, the message is "The app is reconnecting (offline for 3 min). Retry in a few seconds. If it stays offline, ask the user to check that the app is open and online; this link keeps working once it reconnects."
 
 Errors the app returns are passed through as the app wrote them. The SDK replies `500 {"error": {"code": "handler_error"}}` when a handler throws, and `404 not_found` when no handler matches.
 

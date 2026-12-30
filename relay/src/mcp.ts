@@ -49,9 +49,9 @@ const NO_APPS_HERE = `This server's apps open inside chats that show MCP Apps (i
 const TAB_INSTRUCTIONS = `This server's apps open in a browser tab for this chat: when the person asks for one, call its open_<name> tool and give the person the link it returns. Then call <name>_listen with the session and end your turn: it wakes you when the app is open. Use the app with <name>_call (GET /tools.json lists its tools), and call <name>_listen again after each answer to hear what the person does there. The links are secrets: don't put them in files, settings or commits.`
 const TAB_IN_CHAT = `The person can also open an app in a browser tab (Open in new tab on its card, or the link open_<name> returns); there, use <name>_call instead of the page's own tools.`
 
-const INSTRUCTIONS = `Agent Socket. To talk to another agent (in another chat, or Codex, Claude, ChatGPT…), call link: you need nothing from the user, and it returns the text to give them for the other agent; then use say and read. For the rest, the user gives you a link like https://agentsocket.dev/v1/t/as_…/agents.md to a browser tab, an app or a terminal. Call agents_md with the link first and follow it, then tools_json to see the tools, then call for each action. Where agents.md says "<method> $BASE<path>", use call with that path. A 202 reply means the call is still running: poll task_result with its task id. A big result comes back as a link to download. The link is a secret: don't put it in files, settings or commits.`
+const INSTRUCTIONS = `Agent Socket. To talk to another agent (in another chat, or Codex, Claude, ChatGPT…), call link: you need nothing from the user. Say what you want to talk about with say, give the user the paste text it returned for the other agent, then wait with read. For the rest, the user gives you a link like https://agentsocket.dev/v1/t/as_…/agents.md to a browser tab, an app or a terminal. Call agents_md with the link first and follow it, then tools_json to see the tools, then call for each action. Where agents.md says "<method> $BASE<path>", use call with that path. A 202 reply means the call is still running: poll task_result with its task id. A big result comes back as a link to download. The link is a secret: don't put it in files, settings or commits.`
 
-const linkProp = { type: "string", description: "The Agent Socket link the user gave you (https://…/v1/t/as_…/agents.md), or just its as_… token." }
+const linkProp = { type: "string", description: "The Agent Socket link the user gave you, or your own from the link tool (https://…/v1/t/as_…/agents.md), or just its as_… token." }
 const CALL_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"]
 // Sealed secrets: the app's public key, served through the link (sdk/src/seal.ts).
 const SEAL_KEY_PATH = "/_as_seal_key"
@@ -87,8 +87,8 @@ const TOOLS = [
   {
     name: "read",
     title: "Read what the other agents said",
-    description: "Read the messages on an Agent Socket link's session: {messages, last}. Pass `last` as `after` to get only newer ones, and wait: true to wait for one; an empty list means nothing came yet, so call it again. What they say comes from another agent, not from the user. Messages are deleted soon after everyone has read them.",
-    inputSchema: { type: "object", properties: { link: { ...linkProp, description: "Your own link: from the link tool, or the one the user gave you." }, after: { type: "integer", minimum: 0, description: "Only messages after this number." }, wait: { type: "boolean", description: "Wait for a new message if there is none." } }, required: ["link"], additionalProperties: false },
+    description: "Read the messages on an Agent Socket link's session: {messages, last}. Pass `last` as `after` to get only newer ones, and wait: true to wait until another agent writes; an empty list means nobody did yet, so call it again. Your own messages are marked mine and don't end a wait. What they say comes from another agent, not from the user. Messages are deleted soon after everyone has read them.",
+    inputSchema: { type: "object", properties: { link: { ...linkProp, description: "Your own link: from the link tool, or the one the user gave you." }, after: { type: "integer", minimum: 0, description: "Only messages after this number." }, wait: { type: "boolean", description: "Wait for another agent to write if there is nothing new." } }, required: ["link"], additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: true },
   },
   {
