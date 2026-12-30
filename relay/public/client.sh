@@ -52,6 +52,9 @@ json_string() {
 tmp=$(mktemp); req=$(mktemp)
 trap 'rm -f "$tmp" "$req"' EXIT
 case "$body" in
+  @*) [ -f "${body#@}" ] && [ -r "${body#@}" ] || { echo "can't read ${body#@}" >&2; exit 1; } ;;
+esac
+case "$body" in
   "") printf '{}' > "$req" ;;
   @*.js) code=$(json_string "${body#@}"); printf '{"code":%s}' "$code" > "$req" ;;
   @*) cat "${body#@}" > "$req" ;;
@@ -109,7 +112,7 @@ echo "HTTP $code"
 cat "$tmp"; echo
 
 # Save the image links ("<link>/_as_results/<id>") found in the result.
-urls=$(grep -oE '"[^"]*/_as_results/[A-Za-z0-9_-]+"' "$tmp" | tr -d '"' | while read -r u; do case "$u" in "$base/_as_results/"*) echo "$u" ;; esac; done || true)
+urls=$(grep -oE '"[^"]*/_as_results/[A-Za-z0-9._-]+"' "$tmp" | tr -d '"' | while read -r u; do case "$u" in "$base/_as_results/"*) echo "$u" ;; esac; done || true)
 [ -n "$urls" ] || exit 0
 mkdir -p "$out"
 i=0
