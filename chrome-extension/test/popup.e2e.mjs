@@ -61,7 +61,7 @@ const REGISTRY_BASE = `http://127.0.0.1:${STATIC_PORT}/registry`
 const SLOW_HOST = "slow-site.test"
 const FAST_HOST = "fast-site.test"
 const REGISTRY_SLOW_MS = 2500
-const OLD_REF = process.env.OLD_REF ?? "v0.6.0"   // the last release (extension 0.8.0)
+const OLD_REF = process.env.OLD_REF ?? "v0.8.0"   // the last release (extension 0.10.0)
 const SHOT_DIR = process.env.SHOT_DIR ?? ""
 const LINK_RE = /^http:\/\/127\.0\.0\.1:\d+\/v1\/t\/as_[0-9A-Za-z]{8}_[\w-]+\/agents\.md$/
 
