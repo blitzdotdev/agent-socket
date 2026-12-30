@@ -44,7 +44,7 @@ import { openFakeHost, webContext, CHROME_ARGS } from "../lib/fake-claude-host.m
 
 const CHROMIUM_PATH = process.env.CHROMIUM_PATH ?? "/usr/bin/chromium"
 const EXAMPLE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../examples/mcp-app")
-const LINK_TOOLS = ["agents_md", "tools_json", "call", "task_result", "feedback"]
+const LINK_TOOLS = ["link", "say", "read", "agents_md", "tools_json", "call", "task_result", "feedback"]
 const UI = "io.modelcontextprotocol/ui"
 const sri = (bytes) => "sha384-" + createHash("sha384").update(bytes).digest("base64")
 const names = (r) => (r?.json?.result?.tools ?? r?.result?.tools ?? []).map((t) => t.name)

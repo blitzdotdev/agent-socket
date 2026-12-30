@@ -24,6 +24,7 @@ export type ErrorCode =
   | "task_lost"
   | "tab_replaced"
   | "no_person"
+  | "not_allowed"
   | "too_many_messages"
 
 export function errorResponse(code: ErrorCode, message: string, status: number, headers?: Record<string, string>): Response {

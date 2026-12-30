@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Relay**: two agents can talk with no app between them: `POST /v1/link` makes a session with only messages and answers a link for the caller and one to paste into the other agent. The same over `/mcp` (`link`, `say`, `read`), for agents that can't send web requests. [docs/protocol.md](docs/protocol.md#a-link-with-no-app)
 - **Relay**: agents on one session can write to each other, whatever the app: `POST /say` and `GET /read` on each link (`?wait=true` waits for a message). The relay passes messages on and keeps them only until read: deleted an hour after every link has read them, 24 hours at most, stored encrypted. An app with its own `/say` or `/read`, such as the released extension, keeps its own. [docs/protocol.md](docs/protocol.md#messages)
 
 ## 0.9.0

@@ -53,6 +53,9 @@ The Cloudflare Worker and Durable Object behind agentsocket.dev. Apps hold a Web
 | `MESSAGES_HELD` | 500 | Messages a session may hold at once; past it, `429 too_many_messages`. `0`: no limit. |
 | `MESSAGE_BYTES_HELD` | 4194304 | …and their text in all (4 MiB). `0`: no limit. |
 | `MESSAGES_PER_MIN` | 60 | Messages a minute on one link. `0`: no limit. |
+| `LINK_IDLE_MS` | 604800000 | [A link with no app](../docs/protocol.md#a-link-with-no-app) ends this long after its last message or read (7 days)… |
+| `LINK_UNUSED_MS` | 3600000 | …or this long after it was made, if nobody said anything (an hour). |
+| `LINKS_PER_ADDRESS_HOUR` | 1000 | New links with no app per client address in a rolling hour. `0`: no limit. |
 | `HEARTBEAT_TIMEOUT_MS` | 50000 | How long the app's socket may stay silent before the relay drops it and holds the session for resume. The SDK pings every 25 s. |
 | `RESUME_GRACE_MS` | 86400000 | How long a dropped app's session is held for resume (24 h), in Durable Object storage. A session registered with `keep` is held until the app ends it. `0` turns resume off. |
 | `APP_MANIFEST_TTL_MS` | 3600000 | How long an app's manifest is cached (an hour); a manifest that failed to load is retried after a minute at most. |
