@@ -33,6 +33,7 @@ try {
     const store = { pill_pos: { x: 0.01, y: 0 } }
     const state = { bound: true, ios: true, safari: true, status: "connected", lastToolCallAt: Date.now(), lastTool: "say",
       note: { text: "I filled in the redirect URI. Check it, then press Create.", by: "Claude" } }
+    window.__state = state
     window.chrome = {
       runtime: { sendMessage: async (m) => (m?.type === "pill_state" ? state : null), onMessage: { addListener() {}, removeListener() {} } },
       storage: { local: { get: async (k) => ({ [k]: store[k] }), set: async (o) => { Object.assign(store, o) } } },
@@ -63,6 +64,30 @@ try {
     const k = await box()
     const vis = await page.evaluate(() => ({ top: window.__vv.offsetTop, bottom: window.__vv.offsetTop + window.__vv.height }))
     if (k.top < vis.top || k.sayTop < vis.top || k.bottom > vis.bottom) throw new Error(`bar ${JSON.stringify(k)}, visible ${JSON.stringify(vis)}`)
+  })
+
+  await step("a question too tall for what can be seen: its message and Stop both stay in sight, the answers scroll", async () => {
+    await page.evaluate(() => {
+      const long = (n) => `Answer ${n}: ` + "a long option that wraps onto more than one line ".repeat(1).slice(0, 50)
+      window.__state.ask = { id: "q1", text: "Which redirect URI should I use?", by: "Claude", options: [1, 2, 3, 4, 5, 6].map(long) }
+      Object.assign(window.__vv, { offsetTop: 300, height: 190 })
+      window.__vv.dispatchEvent(new Event("resize"))
+    })
+    let k, vis
+    for (let i = 0; i < 30; i++) {
+      await sleep(200)
+      k = await page.evaluate(() => {
+        const root = document.querySelector("agent-socket-indicator").shadowRoot
+        const r = (s) => { const b = root.querySelector(s).getBoundingClientRect(); return { top: b.top, bottom: b.bottom } }
+        const o = root.querySelector(".opts")
+        return { pill: r(".pill"), say: r(".say"), stop: r('[data-action="stop"]'), optsShown: !o.hidden, scrolls: o.scrollHeight > o.clientHeight + 1 }
+      })
+      vis = await page.evaluate(() => ({ top: window.__vv.offsetTop, bottom: window.__vv.offsetTop + window.__vv.height }))
+      if (k.optsShown && k.pill.top >= vis.top && k.pill.bottom <= vis.bottom) break
+    }
+    const inside = (b) => b.top >= vis.top - 0.5 && b.bottom <= vis.bottom + 0.5
+    if (!k.optsShown || !inside(k.pill) || !inside(k.say) || !inside(k.stop) || !k.scrolls) throw new Error(`${JSON.stringify(k)} visible ${JSON.stringify(vis)}`)
+    await page.evaluate(() => { delete window.__state.ask })
   })
 
   await step("keyboard closed: back to where the person put it", async () => {
