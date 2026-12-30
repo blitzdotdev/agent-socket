@@ -559,7 +559,8 @@ export class SessionServer extends Server<Env> {
   // The app's own text stays as it is; the fields go in before its last brace.
   private async withMessages(res: Response, verifier: string, linkId: string): Promise<Response> {
     const link = this.tokens.get(linkId)
-    if (!link?.messageKey || !isJsonType(res.headers.get("content-type") ?? "") || res.headers.has("x-as-result") || res.headers.get("x-as-task-state") === "pending" || res.headers.has("x-as-task")) return res
+    // Only the app's replies carry the sandbox header (resultResponse): the relay's own refusals don't.
+    if (!link?.messageKey || !res.headers.has("content-security-policy") || !isJsonType(res.headers.get("content-type") ?? "") || res.headers.has("x-as-result") || res.headers.get("x-as-task-state") === "pending" || res.headers.has("x-as-task")) return res
     if (!this.messages!.unread(linkId) && !this.messages!.rides(linkId)) return res
     const text = await res.text()
     const rest = { status: res.status, headers: res.headers }
