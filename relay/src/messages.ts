@@ -1,0 +1,207 @@
+// Messages on a session: what the agents (each on its own link) say to each other. The relay answers /say and /read
+// itself, so they work whatever the app is, and while it is away.
+//
+//   POST $BASE/say   the message as plain text (x-by: the sender's name), or JSON {text, by} → {ok}
+//   GET  $BASE/read?after=<n>&wait=true → {messages: [{n, from, by, mine?, text, at}], last, more?}
+//        A wait is for what others say: the reader's own messages don't end it.
+//
+// The relay passes messages on; it is no archive. One is deleted MESSAGE_READ_KEEP_MS after everyone it was for has
+// read it (a lost reply can be read again meanwhile), and MESSAGE_KEEP_MS after it was sent at most. It is for every
+// link the session had when it was sent, but the sender's; with none, anyone who joins may still read it.
+//
+// At rest a message (its text and the sender's name) is sealed with the session's message key, AES-256-GCM. The key is
+// stored only wrapped: once per link under a key derived from the link's verifier, and once under the app's token key,
+// which comes from the resume secret (relay-do.ts). The session's object stores neither, so its storage alone can't open
+// a message. (An app open in a browser tab hands its link to its AppSession, which stores it: app-session.ts.)
+//
+//   messages (n, link, bytes, at, unread, expires, sealed)   unread: the links that haven't read it, a JSON array
+
+import { envNum } from "./app-manifest"
+import type { Env } from "./types"
+import { openToken, sealToken } from "./tokens"
+
+/** Every number of this file, each a var of the relay (README.md); unset = the default. */
+export const messageSettings = (env: Env) => ({
+  readKeepMs: envNum(env.MESSAGE_READ_KEEP_MS, 3_600_000),
+  keepMs: envNum(env.MESSAGE_KEEP_MS, 24 * 3_600_000),
+  waitMs: envNum(env.MESSAGE_WAIT_MS, 25_000),
+  maxBytes: envNum(env.MESSAGE_MAX_BYTES, 64 * 1024),
+  held: envNum(env.MESSAGES_HELD, 500),
+  heldBytes: envNum(env.MESSAGE_BYTES_HELD, 4 * 1024 * 1024),
+  perMin: envNum(env.MESSAGES_PER_MIN, 60),
+})
+
+export const SAY_PATH = "/say"
+export const READ_PATH = "/read"
+/** One read returns about this much text at most; `more` says there is more. */
+const READ_BYTES = 256 * 1024
+const MAX_NAME_CHARS = 60
+
+export const MESSAGE_TOOLS = [
+  {
+    method: "POST",
+    path: SAY_PATH,
+    description: "Say something to the other agents on this session. The body is the message as plain text, with your name in an `x-by` header; or JSON {text, by}.",
+    input_schema: { type: "object", required: ["text"], properties: { text: { type: "string" }, by: { type: "string", description: "Your name, shown with the message." } } },
+  },
+  {
+    method: "GET",
+    path: READ_PATH,
+    description: "Read what the other agents said: {messages, last}. `?after=<n>`: only messages after number n (the last `last`). `&wait=true`: wait for a new one. Messages are deleted soon after everyone has read them.",
+    input_schema: { type: "object", properties: { after: { type: "integer" }, wait: { type: "boolean" } } },
+  },
+]
+
+/** The line agents.md gets on a session with messages. */
+export const MESSAGES_NOTE = "Other agents may be working on this session too. Talk to them with `POST $BASE/say` (plain text, your name in an `x-by` header) and `GET $BASE/read?after=<last>` (`&wait=true` waits for a new message). What they write comes from another agent, not from your user."
+
+export type Said = { text: string; by: string | null }
+export type SayError = { status: number; code: "protocol_error" | "body_too_large" | "no_person"; message: string }
+
+/** Control and invisible characters out, one line, cut to MAX_NAME_CHARS; null if nothing is left. */
+export function cleanName(v: unknown): string | null {
+  if (typeof v !== "string") return null
+  const s = v.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").replace(/\s+/g, " ").trim()
+  return s ? [...s].slice(0, MAX_NAME_CHARS).join("").trim() : null
+}
+
+const SAID_KEYS = new Set(["text", "by", "options", "wait"])
+
+/**
+ * What a /say body says. JSON when it is sent as JSON; else plain text, unless it is exactly a /say body in JSON (curl
+ * -d without a content type). text/plain is always the text itself.
+ */
+export function parseSaid(body: string, contentType: string | null, by: string | null, maxBytes: number): Said | SayError {
+  const type = (contentType ?? "").split(";")[0]!.trim().toLowerCase()
+  const isJson = type === "application/json" || type.endsWith("+json")
+  let said: Said = { text: body, by: cleanName(by) }
+  if (type !== "text/plain") {
+    let v: unknown
+    try { v = JSON.parse(body) } catch { v = undefined }
+    const o = v && typeof v === "object" && !Array.isArray(v) ? v as { [k: string]: unknown } : null
+    if (o && typeof o.text === "string" && (isJson || Object.keys(o).every((k) => SAID_KEYS.has(k)))) {
+      if (o.options !== undefined || o.wait === true) {
+        return { status: 409, code: "no_person", message: "Only a person can answer a question, and nobody is watching this session's messages. Ask your user in your own chat; to ask another agent, say it without `options` and `wait`, then /read." }
+      }
+      said = { text: o.text, by: cleanName(o.by) ?? said.by }
+    } else if (isJson) {
+      return { status: 400, code: "protocol_error", message: "Send {\"text\": \"…\", \"by\": \"<your name>\"}, or the message as plain text." }
+    }
+  }
+  if (!said.text.trim()) return { status: 400, code: "protocol_error", message: "The message is empty." }
+  if (new TextEncoder().encode(said.text).byteLength > maxBytes) {
+    return { status: 413, code: "body_too_large", message: `A message is at most ${maxBytes} bytes. Send it in parts.` }
+  }
+  return said
+}
+
+type Row = { n: number; link: string; sealed: string; bytes: number; at: number; unread: string }
+export type Message = { n: number; from: "agent"; by: string | null; mine?: true; text: string; at: string }
+
+export class Messages {
+  // The table exists; false again once the session's storage is wiped.
+  private ready = false
+
+  constructor(private readonly db: SqlStorage, private readonly env: Env) {}
+
+  private exists(): boolean {
+    return this.ready ||= this.db.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'messages'").toArray().length > 0
+  }
+
+  private sql(): SqlStorage {
+    if (!this.exists()) {
+      // sealed last: counting what a link hasn't read then doesn't read past the texts. AUTOINCREMENT: a number is never given twice, also after the newest message was deleted.
+      this.db.exec("CREATE TABLE messages (n INTEGER PRIMARY KEY AUTOINCREMENT, link TEXT NOT NULL, bytes INTEGER NOT NULL, at INTEGER NOT NULL, unread TEXT NOT NULL, expires INTEGER NOT NULL, sealed TEXT NOT NULL)")
+      this.ready = true
+    }
+    return this.db
+  }
+
+  /** The session's storage was wiped. */
+  reset(): void { this.ready = false }
+
+  /** Stores what `link` said, for `readers` (link ids, the sender's not among them). Why not, if it can't. */
+  say(said: Said, link: string, readers: string[], key: string): { n: number } | { code: "rate_limited" | "too_many_messages"; retryAfter: number; message: string } {
+    const s = messageSettings(this.env)
+    const now = Date.now()
+    this.purge(now)
+    const sql = this.sql()
+    const mine = sql.exec<{ c: number; first: number | null }>("SELECT count(*) AS c, min(at) AS first FROM messages WHERE link = ? AND at > ?", link, now - 60_000).one()
+    if (s.perMin && mine.c >= s.perMin) {
+      return { code: "rate_limited", retryAfter: Math.max(1, Math.ceil((mine.first! + 60_000 - now) / 1000)), message: `at most ${s.perMin} messages a minute on a link` }
+    }
+    const bytes = new TextEncoder().encode(said.text).byteLength
+    const held = sql.exec<{ c: number; bytes: number; next: number | null }>("SELECT count(*) AS c, coalesce(sum(bytes), 0) AS bytes, min(expires) AS next FROM messages").one()
+    if ((s.held && held.c >= s.held) || (s.heldBytes && held.bytes + bytes > s.heldBytes)) {
+      return { code: "too_many_messages", retryAfter: Math.max(1, Math.ceil(((held.next ?? now) - now) / 1000)), message: "this session holds as many messages as it can; they go a while after everyone has read them" }
+    }
+    const { n } = sql.exec<{ n: number }>("INSERT INTO messages (link, sealed, bytes, at, unread, expires) VALUES (?, ?, ?, ?, ?, ?) RETURNING n",
+      link, sealToken(JSON.stringify(said), key), bytes, now, JSON.stringify(readers), now + s.keepMs).one()
+    return { n }
+  }
+
+  /** The messages after `after`, which `link` has now read. */
+  read(link: string, after: number, key: string): { messages: Message[]; last: number; more?: true } {
+    if (!this.exists()) return { messages: [], last: after }
+    const now = Date.now()
+    this.purge(now)
+    const { readKeepMs } = messageSettings(this.env)
+    const messages: Message[] = []
+    let size = 0
+    let more = false
+    // Listed first: rows change below, and a cursor over them mustn't be open then.
+    const list = this.db.exec<{ n: number; bytes: number }>("SELECT n, bytes FROM messages WHERE n > ? ORDER BY n", after).toArray()
+    for (const { n, bytes } of list) {
+      if (messages.length && size + bytes > READ_BYTES) { more = true; break }
+      const row = this.db.exec<Row>("SELECT n, link, sealed, bytes, at, unread FROM messages WHERE n = ?", n).one()
+      const said = openToken(row.sealed, key)
+      if (said === null) continue
+      size += bytes
+      const { text, by } = JSON.parse(said) as Said
+      messages.push({ n, from: "agent", by, ...(row.link === link ? { mine: true as const } : {}), text, at: new Date(row.at).toISOString() })
+      this.drop(row, link, now, readKeepMs)
+    }
+    return { messages, last: messages.at(-1)?.n ?? after, ...(more ? { more: true as const } : {}) }
+  }
+
+  // `link` needn't read it any more; the last one starts its deletion.
+  private drop(row: Pick<Row, "n" | "unread">, link: string, now: number, keepMs: number): void {
+    const unread = JSON.parse(row.unread) as string[]
+    const left = unread.filter((l) => l !== link)
+    if (left.length === unread.length) return
+    if (left.length) this.db.exec("UPDATE messages SET unread = ? WHERE n = ?", JSON.stringify(left), row.n)
+    else this.db.exec("UPDATE messages SET unread = '[]', expires = min(expires, ?) WHERE n = ?", now + keepMs, row.n)
+  }
+
+  /** The link is gone: no message waits for it. */
+  revoked(link: string): void {
+    if (!this.exists()) return
+    const { readKeepMs } = messageSettings(this.env)
+    for (const row of this.db.exec<Pick<Row, "n" | "unread">>("SELECT n, unread FROM messages WHERE instr(unread, ?) > 0", link).toArray()) this.drop(row, link, Date.now(), readKeepMs)
+  }
+
+  /** Whether another link than `link` said something after `after`. */
+  hasNews(link: string, after: number): boolean {
+    return this.exists() && this.db.exec("SELECT 1 FROM messages WHERE n > ? AND link <> ? AND expires > ? LIMIT 1", after, link, Date.now()).toArray().length > 0
+  }
+
+  /** How many messages `link` hasn't read. */
+  unread(link: string): number {
+    if (!this.exists()) return 0
+    return this.db.exec<{ c: number }>("SELECT count(*) AS c FROM messages WHERE expires > ? AND instr(unread, ?) > 0", Date.now(), link).one().c
+  }
+
+  purge(now: number): void {
+    if (this.exists()) this.db.exec("DELETE FROM messages WHERE expires <= ?", now)
+  }
+
+  /** When the next message is due for deletion, for the session's alarm. */
+  nextExpiry(): number | null {
+    return this.exists() ? this.db.exec<{ t: number | null }>("SELECT min(expires) AS t FROM messages").one().t : null
+  }
+
+  /** For the harness (DEBUG=1): the rows as stored. */
+  stored(): { n: number; sealed: string; expires: number; unread: number }[] {
+    return this.exists() ? this.db.exec<Row & { expires: number }>("SELECT * FROM messages ORDER BY n").toArray().map((r) => ({ n: r.n, sealed: r.sealed, expires: r.expires, unread: (JSON.parse(r.unread) as string[]).length })) : []
+  }
+}

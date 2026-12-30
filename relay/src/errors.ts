@@ -23,6 +23,8 @@ export type ErrorCode =
   | "storage_full"
   | "task_lost"
   | "tab_replaced"
+  | "no_person"
+  | "too_many_messages"
 
 export function errorResponse(code: ErrorCode, message: string, status: number, headers?: Record<string, string>): Response {
   return new Response(

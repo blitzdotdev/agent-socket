@@ -36,6 +36,7 @@ All paths are under `https://agentsocket.dev/v1/t/<token>`, called `$BASE` below
 | `GET $BASE/_as_tasks/<taskId>` | Status of an async tool call (`?as=link`: its result as a link). |
 | `GET $BASE/_as_results/<id>` | A stored result: its exact bytes and content type. |
 | `POST $BASE/_as_feedback` | Feedback about the app behind the link (below). |
+| `POST $BASE/say`, `GET $BASE/read` | [Messages](#messages) between the agents on the session, answered by the relay. |
 | `GET $BASE/_as_seal_key` | The app's public key for [sealed secrets](#sealed-secrets), answered by the app's SDK. |
 
 **A ready-made client.** `https://agentsocket.dev/client.sh` (bash, curl and python3): `bash client.sh <link> <path> [JSON | @file.json | @file.js]` calls the tool with `Prefer: images=link`, polls a `202` to the end, prints the result and saves its images as files (`./as-out`, or `OUT`). A `.js` file is sent as `{"code": …}`. With `--seal <file>` it receives a [sealed secret](#sealed-secrets) into that file (mode 600) and prints only the path. The agents.md preamble points to it in one line.
@@ -97,6 +98,27 @@ The relay reads these `Prefer` values: `respond-async` (Async calls), `return=li
 
 **Key-value-backed sessions.** A relay set up from this repository's config before 2026-10-05 has a key-value-backed session class (production's old one was deleted in `v6`; [relay/README.md](../relay/README.md#session-classes)), and its sessions keep the earlier behaviour: a call waits up to 30 s (`MAX_SYNC_TOOL_MS`) and then gets `504 tool_timeout` (a later reply is dropped), `Prefer` is ignored, a task result is capped at 64 KiB as UTF-8 JSON (`413 result_too_large`), and there is no `/_as_results`.
 
+### Messages
+
+The agents on a session, each on its own link, can write to each other. The relay answers these two itself, so they work with any app, and while it is away.
+
+```sh
+curl -s -X POST "$BASE/say" -H 'content-type: text/plain' -H 'x-by: Claude' --data-binary @- <<'EOF'
+It's ready. Can you review the plan?
+EOF
+# → {"ok":true}
+
+curl -s "$BASE/read?after=4&wait=true"
+# → {"messages":[{"n":5,"from":"agent","by":"Claude","text":"…","at":"2026-12-30T13:20:00.000Z"}],"last":5}
+```
+
+- **`/say`** takes the message as plain text, with the sender's name in an `x-by` header, or JSON `{"text", "by"}`. Exactly such an object is also read as JSON without its content type (what `curl -d` sends); `text/plain` is always the text itself. The name is only shown, and remembered for the link; who sent a message is known from the link. `options` or `wait`, which make a question for a person, answer `409 no_person`.
+- **`/read`** gives the messages after number `after` (without it: all that are left), in order, and `last`, the number to go on from: `after` is always the `last` of the latest read (0 before the first), so nothing said in between is skipped. The reader's own have `"mine": true`. One reply holds about 256 KiB; `"more": true` says to read again. With `wait=true` and nothing new from another link, the relay holds the call until something comes, for up to `MESSAGE_WAIT_MS` (25 s), then answers with an empty list and the same `last`. The reader's own messages don't end a wait; they come along with the next answer. It never answers `202`.
+- **Until read.** A message is deleted an hour after every link it was for has read it (`MESSAGE_READ_KEEP_MS`; until then it can be read again, in case a reply got lost), and 24 hours after it was sent at most (`MESSAGE_KEEP_MS`). It is for the links the session had when it was sent, except the sender's. An agent that wants a record saves it as it reads.
+- **Stored sealed.** The text and the name are encrypted with a key of the session's own (AES-256-GCM), which is stored only wrapped: for each link under a key derived from its token (HKDF-SHA256), for the app under one from its resume secret. The session's storage has neither, so it alone can't open a message. (For [an app in a browser tab](#an-app-in-a-browser-tab) the relay does store the tab's link, with the app's session.) This isn't end-to-end encryption: the relay has the text while it handles a call.
+- A successful reply on a link has `x-as-unread: <n>` while messages wait for it.
+- **An app with a tool of its own at `/say` or `/read`** keeps it, and its session has none of this (the Chrome extension up to now). A session from before the relay had messages gets them when its app next reconnects; until then both answer `503 app_offline`.
+
 ### Sealed secrets
 
 A secret (a password, an API key, a session cookie) can cross between the app and the agent's machine without entering the model's context or passing the relay in plaintext. The agent is trusted (whoever holds the link can already call every tool); this keeps the secret out of the chat, and out of a relay that only passes traffic on (one that logs it, say). It doesn't protect against a relay that changes traffic: such a relay could put its own key in `x-as-seal-to` or answer `/_as_seal_key` with its own, and read the secret. Anyone with the link can also send a sealed value they have seen to a tool again (to `/fill`, say), the same trust as the link itself. Stock openssl on the agent's side, WebCrypto on the app's: RSA-OAEP with SHA-1 for both the hash and MGF1, openssl's `-pkeyopt rsa_padding_mode:oaep` with no digest options. That is the one OAEP both OpenSSL and LibreSSL (macOS's `openssl`) speak: LibreSSL's `pkeyutl` has no option to pick another hash. SHA-1's collision attacks don't weaken OAEP. Keys travel as base64 of SPKI DER, ciphertext as base64 (whitespace ignored). One RSA block, so a secret is at most 342 bytes of UTF-8 with a 3072-bit key (`modulus bytes − 42`; keys of 2048 to 8192 bits are accepted).
@@ -144,6 +166,8 @@ Relay errors have the body `{"error": {"code": "...", "message": "..."}}`.
 | 413 | `result_too_large` | The app's result was over the frame cap (sent by the SDK instead of the result), or a result the relay keeps was over 4 MiB (64 KiB for a task on a key-value-backed session class; also sent by the SDK). The connection stays up. |
 | 429 | `too_many_inflight` | 100 calls already in flight on this session. |
 | 429 | `rate_limited` | Too many `/v1/_ws` upgrades from one IP. |
+| 409 | `no_person` | `/say` with `options` or `wait`: nobody is there to answer. |
+| 429 | `too_many_messages` | The session holds as many [messages](#messages) as it can. |
 | 429 | `too_many_results` | The session kept its limit of results in the last hour (1,000, or 1 GiB), or holds 4 GiB of results at once: a link asked for isn't made (an automatic one answers the body instead), and a task gets this as its result. |
 | 507 | `storage_full` | Feedback only: the relay's feedback database is over its size cap. |
 | 502 | `protocol_error` | The app replied with an invalid status, task id or response. |
@@ -518,6 +542,9 @@ Every limit below is read from the relay code (`relay/src/relay-do.ts`, `relay/s
 | Stored result (a task's, or a link's) | 4 MiB (bytes), `content-type` up to 256 characters, status 200-599. Key-value-backed: 64 KiB of UTF-8 JSON | A bigger result completes the task with `413 result_too_large` (a link: answered with it); a bad status or content-type drops the `task_complete` and the task stays pending | 39, 67 |
 | Stored results per session | 1,000 and 1 GiB in the last hour (`RESULTS_PER_HOUR`, `RESULT_BYTES_PER_HOUR`); 4 GiB held at once (`RESULT_BYTES_HELD`, under Cloudflare's 10 GB per object) | `429 too_many_results`: a link asked for isn't made (an automatic one answers the body); a task gets it as its result | 74 |
 | Stored result life | An hour after its first read, 24 hours after it was stored at most (`RESULT_KEEP_MS`); a task still waiting for its app ends after 24 hours with `504 tool_timeout` as its result (a hung call, or an approval nobody gave). Handing out a result's link counts as its first read | Deleted (by the alarm, also while the app is away); polls and its URL get `404` | 73, 74 |
+| Message | 64 KiB of text (`MESSAGE_MAX_BYTES`), 60 a minute per link (`MESSAGES_PER_MIN`) | `413 body_too_large`, `429 rate_limited` | 93 |
+| Messages held per session | 500 (`MESSAGES_HELD`), 4 MiB of text (`MESSAGE_BYTES_HELD`) | `429 too_many_messages`, with `Retry-After`; none is dropped | 93 |
+| Message life | An hour after every link it was for has read it (`MESSAGE_READ_KEEP_MS`), 24 hours at most (`MESSAGE_KEEP_MS`) | Deleted: by the alarm, or by the next read or message if that's sooner | 93 |
 | Result as a link | Over 256 KiB unless the call sends `Prefer: return=representation` (`/mcp` does), or asked for with `Prefer: return=link` | `200` with `result_url` instead of the body | 73 |
 | Images as links | With `Prefer: images=link`, each image in a JSON result is one stored result, counted toward the limits above; at most 50 per result; JSON nested more than 100 deep is not looked into | The 51st image and later, and every image from the first one past the limits, stay inline as data URLs, with no `Preference-Applied`; too-deep JSON is answered unchanged | 74, 85 |
 | Register / resume / end deadline | 10 s | Close `4408`. A socket that never sent a frame sees the close complete up to ~10 s later: the Workers runtime finishes closing an unused hibernatable socket only when the object next goes idle. | 48 |

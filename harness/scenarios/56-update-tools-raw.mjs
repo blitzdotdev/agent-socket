@@ -6,7 +6,7 @@
 // up. Before register it's refused like the other id'd frames.
 
 import { Assert } from "../lib/assert.mjs"
-import { openRawWs, httpGet, httpPost } from "../lib/relay.mjs"
+import { openRawWs, httpGet, httpPost, RELAY_TOOLS } from "../lib/relay.mjs"
 
 export default async function () {
   const a = new Assert("56-update-tools-raw")
@@ -41,7 +41,7 @@ export default async function () {
 
   const ok = await update({ agentsMd: "# v2", tools: [{ path: "/b", description: "tool b" }, { method: "get", path: "/c", description: "tool c", input_schema: { type: "object" } }] })
   a.equal(ok.ok, true, "update_tools ok", { ok })
-  a.equal(await toolPaths(), ["POST /b", "GET /c"], "tools.json shows the new list on the same URL")
+  a.equal(await toolPaths(), ["POST /b", "GET /c", ...RELAY_TOOLS], "tools.json shows the new list on the same URL")
   const tj = JSON.parse((await httpGet(`/v1/t/${token}/tools.json`)).body)
   a.equal(tj.tools[1].input_schema, { type: "object" }, "input_schema kept")
   a.ok((await httpGet(`/v1/t/${token}/agents.md`)).body.includes("# v2"), "agents.md replaced")
@@ -52,7 +52,7 @@ export default async function () {
   // No agentsMd: keeps the current one.
   a.equal((await update({ tools: [{ path: "/b", description: "tool b" }, { path: "/d", description: "tool d" }] })).ok, true, "update without agentsMd ok")
   a.ok((await httpGet(`/v1/t/${token}/agents.md`)).body.includes("# v2"), "agents.md kept when omitted")
-  a.equal(await toolPaths(), ["POST /b", "POST /d"], "tools replaced")
+  a.equal(await toolPaths(), ["POST /b", "POST /d", ...RELAY_TOOLS], "tools replaced")
 
   // Refused updates change nothing.
   const bad = [
@@ -69,13 +69,13 @@ export default async function () {
     const r = await update(frame)
     a.ok(r.ok === false && r.error?.code === code, `${what} → ${code}`, { r })
   }
-  a.equal(await toolPaths(), ["POST /b", "POST /d"], "tools unchanged after refused updates")
+  a.equal(await toolPaths(), ["POST /b", "POST /d", ...RELAY_TOOLS], "tools unchanged after refused updates")
   a.ok((await httpGet(`/v1/t/${token}/agents.md`)).body.includes("# v2"), "agents.md unchanged after refused updates")
   a.equal((await httpPost(`/v1/t/${token}/d`, {})).status, 200, "session still serving after refused updates")
 
   // An empty list is a valid update.
   a.equal((await update({ tools: [] })).ok, true, "empty tool list accepted")
-  a.equal(await toolPaths(), [], "tools.json empty")
+  a.equal(await toolPaths(), RELAY_TOOLS, "tools.json has only the relay's own")
 
   c.ws.close(1000, "done")
   await c.closed

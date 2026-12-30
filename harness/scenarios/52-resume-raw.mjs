@@ -6,7 +6,7 @@
 // tokens revoked in the resume frame are gone.
 
 import { Assert } from "../lib/assert.mjs"
-import { openRawWs, httpGet, httpPost, killWs, needsDebug } from "../lib/relay.mjs"
+import { openRawWs, httpGet, httpPost, killWs, needsDebug, RELAY_PATHS } from "../lib/relay.mjs"
 
 function answerTools(c, tag) {
   c.ws.on("message", (data) => {
@@ -65,7 +65,7 @@ export default async function () {
   const added = await httpPost(`/v1/t/${token}/new`, {})
   a.equal(added.status, 200, "tool added on resume is callable")
   const tj = JSON.parse((await httpGet(`/v1/t/${token}/tools.json`)).body)
-  a.equal(tj.tools.map((t) => t.path), ["/echo", "/new"], "tools.json reflects the resumed tool list")
+  a.equal(tj.tools.map((t) => t.path), ["/echo", "/new", ...RELAY_PATHS], "tools.json reflects the resumed tool list")
   a.equal(tj.tools[0].description, "echo v2", "descriptions replaced")
   a.ok((await httpGet(`/v1/t/${token}/agents.md`)).body.includes("# v2"), "agents.md replaced")
   a.equal((await httpPost(`/v1/t/${token2}/echo`, {})).status, 401, "token revoked in the resume frame → 401")

@@ -94,6 +94,16 @@ export function openToken(sealed: string, tokenKey: string): string | null {
   }
 }
 
+/** A new session's message key (messages.ts), base64url. */
+export function generateMessageKey(): string {
+  return base64url(crypto.getRandomValues(new Uint8Array(32)))
+}
+
+/** The key that wraps the message key for a link (from its verifier) or for the app (from its token key). */
+export function messageWrapKey(secret: string): string {
+  return base64url(new Uint8Array(hkdfSync("sha256", new TextEncoder().encode(secret), new Uint8Array(0), "agent-socket/v1/message-key", 32)))
+}
+
 /** Compose a full agent-token. */
 export function makeAgentToken(sessionId: string, verifier: string): string {
   return `as_${sessionId}_${verifier}`

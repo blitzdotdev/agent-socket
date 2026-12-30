@@ -15,6 +15,14 @@ export interface Env {
   // How long a stored result is kept at most, in ms (24 h).
   RESULT_KEEP_MS?: string
   RESULT_BYTES_HELD?: string
+  // Messages on a session (messages.ts); unset = the default, and for the last three 0 = no limit.
+  MESSAGE_READ_KEEP_MS?: string    // how long a message is kept once everyone has read it (1 h)
+  MESSAGE_KEEP_MS?: string         // … and at most, read or not (24 h)
+  MESSAGE_WAIT_MS?: string         // how long GET /read?wait=true waits for a message (25000)
+  MESSAGE_MAX_BYTES?: string       // one message's text (65536)
+  MESSAGES_HELD?: string           // messages a session holds at once (500)
+  MESSAGE_BYTES_HELD?: string      // … and their text in all (4 MiB)
+  MESSAGES_PER_MIN?: string        // messages a minute on one link (60)
   // How long a dropped app's session is held for resume. 0 disables resume.
   RESUME_GRACE_MS?: string
   // Optional limits for a hosted relay; unset or 0 = off (limits.ts, relay-do.ts).

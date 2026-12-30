@@ -35,7 +35,8 @@
 // URL), so the DO only lets the socket in once its first frame proves the
 // resume secret.
 
-import { NO_SESSION_HEADER, SessionServer } from "./relay-do"
+import { NO_SESSION_HEADER, READ_AGAIN_HEADER, READ_WAIT_HEADER, READ_WAIT_PATH, SessionServer } from "./relay-do"
+import { messageSettings } from "./messages"
 import { AppSession } from "./app-session"
 import { AppHost, PAGE_STEP, handleApps } from "./apps"
 import { GLOBAL_KEY, LIMIT_KEY_HEADER, LimitsServer, addressKey, globalLimits, sessionLimits } from "./limits"
@@ -194,7 +195,19 @@ const worker = {
         body = await readBodyCapped(req.body, MAX_REQUEST_BODY_BYTES)
         if (!body) return errorResponse("body_too_large", `max ${MAX_REQUEST_BODY_BYTES} bytes`, 413)
       }
-      let res = await env.RELAY.get(env.RELAY.idFromName(parsed.sessionId)).fetch(new Request(req, { body }))
+      const session = env.RELAY.idFromName(parsed.sessionId)
+      const inner = new Request(req, { body })
+      inner.headers.delete(READ_AGAIN_HEADER)
+      let res = await env.RELAY.get(session).fetch(inner)
+      const waitFor = res.headers.get(READ_WAIT_HEADER)
+      if (waitFor !== null) {
+        // GET /read?wait=true with nothing new: wait here, then ask again.
+        await untilMessage(env.RELAY.get(session), waitFor, messageSettings(env).waitMs)
+        const again = new Request(req)
+        again.headers.set(READ_AGAIN_HEADER, "1")
+        // A new stub: the one that waited is broken if the object was reset meanwhile (every deploy does that).
+        res = await env.RELAY.get(session).fetch(again)
+      }
       if (!res.headers.has(NO_SESSION_HEADER)) return res
       // The header is for the worker only: every request to a session that isn't there gets the same answer.
       res = new Response(res.body, res)
@@ -210,6 +223,21 @@ const worker = {
     return errorResponse("not_found", "no route", 404)
   },
 } satisfies ExportedHandler<Env>
+
+// Until the session has the message `query` asks for, or `ms` have passed (relay-do.ts readWait).
+async function untilMessage(stub: DurableObjectStub, query: string, ms: number): Promise<void> {
+  const ws = (await stub.fetch(`https://session${READ_WAIT_PATH}?${query}`, { headers: { upgrade: "websocket" } }).catch(() => null))?.webSocket
+  if (!ws) return
+  ws.accept()
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, ms)
+    const done = () => { clearTimeout(timer); resolve() }
+    ws.addEventListener("message", done)
+    ws.addEventListener("close", done)
+    ws.addEventListener("error", done)
+  })
+  try { ws.close(1000) } catch {}
+}
 
 const RUNTIME_PATH = "/apps/runtime.js"
 
