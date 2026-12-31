@@ -6,7 +6,8 @@
 //   - no app can attach; other paths → 404, not "reconnecting"; an eviction changes nothing;
 //   - ends LINK_UNUSED_MS after it was made if nobody said anything, LINK_IDLE_MS after its last message or read;
 //   - over /mcp alone: link, say, read (a waiting one too), and a reply that says messages wait;
-//   - from a web page → 403; GET → 405; past LINKS_PER_ADDRESS_HOUR → 429; APPS=only has none of it.
+//   - from a web page → 403; GET → 405; past LINKS_PER_ADDRESS_HOUR → 429; past the relay-wide cap → 429, while apps still
+//     connect; a waiting read counts once against its link's limit; APPS=only has none of it.
 
 import { execFile } from "node:child_process"
 import { promisify } from "node:util"
@@ -139,6 +140,25 @@ async function refusals(a) {
     const got = []
     for (let i = 0; i < 3; i++) got.push(await newLink(relay.url))
     a.ok(got.map((r) => r.status).join() === "200,200,429" && got[2].body.error.code === "rate_limited" && got[2].headers.get("retry-after"), "past LINKS_PER_ADDRESS_HOUR → 429", { got: got.map((r) => r.status) })
+  } finally { await relay.stop() }
+  // Relay-wide, links are refused at twice the cap; the wait's second half needs no call from the link's bucket.
+  relay = await bootRelay({ vars: { ...vars, GLOBAL_SESSIONS_PER_MIN: "2", LINK_CALLS_PER_SEC: "0.01", LINK_CALL_BURST: "1", MESSAGE_WAIT_MS: "300" } })
+  try {
+    // All in one minute of the relay's clock.
+    const left = 60_000 - Date.now() % 60_000
+    if (left < 15_000) await sleep(left + 100)
+    const got = []
+    for (let i = 0; i < 5; i++) got.push(await newLink(relay.url))
+    a.ok(got.map((r) => r.status).join() === "200,200,200,200,429" && got[4].body.error.message.includes("links"), "past the relay-wide cap → 429", { got: got.map((r) => r.status) })
+    const app = openRawWs({ base: relay.url })
+    await app.waitOpen()
+    app.send({ type: "register", appId: "as_app_anon", agentsMd: "# app", tools: [] })
+    const reply = await Promise.race([app.waitFor((m) => m.type === "register_reply"), app.closed])
+    a.ok(reply.ok === true, "…and an app still connects", { reply })
+    app.ws.close()
+    const wait = await get(`${base(got[0].body.link)}/read?wait=true`)
+    a.ok(wait.status === 200 && wait.json.messages.length === 0, "a waiting read counts once against its link's limit", wait)
+    a.equal((await get(`${base(got[0].body.link)}/read`)).status, 429, "…and the next call is over it")
   } finally { await relay.stop() }
   relay = await bootRelay({ vars: { ...vars, APPS: "only" } })
   try { a.equal((await newLink(relay.url)).status, 404, "APPS=only → 404") } finally { await relay.stop() }

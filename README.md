@@ -39,7 +39,7 @@ What agents themselves read about all of this: <https://agentsocket.dev/llms.txt
 
 ## Let an agent work in your Blender
 
-Install `agent-socket-blender.zip` in Blender 4.2+ (Preferences → Get Extensions → Install from Disk), click **Connect** next to **Agent Socket** in Blender's top bar, and paste the copied link into the agent's chat. The agent can read the scene, take screenshots and render; every Python script it sends waits in Blender until you **Run** it (or refuse it with a note, or allow scripts for the session), and each script is one undo step. **Stop** in the top bar ends the link. More in [blender/README.md](blender/README.md).
+Install [`agent-socket-blender.zip`](https://github.com/blitzdotdev/agent-socket/releases/latest/download/agent-socket-blender.zip) in Blender 4.2+ (Preferences → Get Extensions → Install from Disk), click **Connect** next to **Agent Socket** in Blender's top bar, and paste the copied link into the agent's chat. The agent can read the scene, take screenshots and render; every Python script it sends waits in Blender until you **Run** it (or refuse it with a note, or allow scripts for the session), and each script is one undo step. **Stop** in the top bar ends the link. More in [blender/README.md](blender/README.md).
 
 ## Add "Connect with AI" to your app
 
@@ -50,7 +50,7 @@ npm i @agent-socket/sdk
 From [examples/minimal/index.html](examples/minimal/index.html):
 
 ```js
-import { connect } from "https://esm.sh/@agent-socket/sdk@0.4"
+import { connect } from "https://esm.sh/@agent-socket/sdk@0.5"
 
 let count = 0
 document.querySelector("#connect").onclick = async () => {
