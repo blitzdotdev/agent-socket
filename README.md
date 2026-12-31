@@ -50,7 +50,7 @@ npm i @agent-socket/sdk
 From [examples/minimal/index.html](examples/minimal/index.html):
 
 ```js
-import { connect } from "https://esm.sh/@agent-socket/sdk@0.4"
+import { connect } from "https://esm.sh/@agent-socket/sdk@0.5"
 
 let count = 0
 document.querySelector("#connect").onclick = async () => {
