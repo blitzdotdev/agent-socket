@@ -1920,12 +1920,13 @@ export class SessionServer extends Server<Env> {
     if (!this.tokens.has(linkId)) {
       return errorResponse("token_invalid", "agent-token unknown or revoked", 401)
     }
-    const waitS = this.linkWait(linkId)
+    // The second half of a waiting read (worker.ts) was counted with the first.
+    const again = req.headers.has(READ_AGAIN_HEADER)
+    const waitS = again ? 0 : this.linkWait(linkId)
     if (waitS > 0) {
       return errorResponse("rate_limited", `too many calls on this link; retry in ${waitS} s`, 429, { "retry-after": String(waitS) })
     }
-    // The second half of a waiting read (worker.ts) was counted with the first.
-    if (!req.headers.has(READ_AGAIN_HEADER) && !(await this.calls.take())) {
+    if (!again && !(await this.calls.take())) {
       const left = busySeconds()
       return errorResponse("rate_limited", `the relay is busy: too many agent requests right now; retry in ${left} s`, 429, { "retry-after": String(left) })
     }

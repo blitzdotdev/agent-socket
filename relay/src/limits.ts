@@ -24,7 +24,8 @@ const HOUR_MS = 3_600_000
 
 // Global caps, counted in one LimitsServer named GLOBAL_KEY (unset or 0 = off):
 //   GLOBAL_SESSIONS_PER_MIN  new sessions on the whole relay in a minute: link sessions (worker.ts) and app
-//                            sessions (app-session.ts, admitAppSession)
+//                            sessions (app-session.ts, admitAppSession). Links with no app (worker.ts, newLink) have the
+//                            same cap, counted on their own, so they never use up what apps may use
 //   GLOBAL_CALLS_PER_MIN     agent requests on the whole relay in a minute: the link door's (relay-do.ts) and app
 //                            mode's MCP requests (AppHost) and page requests (AppSession)
 //   GLOBAL_DELIVERIES_PER_MIN  MCP Events webhook POSTs on the whole relay in a minute (their
@@ -55,7 +56,7 @@ export function callLease(callsPerMin: number): number {
   return Math.min(20, Math.max(1, Math.floor(callsPerMin / 150)))
 }
 
-export type GlobalKind = "sessions" | "calls" | "deliveries"
+export type GlobalKind = "sessions" | "links" | "calls" | "deliveries"
 
 /**
  * One object's share of a relay-wide count, taken a lease at a time: agent requests (GLOBAL_CALLS_PER_MIN)
@@ -141,14 +142,14 @@ export async function addressKey(ip: string): Promise<string> {
 export class LimitsServer extends DurableObject<Env> {
   private ready = false
   // The global object's current minute (memory only: an eviction mid-minute only lets a few more through).
-  private window = { minute: 0, sessions: 0, calls: 0, deliveries: 0 }
+  private window = { minute: 0, sessions: 0, links: 0, calls: 0, deliveries: 0 }
   private alerted = new Map<string, number>()
 
   /** The global object: counts `n` of `kind`; false while this minute is past twice `limit`. */
   async countGlobal(kind: GlobalKind, n: number, limit: number): Promise<boolean> {
     if (!(limit > 0)) return true
     const minute = Math.floor(Date.now() / 60_000)
-    if (this.window.minute !== minute) this.window = { minute, sessions: 0, calls: 0, deliveries: 0 }
+    if (this.window.minute !== minute) this.window = { minute, sessions: 0, links: 0, calls: 0, deliveries: 0 }
     const before = this.window[kind]
     if (before >= 2 * limit) return false
     const after = before + n
@@ -161,7 +162,7 @@ export class LimitsServer extends DurableObject<Env> {
 
   // At most one alert per kind and level every 10 minutes.
   private async alert(kind: GlobalKind, level: "half" | "full" | "paused", limit: number): Promise<void> {
-    const what = kind === "sessions" ? "new sessions" : kind === "calls" ? "agent requests" : "Events webhook deliveries"
+    const what = kind === "sessions" ? "new sessions" : kind === "links" ? "new links with no app" : kind === "calls" ? "agent requests" : "Events webhook deliveries"
     const content = level === "paused"
       ? `⛔ agent-socket relay: ${what} passed ${2 * limit} a minute (twice the cap of ${limit}); refusing more until the minute ends.`
       : `⚠️ agent-socket relay: ${what} reached ${level === "half" ? limit / 2 : limit} a minute (${level === "half" ? "half the" : "the"} cap of ${limit}; it pauses at ${2 * limit}).`
