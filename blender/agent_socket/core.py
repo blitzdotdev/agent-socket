@@ -47,7 +47,7 @@ TOOLS = [
      "description": "Runs without asking. Render the scene as a JPEG data URL in `data_url`: kind \"viewport\" (fast, what the viewport shows) or \"final\" (the render engine through the scene camera, scaled so the long side is at most max_size, default 512). A slow final render answers 202 with a task.",
      "input_schema": {**_obj, "properties": {"kind": {"enum": ["viewport", "final"]}, "max_size": {"type": "integer", "minimum": 64, "maximum": 4096}}, "required": ["kind"]}},
     {"method": "POST", "path": "/python",
-     "description": "Asks the person, then runs a Python script in Blender. JSON {code, note} (or the code as a text/plain body with the reason in an x-note header). Answers within ~25 s, else 202 with a taskId to poll. The result: status (done, error), stdout, stderr, result (if the script set `result`), traceback, the user's note, and whether the user edited the script (then `ran` is what ran).",
+     "description": "Asks the person, then runs a Python script in Blender. JSON {code, note} (or the code as a text/plain body with the reason in an x-note header). Answers within ~25 s, else 202 with a taskId to poll. The result: status (done, error), stdout, stderr, result (if the script set `result`), traceback, and whether the user edited the script (then `ran` is what ran). A refusal is 403 denied_by_user, with the user's note; a script that never ran is 409 withdrawn.",
      "input_schema": {**_obj, "properties": {"code": {"type": "string"}, "note": {"type": "string"}}, "required": ["code", "note"]}},
 ]
 
@@ -253,10 +253,10 @@ def _answer_scripts():
                 s.replied = True
                 continue
             r = scripts.run(s)
-            _say(f"{s.text_name}: {r['status']}")
-        elif s.state == "refused":
+            _say(f"{s.text_name}: {r['status'] if r else s.note}")
+        if s.state == "refused":
             r = _refusal(s, 403, "denied_by_user", "The user refused this script, so it didn't run. Don't send it again" + ("; `note` has their words." if s.note else "."))
-        else:
+        elif s.state == "withdrawn":
             r = _refusal(s, 409, "withdrawn", f"The script didn't run: {s.note or 'the connection dropped while it waited'}. Send it again if it's still needed.")
         s.replied = True
         state.link.reply(s.call, r if callable(r) else lambda limit, r=r: (200, scripts.fit(r, min(limit, relay.TASK_LIMIT)), None))
@@ -354,7 +354,7 @@ def _redraw(force=False):
 
 def on_file_loaded():
     # Another .blend replaced the scene (and the scripts' Text datablocks).
-    for s in scripts.withdraw_all("The user opened another file in Blender; send the script again if it's still needed."):
+    for s in scripts.withdraw_all("the user opened another file in Blender"):
         pass
 
 

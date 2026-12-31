@@ -74,6 +74,15 @@ def forget_old():
         del _scripts[n]
 
 
+def header_text(v):
+    """A header arrives as the bytes the agent sent, one character per byte:
+    back to text when they are UTF-8."""
+    try:
+        return v.encode("latin-1").decode("utf-8")
+    except (AttributeError, UnicodeError):
+        return v
+
+
 def parse(body, headers):
     """The /python request: JSON {code, note}, or the code as a plain-text
     body with the reason in an x-note header. Returns (code, reason) or an error."""
@@ -85,16 +94,16 @@ def parse(body, headers):
             return None, None, "the body is not valid JSON"
         if not isinstance(req, dict):
             return None, None, "the JSON body must be an object"
-        code, why = req.get("code"), req.get("note", "")
+        code, why = req.get("code"), req.get("note", header_text(headers.get("x-note", "")))
     else:
-        code, why = body, headers.get("x-note", "")
+        code, why = body, header_text(headers.get("x-note", ""))
     if not isinstance(code, str) or not code.strip():
         return None, None, 'no code: send {"code": "...", "note": "..."}'
     if len(code) > MAX_CODE:
         return None, None, f"the script is over {MAX_CODE:,} characters"
     if not isinstance(why, str):
         why = ""
-    return code.rstrip() + "\n", why.strip()[:500], None
+    return code.rstrip() + "\n", " ".join(why.split())[:500], None
 
 
 def submit(call, code, why):
@@ -230,11 +239,13 @@ def _override():
 
 def run(s):
     """Run an approved script: the Text's current content, one undo step,
-    stdout/stderr captured, the `result` variable and any traceback kept."""
+    stdout/stderr captured, the `result` variable and any traceback kept.
+    None if the Text is gone: nothing ran."""
     text = bpy.data.texts.get(s.text_name)
     if text is None:
-        s.state = "done"
-        return {"status": "error", "error": f"the Text datablock {s.text_name!r} is gone (deleted or undone); send the script again"}
+        s.state = "withdrawn"
+        s.note = f"its Text datablock {s.text_name!r} was deleted or undone"
+        return None
     code = text.as_string()
     edited = code.rstrip() != s.code.rstrip()
     filename = s.text_name

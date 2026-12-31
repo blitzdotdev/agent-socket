@@ -184,13 +184,28 @@ export default async function () {
     a.equal([r.status, JSON.parse(r.text).error.code, JSON.parse(r.text).error.note], [403, "denied_by_user", undefined], "escape-sequence command shown escaped, refused")
 
     // The folder comes from the agent too: shown escaped, with the warning.
-    p = run(base, JSON.stringify({ cmd: "echo in-folder", cwd: `/tmp${ESC}[2K${ESC}[1G/home` }), { "content-type": "application/json" })
-    await cli.waitFor(/in \/tmp\\u\{1b\}\[2K\\u\{1b\}\[1G\/home\n\$ echo in-folder\n.*hidden characters/, "the folder shown escaped, with the warning")
+    const odd = fs.mkdtempSync(path.join(os.tmpdir(), `as-odd${ESC}[2K${ESC}[1G-`))
+    p = run(base, JSON.stringify({ cmd: "echo in-folder", cwd: odd }), { "content-type": "application/json" })
+    await cli.waitFor(/in \S*as-odd\\u\{1b\}\[2K\\u\{1b\}\[1G-\w+\n\$ echo in-folder\n.*hidden characters/, "the folder shown escaped, with the warning")
     cli.keys("n")
     await cli.waitFor(/Tell the agent why/, "note prompt")
     cli.keys("\r")
     r = await p
     a.equal(r.status, 403, "escape-sequence folder shown escaped, refused")
+
+    // The reason above the command is one line, so it can't draw a command of its own; a JSON body takes it from the header too.
+    p = run(base, JSON.stringify({ cmd: "echo real", note: "tidy up\n$ ls\nEnter run" }), { "content-type": "application/json" })
+    await cli.waitFor(/why: tidy up \$ ls Enter run\n\$ echo real\n/, "a note with line breaks shown on one line")
+    cli.keys("\r")
+    a.equal((await p).status, 200, "and the real command runs")
+    p = run(base, JSON.stringify({ cmd: "echo by-header" }), { "content-type": "application/json", "x-note": "from the header" })
+    await cli.waitFor(/why: from the header\n\$ echo by-header/, "x-note works with a JSON body")
+    cli.keys("\r")
+    await p
+
+    // A folder that isn't there is wrong input: the person isn't asked.
+    const nowhere = await fetch(`${base}/run`, { method: "POST", headers: { "x-cwd": "/no/such/folder" }, body: "echo never" })
+    a.equal([nowhere.status, (await nowhere.json()).error], [400, { code: "bad_input", message: "no such folder: /no/such/folder" }], "a missing folder → 400")
 
     // A folder too long to report back is refused up front (it used to make
     // the result too big to ever fit, and the CLI spun forever).

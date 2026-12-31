@@ -230,7 +230,7 @@ async function handle(call) {
   out()
   out(cyan(`── ${call.n} · ${time} `) + dim("─".repeat(30)))
   if (call.note) out(`why: ${escapeHidden(call.note)}`)
-  if (call.cwd !== START_DIR) out(dim("in ") + escapeHidden(call.cwd))
+  if (call.cwd !== START_DIR) out(dim("in ") + escapeHidden(call.cwd).replace(/\n/g, red("\\u{a}")))
   out(showCmd(call.cmd))
   if (hasHidden(call.cmd) || hasHidden(call.cwd) || hasHidden(call.note)) { out(red("⚠ this command, its folder or its reason contains hidden characters, shown as \\u{…}. Look carefully.")) }
   let cmd = call.cmd

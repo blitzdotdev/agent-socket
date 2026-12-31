@@ -31,6 +31,7 @@ export function parseRun(body, headers, startDir) {
   if (/^application\/json/i.test(headers["content-type"] || "")) {
     try { req = JSON.parse(body || "{}") } catch { return { error: "the body is not valid JSON" } }
     if (!req || typeof req !== "object") return { error: "the JSON body must be an object" }
+    req.note ??= headerText(headers["x-note"])
   } else {
     req = { cmd: body, note: headerText(headers["x-note"]), cwd: headerText(headers["x-cwd"]), timeout_s: headers["x-timeout"] }
   }
@@ -44,9 +45,12 @@ export function parseRun(body, headers, startDir) {
   if (typeof req.cwd === "string" && req.cwd) {
     cwd = req.cwd === "~" ? os.homedir() : req.cwd.startsWith("~/") ? path.join(os.homedir(), req.cwd.slice(2)) : path.resolve(startDir, req.cwd)
   }
-  return { cmd, note: typeof req.note === "string" ? req.note.trim().slice(0, 500) : "", cwd, timeout: Math.min(timeout, 86_400) }
+  try { if (!fs.statSync(cwd).isDirectory()) throw 0 } catch { return { error: `no such folder: ${clip(cwd, 300)}` } }
+  return { cmd, note: oneLine(req.note).slice(0, 500), cwd, timeout: Math.min(timeout, 86_400) }
 }
 
+// The note is shown above the command: on one line, so it can't draw a command or a prompt of its own.
+const oneLine = (v) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim() : "")
 const clip = (s, n) => (s.length > n ? `${s.slice(0, n)}[… ${s.length - n} more characters]` : s)
 
 /** What the agent gets for a command: its result as text, or the person's no as an error. */

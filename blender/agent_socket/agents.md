@@ -38,7 +38,7 @@ The `/python` result is JSON:
  "truncated": "..."}            if output was cut
 ```
 
-`409 withdrawn` means the script never ran: the connection dropped while it waited, the person opened another file, or the session ended. Send it again if it's still needed.
+`409 withdrawn` means the script never ran: the person opened another file, or its Text datablock was deleted or undone. Send it again if it's still needed. It didn't run either if the call answered `503` (the connection dropped while it waited, or the session ended).
 
 Scripts run with `bpy` imported, as if from the 3D viewport, so `bpy.ops` calls that need a viewport work. Images (`/screenshot`, `/render`) come back as `{"data_url": "data:image/jpeg;base64,…", "width", "height"}`.
 

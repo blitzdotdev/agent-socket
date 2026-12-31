@@ -182,9 +182,9 @@ export default async function () {
       "Run → done, stdout and result, answered directly", { res: res.json })
 
     // Slow approval → 202 task with the result.
-    p = py(base, "result = 'later'", { "content-type": "text/plain", "x-note": "slow approval" })
+    p = py(base, "result = 'later'", { "content-type": "text/plain", "x-note": Buffer.from("langsam\u00a0geprüft").toString("latin1") })
     w = await bl.next((e) => e.event === "waiting", "script 2 waiting")
-    a.equal(w.why, "slow approval", "a text/plain body with x-note works")
+    a.equal(w.why, "langsam geprüft", "a text/plain body with x-note works, in UTF-8")
     await sleep(HOLD_MS + 700)
     bl.send({ op: "decide", n: w.n, action: "run" })
     res = await p
@@ -210,6 +210,15 @@ export default async function () {
     a.equal([res.status, res.json.error?.code, res.json.error?.note], [403, "denied_by_user", "keep the cube, hide it instead"], "Refuse → 403, with the user's note")
     scene = await (await fetch(`${base}/scene`)).json()
     a.ok(scene.objects.some((o) => o.name === "Cube"), "a refused script didn't run")
+
+    // Its Text datablock is gone before Run: nothing ran, so it's no result.
+    p = py(base, { code: "result = 'gone'", note: "will vanish" })
+    w = await bl.next((e) => e.event === "waiting", "script that vanishes")
+    bl.send({ op: "delete_text", n: w.n })
+    await bl.next((e) => e.event === "deleted", "its Text deleted")
+    bl.send({ op: "decide", n: w.n, action: "run" })
+    res = await p
+    a.ok(res.status === 409 && res.json.error?.code === "withdrawn" && /deleted or undone\. Send it again/.test(res.json.error.message), "a deleted Text → 409 withdrawn", { res })
 
     // The user edits the script before Run: the edited one runs, reported.
     p = py(base, { code: "result = 'original'", note: "edit me" })

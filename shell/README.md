@@ -102,7 +102,7 @@ The link's `agents.md` ([agents.md](agents.md)) explains it to the agent. Two to
 | `GET /info` | OS, user, home, starting folder, shell, mode, when the session ends. |
 | `POST /run` | The command as the body (plain text, the reason in an `x-note` header, optional `x-cwd` and `x-timeout`), or JSON `{cmd, note, cwd, timeout_s}`. |
 
-`/run` answers within about 25 s. If you haven't answered by then, or the command is still running, the agent gets `202` with a task id and polls `/_as_tasks/<id>` for the result. The result is plain text: `status:` (`done`, `refused`, `timed_out`, `killed` or `error`), `exit:`, `seconds:`, `ran:` (if you edited it), `note:` (if you wrote one), `truncated:` (if output was cut), then `---` and the output. `agents.md` includes a small `run` shell function that does the call and the polling.
+`/run` answers within about 25 s. If you haven't answered by then, or the command is still running, the agent gets `202` with a task id and polls `/_as_tasks/<id>` for the result. The result is plain text: `status:` (`done`, `timed_out`, `killed` or `error`), `exit:`, `seconds:`, `ran:` (if you edited it), `truncated:` (if output was cut), then `---` and the output. A command you refuse answers `403 denied_by_user` with your note, if you wrote one. `agents.md` includes a small `run` shell function that does the call and the polling.
 
 ## Security
 
