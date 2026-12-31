@@ -120,7 +120,8 @@ download address), `images=link` (images in the result as addresses). A server t
 
 **Done** is the tool's own JSON, with nothing wrapped around it: `{"count": 2}`, not `{"success": true, "result": …}`.
 
-- The HTTP status alone says whether the call worked. A failure MUST NOT be a `200`.
+- The HTTP status alone says whether the call worked. A failure MUST NOT be a `200`. The one exception is a big result
+  (below), which has the call's status inside.
 - What the tool ran is not the call. A command that exits with 1, or a build that fails after the file was saved, is a
   call that worked: `200`, and the result says how it ended.
 - A result that is only text MAY be `text/plain`.
@@ -129,14 +130,19 @@ download address), `images=link` (images in the result as addresses). A server t
 
 **Running** is `202 {"taskId": "…"}`. *(relay)*
 
-- Poll `GET $BASE/_as_tasks/<taskId>` every couple of seconds. `202` means still running, anything else is the final
-  answer, exactly as the call would have given it.
+- Poll `GET $BASE/_as_tasks/<taskId>` every couple of seconds. The header `x-as-task-state` says what a poll's answer is:
+  - `pending` (a `202`): still running.
+  - `done`: the final answer, exactly as the call would have given it, an error included.
+  - `unknown` (a `404`): there is no such task, or its result is gone.
+  - no such header (a `429` or `503`, say): only this poll failed. It says nothing about the call, which may still be
+    running: wait, and poll again.
 - `"app": "offline"` in a poll means the app is away. The agent tells the person and may keep polling.
 - A result can be read again for a while, so a lost reply is no reason to call the tool again.
 - There is no way to cancel a call in version 1.
 - A direct API that can take longer than a client waits MUST offer the same: a `202` with a `taskId`, polled at the same path.
 
-**A big result** comes as `{"result_url", "status", "content_type", "bytes", "expires_at"}`. *(relay)* Download it to a file.
+**A big result** comes as `200 {"result_url", "status", "content_type", "bytes", "expires_at"}`. *(relay)* `status` is the
+call's own: 400 or more means that it failed. Download the result to a file.
 
 ## 6. Errors
 
@@ -173,7 +179,7 @@ The rest of the relay's codes are in protocol.md.
 
 ## 7. Calling again
 
-- A call that got a `4xx` did nothing, so it can be sent again once fixed. Three are different, because the tool did run or
+- A call that got a `4xx` itself, not a poll of it, did nothing, so it can be sent again once fixed. Three are different, because the tool did run or
   may have: `410 task_lost`, `413 result_too_large` and `429 too_many_results`.
 - After one of those, a `5xx`, or no answer at all, **the call may have run.** For a tool that changes something, the agent MUST
   check first (look at the page, list the files) and only then call again.
