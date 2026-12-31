@@ -404,8 +404,20 @@ async function guarded(ts, t, ctx, call) {
   if (!LOCK_EXEMPT.has(t.path) && tab && !originAllowed(tab.url, lock(ts))) return pausedResponse(ts, tab.url)
   const { frame, ctx: rest } = takeFrame(t, ctx)
   if (frame === undefined) return { status: 400, body: { error: { code: "bad_input", message: "frame must be a frame number from /page_info" } } }
-  if (frame === null) return t.handler(rest)
-  return builtIns(ts, pinFrame(ts, frame), () => ({ frame })).find((x) => x.path === t.path).handler(rest)
+  const result = frame === null ? await t.handler(rest) : await builtIns(ts, pinFrame(ts, frame), () => ({ frame })).find((x) => x.path === t.path).handler(rest)
+  return (await crashedPage(ts, result)) ?? result
+}
+
+// A page that crashed (out of memory, say) or was unloaded keeps its address in the tab, but nothing runs in it: every
+// page tool then fails with the browser's own error, which reads like a permissions problem. When a call fails that way
+// and a one-line script can't run either, say what happened and what to do.
+async function crashedPage(ts, result) {
+  if (replyOf(result).body?.error?.code !== "runtime_error") return null
+  const tab = await chrome.tabs.get(ts.tabId).catch(() => null)
+  if (!tab || !/^https?:/.test(tab.url ?? "")) return null
+  const alive = await chrome.scripting.executeScript({ target: { tabId: ts.tabId }, func: () => true }).then(([r]) => r?.result === true, () => false)
+  if (alive) return null
+  return { status: 409, body: { error: { code: "page_crashed", message: "The page in the tab has stopped working (it crashed, often from running out of memory, or the browser unloaded it); the tab still shows its address. Reload it with /navigate to the same address, or open another page. The person sees the browser's error page, not the Agent Socket bar, until then." } } }
 }
 
 // ── messages: what the agents and the person say to each other ──────
