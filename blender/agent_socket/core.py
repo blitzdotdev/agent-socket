@@ -34,21 +34,21 @@ with open(os.path.join(HERE, "agents.md"), encoding="utf-8") as _f:
 _obj = {"type": "object"}
 TOOLS = [
     {"method": "GET", "path": "/info",
-     "description": "Blender version, the open file, scene, mode, active and selected objects, render engine, whether scripts are on \"Allow for this session\", and when the session ends."},
+     "description": "Runs without asking. Blender version, the open file, scene, mode, active and selected objects, render engine, whether scripts are on \"Allow for this session\", and when the session ends."},
     {"method": "GET", "path": "/scene",
-     "description": "The scene: objects (name, type, transform, dimensions, parent, collections, modifiers, materials; up to 300), the collection tree, cameras, lights, frame range, render settings and units."},
+     "description": "Runs without asking. The scene: objects (name, type, transform, dimensions, parent, collections, modifiers, materials; up to 300), the collection tree, cameras, lights, frame range, render settings and units."},
     {"method": "POST", "path": "/object",
-     "description": "One object in detail: transform and world bounds, mesh stats (also after modifiers), modifiers with their settings, materials with a node summary, constraints, custom properties.",
+     "description": "Runs without asking. One object in detail: transform and world bounds, mesh stats (also after modifiers), modifiers with their settings, materials with a node summary, constraints, custom properties.",
      "input_schema": {**_obj, "properties": {"name": {"type": "string"}}, "required": ["name"]}},
     {"method": "POST", "path": "/screenshot",
-     "description": "A screenshot of the 3D viewport (default) or the whole Blender window, as a JPEG data URL in `image`. Needs Blender's window (not background mode).",
+     "description": "Runs without asking. A screenshot of the 3D viewport (default) or the whole Blender window, as a JPEG data URL in `data_url`. Needs Blender's window (not background mode).",
      "input_schema": {**_obj, "properties": {"area": {"enum": ["viewport", "window"]}, "max_size": {"type": "integer", "minimum": 64, "maximum": 4096}}}},
     {"method": "POST", "path": "/render",
-     "description": "Render the scene as a JPEG data URL in `image`: kind \"viewport\" (fast, what the viewport shows) or \"final\" (the render engine through the scene camera, scaled so the long side is at most max_size, default 512). A slow final render answers 202 with a task.",
+     "description": "Runs without asking. Render the scene as a JPEG data URL in `data_url`: kind \"viewport\" (fast, what the viewport shows) or \"final\" (the render engine through the scene camera, scaled so the long side is at most max_size, default 512). A slow final render answers 202 with a task.",
      "input_schema": {**_obj, "properties": {"kind": {"enum": ["viewport", "final"]}, "max_size": {"type": "integer", "minimum": 64, "maximum": 4096}}, "required": ["kind"]}},
     {"method": "POST", "path": "/python",
-     "description": "Run a Python script in Blender after the user approves it there. JSON {code, why} (or the code as a text/plain body with the reason in an x-why header). Answers within ~25 s, else 202 with a taskId to poll. The result: status (done, refused, error, withdrawn), stdout, stderr, result (if the script set `result`), traceback, the user's note, and whether the user edited the script (then `ran` is what ran).",
-     "input_schema": {**_obj, "properties": {"code": {"type": "string"}, "why": {"type": "string"}}, "required": ["code", "why"]}},
+     "description": "Asks the person, then runs a Python script in Blender. JSON {code, note} (or the code as a text/plain body with the reason in an x-note header). Answers within ~25 s, else 202 with a taskId to poll. The result: status (done, error), stdout, stderr, result (if the script set `result`), traceback, the user's note, and whether the user edited the script (then `ran` is what ran).",
+     "input_schema": {**_obj, "properties": {"code": {"type": "string"}, "note": {"type": "string"}}, "required": ["code", "note"]}},
 ]
 
 
@@ -169,9 +169,9 @@ def _json_body(call):
     try:
         v = json.loads(call.body)
     except ValueError:
-        raise tools.ToolError(400, "bad_request", "the body is not valid JSON")
+        raise tools.ToolError(400, "bad_input", "the body is not valid JSON")
     if not isinstance(v, dict):
-        raise tools.ToolError(400, "bad_request", "the JSON body must be an object")
+        raise tools.ToolError(400, "bad_input", "the JSON body must be an object")
     return v
 
 
@@ -213,7 +213,7 @@ def handle(call):
         if route == "POST /object":
             name = _json_body(call).get("name")
             if not isinstance(name, str) or not name:
-                raise tools.ToolError(400, "bad_request", 'send {"name": "<object name>"}')
+                raise tools.ToolError(400, "bad_input", 'send {"name": "<object name>"}')
             return _reply_json(call, 200, tools.object_detail(name))
         if route == "POST /screenshot":
             b = _json_body(call)
@@ -224,7 +224,7 @@ def handle(call):
         if route == "POST /python":
             code, why, err = scripts.parse(call.body, call.headers)
             if err:
-                raise tools.ToolError(400, "bad_request", err)
+                raise tools.ToolError(400, "bad_input", err)
             scripts.submit(call, code, why)
             return  # answered when the user decides (tick)
         state.link.reply(call, lambda limit: _error(404, "not_found", f"no tool {route}; see tools.json"))
@@ -234,6 +234,13 @@ def handle(call):
         tb = traceback.format_exc(limit=4)[-2000:]
         print(f"agent-socket: {route} failed:\n{tb}")
         state.link.reply(call, lambda limit, e=e: _error(500, "handler_error", f"{type(e).__name__}: {e}"))
+
+
+def _refusal(s, status, code, message):
+    error = {"code": code, "message": message, "script": s.text_name}
+    if s.state == "refused" and s.note:
+        error["note"] = s.note
+    return lambda limit: (status, {"error": error}, None)
 
 
 def _answer_scripts():
@@ -248,15 +255,11 @@ def _answer_scripts():
             r = scripts.run(s)
             _say(f"{s.text_name}: {r['status']}")
         elif s.state == "refused":
-            r = {"status": "refused", "script": s.text_name}
-            if s.note:
-                r["note"] = s.note
+            r = _refusal(s, 403, "denied_by_user", "The user refused this script, so it didn't run. Don't send it again" + ("; `note` has their words." if s.note else "."))
         else:
-            r = {"status": "withdrawn", "script": s.text_name}
-            if s.note:
-                r["note"] = s.note
+            r = _refusal(s, 409, "withdrawn", f"The script didn't run: {s.note or 'the connection dropped while it waited'}. Send it again if it's still needed.")
         s.replied = True
-        state.link.reply(s.call, lambda limit, r=r: (200, scripts.fit(r, min(limit, relay.TASK_LIMIT)), None))
+        state.link.reply(s.call, r if callable(r) else lambda limit, r=r: (200, scripts.fit(r, min(limit, relay.TASK_LIMIT)), None))
         state.last_action = time.time()
     scripts.forget_old()
 

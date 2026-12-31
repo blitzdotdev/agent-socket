@@ -3,7 +3,7 @@
 This link runs shell commands on a computer (a Mac or a Linux machine) that its owner gave to agents. **Nobody reads the commands first: each one runs as it arrives.** Other agents may be using the same machine at the same time.
 
 - Look before you change anything. Work in your own folder, and don't delete or stop what you didn't make unless the user asked for it.
-- Give each command a one-line `why`: it goes in the log the owner can read later.
+- Give each command a one-line `note`: it goes in the log the owner can read later.
 - Several commands can run at once. A long one doesn't hold up the others; give it an `x-timeout`.
 - Keep output short: pipe through `head`, `tail` or `sort | tail`. Long output is cut in the middle.
 - Each command runs in a fresh login shell with no input, in the home folder (or in `cwd` if you pass one), so use absolute paths or `cd dir && …`. Nothing interactive: `sudo` can't ask for a password here.

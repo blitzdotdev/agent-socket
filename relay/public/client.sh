@@ -16,7 +16,7 @@
 #            and prints only the file's path, never the secret.
 #
 # Env: METHOD (default POST), OUT (where images go, default ./as-out),
-#      WHY (sent as the x-why header, when a tool asks for one).
+#      NOTE (sent as the x-note header: why you call the tool, for the person).
 # Prints the result; each image in it becomes a URL (Prefer: images=link),
 # is saved under $OUT, and its local path is printed.
 set -euo pipefail
@@ -64,7 +64,7 @@ case "$body" in
 esac
 
 headers=(-H 'content-type: application/json' -H 'prefer: images=link')
-[ -n "${WHY:-}" ] && headers+=(-H "x-why: $WHY")
+[ -n "${NOTE:-}" ] && headers+=(-H "x-note: $NOTE")
 
 # Sealed secrets: RSA-OAEP (SHA-1, the only OAEP LibreSSL has), one key per machine (delete it to rotate).
 key=$HOME/.agent-socket/seal.pem

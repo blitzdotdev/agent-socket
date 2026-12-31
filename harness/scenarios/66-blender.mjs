@@ -162,7 +162,7 @@ export default async function () {
     a.equal([r.status, (await r.json()).error.code], [404, "no_object"], "unknown object → 404")
     a.equal((await post(base, "/object", {})).status, 400, "/object without a name → 400")
     a.equal((await post(base, "/object", "{not json")).status, 400, "/object with a broken body → 400")
-    a.equal((await post(base, "/python", { why: "nothing" })).status, 400, "/python without code → 400")
+    a.equal((await post(base, "/python", { note: "nothing" })).status, 400, "/python without code → 400")
     a.equal((await post(base, "/python", "[1,2]")).status, 400, "/python with a JSON array → 400")
     a.equal((await post(base, "/render", { kind: "movie" })).status, 400, "/render with a bad kind → 400")
     a.equal((await post(base, "/render", { kind: "final", max_size: 10 })).status, 400, "/render with max_size 10 → 400")
@@ -171,7 +171,7 @@ export default async function () {
     a.equal((await post(base, "/render", { kind: "viewport" })).status, 409, "/render viewport in background mode → 409")
 
     // /python, run at once: a direct answer.
-    let p = py(base, { code: "print('hello from', bpy.app.version_string)\nresult = {'answer': 6 * 7}", why: "say hello" })
+    let p = py(base, { code: "print('hello from', bpy.app.version_string)\nresult = {'answer': 6 * 7}", note: "say hello" })
     let w = await bl.next((e) => e.event === "waiting", "script 1 waiting")
     a.equal([w.why, w.text], ["say hello", "Agent script 1"], "the script waits in Blender, in a Text datablock")
     const early = await Promise.race([p.then(() => "answered"), sleep(600).then(() => "waiting")])
@@ -182,9 +182,9 @@ export default async function () {
       "Run → done, stdout and result, answered directly", { res: res.json })
 
     // Slow approval → 202 task with the result.
-    p = py(base, "result = 'later'", { "content-type": "text/plain", "x-why": "slow approval" })
+    p = py(base, "result = 'later'", { "content-type": "text/plain", "x-note": "slow approval" })
     w = await bl.next((e) => e.event === "waiting", "script 2 waiting")
-    a.equal(w.why, "slow approval", "a text/plain body with x-why works")
+    a.equal(w.why, "slow approval", "a text/plain body with x-note works")
     await sleep(HOLD_MS + 700)
     bl.send({ op: "decide", n: w.n, action: "run" })
     res = await p
@@ -193,7 +193,7 @@ export default async function () {
     // The review popup can't hide part of a script: padding shows as a marker
     // and an overlong line or script says so (it used to cut lines at 96).
     const padded = "import bpy; bpy.ops.mesh.primitive_cube_add()" + " ".repeat(100) + "; import os; os.system('echo hidden-part')"
-    p = py(base, { code: padded + "\nx = '" + "a".repeat(1000) + "'", why: "padding test" })
+    p = py(base, { code: padded + "\nx = '" + "a".repeat(1000) + "'", note: "padding test" })
     w = await bl.next((e) => e.event === "waiting", "padded script waiting")
     bl.send({ op: "preview", n: w.n })
     const pv = await bl.next((e) => e.event === "preview", "preview rows")
@@ -203,16 +203,16 @@ export default async function () {
     await p
 
     // Refuse with a note.
-    p = py(base, { code: "bpy.data.objects.remove(bpy.data.objects['Cube'])", why: "delete the cube" })
+    p = py(base, { code: "bpy.data.objects.remove(bpy.data.objects['Cube'])", note: "delete the cube" })
     w = await bl.next((e) => e.event === "waiting", "script 3 waiting")
     bl.send({ op: "decide", n: w.n, action: "refuse", note: "keep the cube, hide it instead" })
     res = await p
-    a.equal([res.json.status, res.json.note], ["refused", "keep the cube, hide it instead"], "Refuse → refused, with the user's note")
+    a.equal([res.status, res.json.error?.code, res.json.error?.note], [403, "denied_by_user", "keep the cube, hide it instead"], "Refuse → 403, with the user's note")
     scene = await (await fetch(`${base}/scene`)).json()
     a.ok(scene.objects.some((o) => o.name === "Cube"), "a refused script didn't run")
 
     // The user edits the script before Run: the edited one runs, reported.
-    p = py(base, { code: "result = 'original'", why: "edit me" })
+    p = py(base, { code: "result = 'original'", note: "edit me" })
     w = await bl.next((e) => e.event === "waiting", "script 4 waiting")
     bl.send({ op: "edit", n: w.n, code: "result = 'edited by the user'\n" })
     await bl.next((e) => e.event === "edited", "edited")
@@ -221,14 +221,14 @@ export default async function () {
     a.ok(res.json.edited === true && res.json.result === "edited by the user" && /edited by the user/.test(res.json.ran), "an edited script: its new content runs, edited + ran reported", { res: res.json })
 
     // An error: status error with the traceback.
-    p = py(base, { code: "x = 1\nraise ValueError('boom')", why: "fail" })
+    p = py(base, { code: "x = 1\nraise ValueError('boom')", note: "fail" })
     w = await bl.next((e) => e.event === "waiting", "script 5 waiting")
     bl.send({ op: "decide", n: w.n, action: "run" })
     res = await p
     a.ok(res.json.status === "error" && /ValueError: boom/.test(res.json.traceback) && res.json.traceback.includes(`${w.text}", line 2`), "an error → status error, traceback with the script's line", { res: res.json })
 
     // A script that changes the scene (bpy.ops), seen by /scene.
-    p = py(base, { code: "bpy.ops.mesh.primitive_uv_sphere_add(location=(2, 0, 0))\nbpy.context.active_object.name = 'AgentSphere'\nresult = bpy.context.active_object.name", why: "add a sphere" })
+    p = py(base, { code: "bpy.ops.mesh.primitive_uv_sphere_add(location=(2, 0, 0))\nbpy.context.active_object.name = 'AgentSphere'\nresult = bpy.context.active_object.name", note: "add a sphere" })
     w = await bl.next((e) => e.event === "waiting", "script 6 waiting")
     bl.send({ op: "decide", n: w.n, action: "run" })
     res = await p
@@ -237,7 +237,7 @@ export default async function () {
     a.ok(res.json.status === "done" && sphere && sphere.location[0] === 2, "a script's bpy.ops change shows in /scene", { res: res.json, sphere })
 
     // Big output on the async path is cut to fit the relay's 64 KiB task cap.
-    p = py(base, { code: "print('START' + 'x' * 300000 + 'END')", why: "a lot of output" })
+    p = py(base, { code: "print('START' + 'x' * 300000 + 'END')", note: "a lot of output" })
     w = await bl.next((e) => e.event === "waiting", "script 7 waiting")
     await sleep(HOLD_MS + 700)
     bl.send({ op: "decide", n: w.n, action: "run" })
@@ -246,30 +246,30 @@ export default async function () {
       "big output: head and tail kept, marked truncated, fits the task cap", { bytes: res.bytes, truncated: res.json?.truncated })
 
     // A final render (Cycles on the CPU; background mode has no GPU).
-    p = py(base, { code: "s = bpy.context.scene\ns.render.engine = 'CYCLES'\ns.cycles.device = 'CPU'\ns.cycles.samples = 2", why: "switch to Cycles for a quick render" })
+    p = py(base, { code: "s = bpy.context.scene\ns.render.engine = 'CYCLES'\ns.cycles.device = 'CPU'\ns.cycles.samples = 2", note: "switch to Cycles for a quick render" })
     w = await bl.next((e) => e.event === "waiting", "script 8 waiting")
     bl.send({ op: "decide", n: w.n, action: "run" })
     await p
     r = await post(base, "/render", { kind: "final", max_size: 128 })
     const img = await r.json()
-    const jpeg = img.image ? Buffer.from(img.image.split(",")[1], "base64") : Buffer.alloc(0)
-    a.ok(r.status === 200 && /^data:image\/jpeg;base64,/.test(img.image) && jpeg[0] === 0xff && jpeg[1] === 0xd8 && Math.max(img.width, img.height) <= 128 && img.engine === "CYCLES",
+    const jpeg = img.data_url ? Buffer.from(img.data_url.split(",")[1], "base64") : Buffer.alloc(0)
+    a.ok(r.status === 200 && /^data:image\/jpeg;base64,/.test(img.data_url) && jpeg[0] === 0xff && jpeg[1] === 0xd8 && Math.max(img.width, img.height) <= 128 && img.engine === "CYCLES",
       "POST /render final → a JPEG data URL within max_size", { status: r.status, w: img.width, h: img.height, err: img.error })
     scene = await (await fetch(`${base}/scene`)).json()
     a.equal(scene.render.resolution_percentage, 100, "the render put the user's resolution back")
 
     // Allow for this session: this and later scripts run without asking.
-    p = py(base, { code: "result = 'first'", why: "allow" })
+    p = py(base, { code: "result = 'first'", note: "allow" })
     w = await bl.next((e) => e.event === "waiting", "script 9 waiting")
     bl.send({ op: "decide", n: w.n, action: "allow" })
     res = await p
     a.equal(res.json.result, "first", "Allow for this session runs the script")
-    res = await py(base, { code: "result = 'second'", why: "no question" })
+    res = await py(base, { code: "result = 'second'", note: "no question" })
     a.equal(res.json.result, "second", "the next script runs without a decision")
     a.equal((await (await fetch(`${base}/info`)).json()).scripts, "allow for this session", "/info shows scripts allowed")
     bl.send({ op: "ask_again" })
     await bl.next((e) => e.event === "status" && e.allow_session === false, "back to ask")
-    p = py(base, { code: "result = 'asked'", why: "ask again" })
+    p = py(base, { code: "result = 'asked'", note: "ask again" })
     w = await bl.next((e) => e.event === "waiting", "script 11 waiting after Ask again")
     bl.send({ op: "decide", n: w.n, action: "run" })
     a.equal((await p).json.result, "asked", "after Ask again, scripts wait for the user")
@@ -277,7 +277,7 @@ export default async function () {
     // The relay link drops while a script waits for the user: the agent's
     // call fails with 503 (it is told to retry), so the script is withdrawn
     // here and a later Run doesn't run it.
-    let pending = post(base, "/python", { code: "bpy.ops.mesh.primitive_cube_add()\nbpy.context.active_object.name = 'ShouldNotExist'", why: "before the drop" })
+    let pending = post(base, "/python", { code: "bpy.ops.mesh.primitive_cube_add()\nbpy.context.active_object.name = 'ShouldNotExist'", note: "before the drop" })
     w = await bl.next((e) => e.event === "waiting", "script before the drop")
     a.equal((await killWs(sessionId)).status, 200, "kill-ws")
     a.equal((await pending).status, 503, "the agent's waiting call fails with 503 when the link drops")
@@ -294,7 +294,7 @@ export default async function () {
 
     // An async script (202 already given) survives a drop: its task is kept
     // by the relay, and the answer goes out after the resume.
-    p = py(base, { code: "result = 'after the drop'", why: "async across a drop" })
+    p = py(base, { code: "result = 'after the drop'", note: "async across a drop" })
     w = await bl.next((e) => e.event === "waiting", "async script")
     await sleep(HOLD_MS + 700)
     a.equal((await killWs(sessionId)).status, 200, "kill-ws with an async script waiting")

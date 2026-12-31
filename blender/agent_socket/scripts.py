@@ -75,8 +75,8 @@ def forget_old():
 
 
 def parse(body, headers):
-    """The /python request: JSON {code, why}, or the code as a plain-text
-    body with the reason in an x-why header. Returns (code, why) or an error."""
+    """The /python request: JSON {code, note}, or the code as a plain-text
+    body with the reason in an x-note header. Returns (code, reason) or an error."""
     ctype = str(headers.get("content-type", ""))
     if ctype.lower().startswith("application/json"):
         try:
@@ -85,11 +85,11 @@ def parse(body, headers):
             return None, None, "the body is not valid JSON"
         if not isinstance(req, dict):
             return None, None, "the JSON body must be an object"
-        code, why = req.get("code"), req.get("why", "")
+        code, why = req.get("code"), req.get("note", "")
     else:
-        code, why = body, headers.get("x-why", "")
+        code, why = body, headers.get("x-note", "")
     if not isinstance(code, str) or not code.strip():
-        return None, None, 'no code: send {"code": "...", "why": "..."}'
+        return None, None, 'no code: send {"code": "...", "note": "..."}'
     if len(code) > MAX_CODE:
         return None, None, f"the script is over {MAX_CODE:,} characters"
     if not isinstance(why, str):

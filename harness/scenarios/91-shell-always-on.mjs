@@ -108,7 +108,7 @@ export default async function () {
     a.equal(fs.statSync(path.join(m.dir, "session.json")).mode & 0o777, 0o600, "session.json is the owner's only")
 
     // At once: a quick command answers while a slow one runs.
-    const slow = run(base, "sleep 3; echo slow", { "x-why": "a long build" })
+    const slow = run(base, "sleep 3; echo slow", { "x-note": "a long build" })
     await until("the slow command running", async () => (await info(base)).running === 1)
     const t0 = Date.now()
     a.equal(output(await run(base, "echo quick")), "quick", "a second command runs at once")

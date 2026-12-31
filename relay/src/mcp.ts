@@ -117,7 +117,7 @@ const TOOLS = [
         path: { type: "string", description: "The tool's path from tools_json, e.g. /page_info; or /_as_seal_key: the app's public key, to seal a secret to it." },
         method: { type: "string", enum: CALL_METHODS, description: "Defaults to the method tools_json lists for this path, else POST." },
         body: { description: "The request body: an object or array is sent as JSON; a string is sent as text." },
-        headers: { type: "object", additionalProperties: { type: "string" }, description: "Extra request headers some tools read, such as x-why, or x-as-seal-to (your public key) to get a secret sealed. Only content-type and x-… headers are sent." },
+        headers: { type: "object", additionalProperties: { type: "string" }, description: "Extra request headers some tools read, such as x-note, or x-as-seal-to (your public key) to get a secret sealed. Only content-type and x-… headers are sent." },
         async: { type: "boolean", description: "true: don't wait for the tool; get a task (a 202) at once. For calls you know are slow. Calls the app hasn't answered in 5 s become one anyway." },
         result: { type: "string", enum: ["link"], description: "\"link\": the result comes back as a URL to download (e.g. curl -o <file> <url>) instead of in this reply." },
       },
