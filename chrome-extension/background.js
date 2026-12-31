@@ -415,6 +415,11 @@ async function crashedPage(ts, result) {
   if (replyOf(result).body?.error?.code !== "runtime_error") return null
   const tab = await chrome.tabs.get(ts.tabId).catch(() => null)
   if (!tab || !/^https?:/.test(tab.url ?? "")) return null
+  // Without access to the tab's site (Safari grants it site by site) the page can't be reached either: that is the
+  // browser's own access error, kept as it is. Asked of the browser's permissions, not by running a script in the page
+  // (which fails on a crashed page too); when the browser can't say, no crash is claimed.
+  const origin = originOf(tab.url)
+  if (!origin || !(await chrome.permissions.contains({ origins: [`${origin}/*`] }).catch(() => false))) return null
   const alive = await chrome.scripting.executeScript({ target: { tabId: ts.tabId }, func: () => true }).then(([r]) => r?.result === true, () => false)
   if (alive) return null
   return { status: 409, body: { error: { code: "page_crashed", message: "The page in the tab has stopped working (it crashed, often from running out of memory, or the browser unloaded it); the tab still shows its address. Reload it with /navigate to the same address, or open another page. The person sees the browser's error page, not the Agent Socket bar, until then." } } }
