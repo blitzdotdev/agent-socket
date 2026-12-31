@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Shell, Blender (changed for agents)**: the reason for a call is `note` (`x-note` with a plain-text body), as in the extension; `why` and `x-why` are gone. A command or script the person refuses answers `403 denied_by_user` with their note, not `200` with `status: refused`. A Blender script that never ran answers `409 withdrawn`. Wrong input is `400 bad_input`, as in the extension (it was `bad_request`). Blender's images are in `data_url`, as in the extension (it was `image`). `client.sh` sends `NOTE` as `x-note` (it was `WHY`).
+- **SDK, an app in a browser tab**: calls to a tab that is still starting, or was replaced by a newer one, answer an error with a code (`starting`, `tab_replaced`), as everywhere else.
 - **Every link's agents.md** says where errors come from: an app sends its own 4xx and 5xx (the tab isn't in front, a wrong field). It said that a 4xx is always Agent Socket's, so an agent could take one for a broken link. Also new: after a 5xx or no answer, check before calling again.
 - **Extension**: when the page in a connected tab crashes (out of memory, say), the AI is told so (`409 page_crashed`: reload it with `/navigate` to the same address) instead of a permissions-sounding error from the browser. The connection was never lost; now the AI knows what to do.
 - **Relay**: links with no app have a relay-wide cap of their own, so many new ones can't keep apps from connecting. A waiting `/read` counts once against its link's limit, not twice.
