@@ -6,8 +6,9 @@
 //        A wait is for what others say: the reader's own messages don't end it.
 //
 // The relay passes messages on; it is no archive. One is deleted MESSAGE_READ_KEEP_MS after everyone it was for has
-// read it (a lost reply can be read again meanwhile), and MESSAGE_KEEP_MS after it was sent at most. It is for every
-// link the session had when it was sent, but the sender's; with none, anyone who joins may still read it.
+// read it (a lost reply can be read again meanwhile), and MESSAGE_KEEP_MS after it was sent at most. It waits for every
+// link the session had when it was sent, but the sender's. Any link of the session can read it while it is there, one
+// made later too: an agent that joins sees what was said.
 //
 // People paste one link into two agents. Once two names have spoken on a link it is `shared`: what is said there is for
 // that link too, marked `your_link` in place of `mine`. The one who said it gets it back; without that the other would

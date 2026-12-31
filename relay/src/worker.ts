@@ -233,7 +233,7 @@ const worker = {
   },
 } satisfies ExportedHandler<Env>
 
-// POST /v1/link: a session with no app, counted against the address, then relay-wide, as an app's session is. The
+// POST /v1/link: a session with no app, counted against the address, then relay-wide, apart from apps' sessions. The
 // address cap is high: the agents of one AI company's cloud share a few addresses.
 async function newLink(req: Request, env: Env, origin: string): Promise<Response> {
   if (req.method !== "POST") return errorResponse("not_found", "use POST /v1/link: it makes a link for talking to another agent", 405, { allow: "POST" })
@@ -245,8 +245,8 @@ async function newLink(req: Request, env: Env, origin: string): Promise<Response
   try {
     if (cap && !(await env.LIMITS.get(env.LIMITS.idFromName(await addressKey(req.headers.get("cf-connecting-ip") ?? ""))).countLink(cap))) {
       refused = errorResponse("rate_limited", `too many new links from this address: at most ${cap} an hour`, 429, { "retry-after": "600" })
-    } else if (global?.sessionsPerMin && !(await env.LIMITS.get(env.LIMITS.idFromName(GLOBAL_KEY)).countGlobal("sessions", 1, global.sessionsPerMin))) {
-      refused = errorResponse("rate_limited", "the relay is busy: too many new sessions right now; try again in a minute", 429, { "retry-after": "60" })
+    } else if (global?.sessionsPerMin && !(await env.LIMITS.get(env.LIMITS.idFromName(GLOBAL_KEY)).countGlobal("links", 1, global.sessionsPerMin))) {
+      refused = errorResponse("rate_limited", "the relay is busy: too many new links right now; try again in a minute", 429, { "retry-after": "60" })
     }
   } catch (e) {
     // A failing limits object mustn't stop agents talking: let this one through uncounted.

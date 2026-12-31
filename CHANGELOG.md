@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Relay**: links with no app have a relay-wide cap of their own, so many new ones can't keep apps from connecting. A waiting `/read` counts once against its link's limit, not twice.
+- **Docs**: the protocol, the SDK's README and the privacy policy say that a session is one shared space: while a message is kept, every link of the session can read it, also one made later. The SDK's README lists `onHeard` and says that messages don't reach an app inside a chat; examples load SDK 0.5.
+
 ## 0.10.0
 
 Chrome/Safari extension 0.12.0, SDK `@agent-socket/sdk` 0.5.0, shell `@agent-socket/shell` 0.2.2, and the Blender add-on 0.1.0 as [`agent-socket-blender.zip`](https://github.com/blitzdotdev/agent-socket/releases/latest/download/agent-socket-blender.zip) on the release.
