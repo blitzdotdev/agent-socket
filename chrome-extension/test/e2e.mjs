@@ -2154,6 +2154,27 @@ async function main() {
       await waitFor(async () => !!(await pillHtml(testPage)), 10000)
     })
 
+    await step("a crashed page: the AI is told it crashed (not a permissions error), and /navigate brings it back", async () => {
+      const url = `http://${SITE_HOST}:${STATIC_PORT}/test-page.html?crash`
+      const page = await browser.newPage()
+      await page.goto(url, { waitUntil: "load" })
+      const id = await popupPage.evaluate(async () => (await chrome.tabs.query({})).find((t) => t.url?.endsWith("?crash"))?.id)
+      const base = baseOf((await sendToSW(popupPage, { type: "connect", tabId: id })).url)
+      await waitFor(async () => (await callAt(base, "/page_info")).status === 200, 10000)
+      // Page.crash never answers (the page is gone): don't wait for it, or the step waits out puppeteer's protocol timeout.
+      void (await page.target().createCDPSession()).send("Page.crash").catch(() => {})
+      await waitFor(async () => (await popupPage.evaluate(async (id) => (await chrome.tabs.get(id)).status, id)) === "unloaded", 5000, "the page crashed")
+      for (const path of ["/page_info", "/get_text"]) {
+        const r = await callAt(base, path, {})
+        if (r.status !== 409 || r.json?.error?.code !== "page_crashed" || !/\/navigate/.test(r.json.error.message)) throw new Error(`${path}: ${r.status} ${JSON.stringify(r.json)}`)
+      }
+      const n = await callAt(base, "/navigate", { url })
+      if (n.status !== 200) throw new Error(`/navigate: ${n.status} ${JSON.stringify(n.json)}`)
+      await waitFor(async () => (await callAt(base, "/page_info")).status === 200, 10000)
+      await sendToSW(popupPage, { type: "disconnect", tabId: id }).catch(() => {})
+      await page.close().catch(() => {})
+    })
+
     await step("a click on an option the page has hidden doesn't answer; one the person sees does", async () => {
       const base = baseOf((await snapOf(tabA)).url)
       await testPage.bringToFront()
