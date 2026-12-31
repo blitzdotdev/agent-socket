@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.10.0
+
+Chrome/Safari extension 0.12.0, SDK `@agent-socket/sdk` 0.5.0, shell `@agent-socket/shell` 0.2.2, and the Blender add-on 0.1.0 as [`agent-socket-blender.zip`](https://github.com/blitzdotdev/agent-socket/releases/latest/download/agent-socket-blender.zip) on the release.
+
+- **Extension, on updating**: as with earlier versions, a tab connected before the update needs a new link: Chrome's update reloads the extension and its background worker, so the old link answers `503 app_offline`. Connect again and paste the new link.
+- **SDK, TypeScript**: `ToolCallContext` has a new `say` (pass on what the calling agent says). A context you build by hand, in a test for example, needs it too.
+
 - **Extension**: what is said in a tab goes through the relay's messages, the same as everywhere in Agent Socket. Agents working in one tab hear each other, a message can be long (the bar shows a short line, the popup's Messages page all of it), and one written while the browser is away arrives when it is back. `/say` is the relay's now, with `/read`; `/notify` stays the extension's and reaches the other agents too. What the person writes while the connection is down is sent once it is back. Saved and registry tools can't be called `/read`.
 - **Extension, iPhone and iPad**: a bar the person dragged to the top no longer goes out of sight when the keyboard opens (iOS scrolls the visible part down): it stays inside what can be seen, the AI's message and a question's answers included, and goes back to its place when the keyboard closes.
 - **SDK, relay**: an app can show the session's messages to its person: `onMessage` in `connect()`, `session.say()` to write back. `onHeard` says when an agent has read it, and in a handler `ctx.say()` passes on what the calling agent says to the others. Agents ask the person with `/say` and `options`; only the app can answer. What the person and other agents say also comes with the replies to an agent's calls. [docs/protocol.md](docs/protocol.md#messages-in-an-app)
