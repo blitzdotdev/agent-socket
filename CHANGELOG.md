@@ -4,6 +4,7 @@
 
 - **Extension, Connect on a slow network** (Palash, 2027-01-01):
   - Connect pressed while the tab is still loading locks the session to the page being loaded too (Chrome's `pendingUrl`). Before, the popup showed "AI paused" with "Allow <site>" as soon as the page arrived (a tab going to another site was locked to the old one; a new tab loading its first page, to nothing), and only Disconnect and Connect again fixed it.
+  - While the tab is still loading, the popup doesn't show "AI paused" for it, and the AI's calls answer `409 page_loading` ("The tab is still loading <site>. Try again in a few seconds."), not "ask the user to allow" a page with no address yet. The tools swap to the loading site's right away, so its registry answer isn't dropped (Codex, #102).
   - The site's tools from the registry get 15 s at Connect (Connect doesn't wait for them), not 3 s: on a slow network the session stayed on the built-in tools with "Tools: base only (registry unreachable)" in yellow.
   - While Connect runs, the popup's Disconnect button is there as **Cancel**, and after 4 s a line says the relay is slow to answer. A relay that doesn't answer reads "Couldn't reach the Agent Socket relay. Check your internet connection, then press Connect again.", not "ws open timeout after 15000ms".
   - **Disconnect tab** stays in sight: Chrome stops a popup at 600 px, and a connected tab's popup is taller, so the button sat below the fold. It now sticks to the popup's bottom edge, over the rows scrolling under it.

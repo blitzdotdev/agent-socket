@@ -401,7 +401,13 @@ async function guarded(ts, t, ctx, call) {
   if (ts.linkChanged) void clearLinkChanged(ts, "tool_call")
   const tab = live(ts) ? await chrome.tabs.get(ts.tabId).catch(() => null) : null
   if (tab) call.host = hostOf(tab.url)
-  if (!LOCK_EXEMPT.has(t.path) && tab && !originAllowed(tab.url, lock(ts))) return pausedResponse(ts, tab.url)
+  if (!LOCK_EXEMPT.has(t.path) && tab && !originAllowed(tab.url, lock(ts))) {
+    // Still loading an allowed page (a slow network, a new tab): nothing to act on yet, and nothing to allow.
+    if (tab.pendingUrl && originAllowed(tab.pendingUrl, lock(ts))) {
+      return { status: 409, body: { error: { code: "page_loading", message: `The tab is still loading ${hostOf(tab.pendingUrl) || "its page"}. Try again in a few seconds.` } } }
+    }
+    return pausedResponse(ts, tab.url)
+  }
   const { frame, ctx: rest } = takeFrame(t, ctx)
   if (frame === undefined) return { status: 400, body: { error: { code: "bad_input", message: "frame must be a frame number from /page_info" } } }
   const result = frame === null ? await t.handler(rest) : await builtIns(ts, pinFrame(ts, frame), () => ({ frame })).find((x) => x.path === t.path).handler(rest)
@@ -853,8 +859,10 @@ function scheduleToolSwap(ts, delay = 500) {
 async function swapTools(ts) {
   const s = ts.session
   const tab = s && live(ts) ? await chrome.tabs.get(ts.tabId).catch(() => null) : null
-  if (!tab || !originAllowed(tab.url, lock(ts))) return
-  const host = hostOf(tab.url), hostname = hostnameOf(tab.url)
+  // A tab still loading counts as on the page it is loading, as at Connect: else a swap right after a Connect during
+  // the load would go back to the old site's tools and drop the new one's registry answer still on its way.
+  if (!tab || !originAllowed(goingTo(tab), lock(ts))) return
+  const host = hostOf(goingTo(tab)), hostname = hostnameOf(goingTo(tab))
   if (!host || host === ts.toolsHost) return
   const base = ts.registryBase ?? await getRegistryBase()
   const same = ts.registry?.hostname === hostname && ts.registry.base === base
@@ -1355,7 +1363,7 @@ async function snapshot(tabId) {
     linkChanged: ts?.linkChanged ?? null,
     endsAt: ts?.endsAt ?? null,
     siteLock: ts ? { origins: ts.allowedOrigins, any: ts.anyOrigin } : null,
-    paused: tab ? pauseInfo(ts, tab.url) : null,
+    paused: tab ? pauseInfo(ts, goingTo(tab)) : null,
     navAsk: navAskOf(ts),
     // In a window of its own (Pop out), and not since moved back, or into another window with tabs, by hand.
     popped: !!(ts?.popped && tab && tab.windowId !== ts.popped.fromWindow && await aloneInWindow(tab)),

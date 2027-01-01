@@ -633,12 +633,15 @@ try {
   // Connect pressed while the tab is still loading, as on a slow network: the session is locked to the page being
   // loaded (and the one shown), so no "AI paused … Allow" card when it arrives. Before, a tab going from A to B was
   // locked to A and paused on B, and a new tab still loading its first page was locked to nothing.
-  const slowPage = (n) => `http://${SLOW_HOST}:${STATIC_PORT}/?p=${n}&delay=4000`
+  // 10 s: Connect (and the tool swap right after it) finish while the page is still loading.
+  const slowPage = (n) => `http://${SLOW_HOST}:${STATIC_PORT}/?p=${n}&delay=10000`
   for (const [label, start] of [
     ["a tab going to another site", async () => { const t = await openTab(env, "L1"); void t.goto(slowPage("L2")).catch(() => {}); return t }],
     ["a new tab loading its first page", async () => { const t = await env.browser.newPage(); await t.bringToFront(); void t.goto(slowPage("L3")).catch(() => {}); return t }],
   ]) {
-    await step(`Connect while ${label} loads: no "AI paused" card, during the load or after`, async () => {
+    await step(`Connect while ${label} loads: no "AI paused" card, during the load or after, and the site's tools`, async () => {
+      // The registry slower than its old 3 s too: the loading page's profile must still land.
+      registry.delays[SLOW_HOST] = 6000
       const t = await start()
       await sleep(500)
       const loading = await env.worker.evaluate(async () => { const [x] = await chrome.tabs.query({ active: true, lastFocusedWindow: true }); return x?.status === "loading" && !!x.pendingUrl })
@@ -648,7 +651,13 @@ try {
       const paused = () => p.page.evaluate(() => document.querySelector("#paused-card").hidden ? null : document.querySelector("#paused-card").textContent.trim())
       await linkShown(p)
       const during = await paused()
-      await waitFor(() => p.page.evaluate(() => /^Page L[23]/.test(document.querySelector("#tab-title").textContent)), 10000, "the slow page, in the popup")
+      // The AI, during the load: told to wait, not to ask for an Allow.
+      const early = await fetch((await connectState(p)).link.replace(/agents\.md$/, "page_info"), { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })
+      const earlyBody = await early.json().catch(() => null)
+      if (label.startsWith("a new tab") && (early.status !== 409 || earlyBody?.error?.code !== "page_loading")) throw new Error(`a call during the load: ${early.status} ${JSON.stringify(earlyBody)}`)
+      const stillLoading = await env.worker.evaluate(async () => (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0]?.status === "loading")
+      if (!stillLoading) throw new Error("the page arrived before Connect was done: the step doesn't test the load")
+      await waitFor(() => p.page.evaluate(() => /^Page L[23]/.test(document.querySelector("#tab-title").textContent)), 15000, "the slow page, in the popup")
       await sleep(1200)  // past the popup's once-a-second refresh
       const after = await paused()
       await p.shot(`15-connect-while-loading-${label.split(" ")[1]}`)
@@ -659,6 +668,10 @@ try {
       // And the AI can use the page that arrived.
       const r = await fetch(link.replace(/agents\.md$/, "page_info"), { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })
       if (r.status !== 200) throw new Error(`page_info on the loaded page: ${r.status} ${await r.text()}`)
+      // Before: the swap after Connect read the old page's address and dropped this answer; the next lookup gave up at 3 s.
+      const tools = link.replace(/agents\.md$/, "tools.json")
+      await waitFor(async () => (await (await fetch(tools)).json()).tools.some((x) => x.path === "/slow_tool"), 15000, "the loading site's registry tools")
+      registry.delays[SLOW_HOST] = 0
       await t.close()  // ends its session
     })
   }
