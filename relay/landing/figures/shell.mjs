@@ -13,7 +13,7 @@ export function shellHtml() {
       <div class="sh-term" role="img" aria-label="A terminal running the Agent Socket shell: the link it printed, a command that listed the largest folders and ran, and a command to delete Xcode build products waiting for Enter, n, e, a or q.">
         <div class="sh-bar">Terminal · npx @agent-socket/shell</div>
         <div class="sh-body">
-          <div class="sh-line sh-mut">agent-socket shell 0.1.0 · palash@macbook · zsh</div>
+          <div class="sh-line sh-mut">agent-socket shell 0.2.2 · palash@macbook · zsh</div>
           <div class="sh-block">${n(1)}<div class="sh-line"><b>Link (copied):</b></div><div class="sh-line sh-link">https://agentsocket.dev/v1/t/as_9F3K…/agents.md</div><div class="sh-line sh-mut">Ends at 15:02 · q or Ctrl-C ends it now.</div></div>
           <div class="sh-block">${n(2)}<div class="sh-rule">3 · 14:06:12</div><div class="sh-line"><span class="sh-mut">why:</span> see what takes the space in your home folder</div><div class="sh-line sh-cmd"><i>$</i> du -xh -d1 ~ | sort -h | tail -5</div></div>
           <div class="sh-block">${n(3)}<div class="sh-out"><span>8.2G</span><span>~/Downloads</span><span>19G</span><span>~/Library/Containers</span><span>31G</span><span>~/Library/Developer</span></div><div class="sh-line sh-ok">✓ <span class="sh-mut">exit 0 · 2.4 s · sent</span></div></div>
