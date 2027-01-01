@@ -39,7 +39,7 @@
 // resume secret.
 
 import { NEW_LINK_PATH, NO_SESSION_HEADER, READ_AGAIN_HEADER, READ_WAIT_HEADER, READ_WAIT_PATH, SessionServer } from "./relay-do"
-import { messageSettings, pasteText } from "./messages"
+import { FILES_PATH, messageSettings, pasteText } from "./messages"
 import { AppSession } from "./app-session"
 import { AppHost, PAGE_STEP, handleApps } from "./apps"
 import { GLOBAL_KEY, LIMIT_KEY_HEADER, LimitsServer, addressKey, globalLimits, sessionLimits } from "./limits"
@@ -57,6 +57,9 @@ import { appOrigin, envNum } from "./app-manifest"
 export { SessionServer, AppSession, AppHost, LimitsServer, EventStreams }
 
 const MAX_REQUEST_BODY_BYTES = 1024 * 1024
+// A file an agent sends the others (POST /_as_files): as big as a stored result.
+const MAX_FILE_BYTES = 4 * 1024 * 1024
+const DEFAULT_FILE_BYTES_PER_ADDRESS_HOUR = 1024 * 1024 * 1024
 // GitHub serves the newest release's asset at this URL, so the zip name must stay fixed.
 const EXTENSION_DOWNLOAD_URL = "https://github.com/blitzdotdev/agent-socket/releases/latest/download/agent-socket-extension.zip"
 
@@ -201,8 +204,12 @@ const worker = {
       // junk verifier) throws in workerd and resets the session.
       let body: ArrayBuffer | null = null
       if (req.body) {
-        body = await readBodyCapped(req.body, MAX_REQUEST_BODY_BYTES)
-        if (!body) return errorResponse("body_too_large", `max ${MAX_REQUEST_BODY_BYTES} bytes`, 413)
+        const isFile = req.method === "POST" && pathname === `/v1/t/${tokenStr}${FILES_PATH}`
+        const max = isFile ? MAX_FILE_BYTES : MAX_REQUEST_BODY_BYTES
+        body = await readBodyCapped(req.body, max)
+        if (!body) return errorResponse("body_too_large", `max ${max} bytes`, 413)
+        const refused = isFile ? await countFile(req, env, body.byteLength) : null
+        if (refused) return refused
       }
       const session = env.RELAY.idFromName(parsed.sessionId)
       const inner = new Request(req, { body })
@@ -232,6 +239,19 @@ const worker = {
     return errorResponse("not_found", "no route", 404)
   },
 } satisfies ExportedHandler<Env>
+
+// A file costs storage and takes no app, only a link anyone can make: counted against the address, whatever the link.
+async function countFile(req: Request, env: Env, bytes: number): Promise<Response | null> {
+  const cap = envNum(env.FILE_BYTES_PER_ADDRESS_HOUR, DEFAULT_FILE_BYTES_PER_ADDRESS_HOUR)
+  try {
+    if (!cap || await env.LIMITS.get(env.LIMITS.idFromName(await addressKey(req.headers.get("cf-connecting-ip") ?? ""))).countFile(bytes, cap)) return null
+  } catch (e) {
+    // A failing limits object mustn't stop agents: let this one through uncounted.
+    console.error(`limits check failed: ${e instanceof Error ? e.message : String(e)}`)
+    return null
+  }
+  return errorResponse("rate_limited", `too many files from this address: at most ${cap} bytes an hour`, 429, { "retry-after": "600" })
+}
 
 // POST /v1/link: a session with no app, counted against the address, then relay-wide, apart from apps' sessions. The
 // address cap is high: the agents of one AI company's cloud share a few addresses.

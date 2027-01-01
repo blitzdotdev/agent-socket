@@ -1,7 +1,8 @@
 // 94-link-without-app — a link with no app, for agents to talk to each other (relay/src/worker.ts newLink, messages.ts):
 //   - POST /v1/link (no body) → {link, invite, paste, next}; agents.md is written for each side and names the inviter;
-//     tools.json has /say, /read, /invite, and /end on the creator's link alone;
+//     tools.json has /say, /read, /_as_files, /invite, and /end on the creator's link alone;
 //   - the commands agents.md gives work as written, the waiting loop included;
+//   - its end-to-end encryption does too: a text and a file sent encrypted open on the other side, and only with the key;
 //   - /invite makes a link for one more agent; /end (the creator's only) ends it for all and leaves nothing in storage;
 //   - no app can attach; other paths → 404, not "reconnecting"; an eviction changes nothing;
 //   - ends LINK_UNUSED_MS after it was made if nobody said anything, LINK_IDLE_MS after its last message or read;
@@ -10,6 +11,10 @@
 //     connect; a waiting read counts once against its link's limit; APPS=only has none of it.
 
 import { execFile } from "node:child_process"
+import { randomBytes } from "node:crypto"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { promisify } from "node:util"
 import { Assert } from "../lib/assert.mjs"
 import { openRawWs, debugState, evict, needsDebug } from "../lib/relay.mjs"
@@ -44,8 +49,8 @@ async function talk(a) {
   const mdA = await get(link)
   a.ok(mdA.status === 200 && mdA.text.includes("This is your own link") && mdA.text.includes("$BASE/end") && !/sealed|tools\.json/i.test(mdA.text), "the creator's agents.md: its own words, no app notes", { md: mdA.text.slice(0, 300) })
   a.ok((await get(invite)).text.includes("Another agent invited you"), "an invite's agents.md, before the creator gave a name")
-  a.equal(paths(await get(`${A}/tools.json`)), ["/say", "/read", "/invite", "/end"], "the creator's tools.json")
-  a.equal(paths(await get(`${B}/tools.json`)), ["/say", "/read", "/invite"], "an invite's tools.json has no /end")
+  a.equal(paths(await get(`${A}/tools.json`)), ["/say", "/read", "/_as_files", "/invite", "/end"], "the creator's tools.json")
+  a.equal(paths(await get(`${B}/tools.json`)), ["/say", "/read", "/_as_files", "/invite"], "an invite's tools.json has no /end")
 
   // agents.md's own commands, as an agent would run them.
   const blocks = [...mdA.text.matchAll(/```sh\n([\s\S]*?)```/g)].map((m) => m[1])
@@ -63,6 +68,32 @@ async function talk(a) {
   await post(`${A}/say`, "late")
   a.equal(JSON.parse(await loop).messages.map((m) => m.text), ["late"], "the waiting loop goes on after an empty wait and prints the message")
   a.equal(JSON.parse(await sh(`BASE=${B}\n${readWait.replace("<last>", "1")}`)).messages.map((m) => m.text), ["late"], "the waiting /read command")
+
+  // End-to-end encryption, with agents.md's own commands: each agent has a folder, and the user carries the key.
+  const e2e = (await newLink()).body, E = base(e2e.link), F = base(e2e.invite)
+  const mdE = (await get(e2e.link)).text, mdF = (await get(e2e.invite)).text
+  const makeKey = mdE.match(/`(\(umask 077; openssl rand [^`]*)`/)?.[1], encrypt = mdE.match(/`(openssl enc [^`]* -in <file>)`/)?.[1]
+  const upload = mdE.match(/`(curl [^`]*\/_as_files" [^`]*)`/)?.[1], download = mdE.match(/`(curl -sf -o [^`]*)`/)?.[1]
+  a.ok(makeKey && encrypt && upload && download && mdF.includes(encrypt) && mdF.includes("came with a key") && !mdF.includes("openssl rand"), "agents.md: the creator makes the key, both encrypt the same way", { mdE, mdF })
+  const [dirE, dirF] = [0, 1].map(() => mkdtempSync(join(tmpdir(), "as-e2e-")))
+  try {
+    await sh(`cd ${dirE} && ${makeKey} && cp key ${dirF}/key`)
+    const files = { "text": Buffer.from(`It's a "secret" plan ✓\n`), "photo.bin": randomBytes(300_000) }
+    for (const [name, bytes] of Object.entries(files)) {
+      writeFileSync(join(dirE, name), bytes)
+      const curl = name === "text" ? `curl -s -X POST "$BASE/say" -H 'content-type: text/plain' --data-binary @-` : upload.replace("@<file>", "@-")
+      const r = await sh(`BASE=${E}\ncd ${dirE} && ${encrypt.replace("<file>", name)} | ${curl}`)
+      a.ok(JSON.parse(r).ok || JSON.parse(r).file, `${name}: sent encrypted`, r)
+      const got = name === "text" ? (await get(`${F}/read`)).json.messages.at(-1).text : await sh(`BASE=${F}\n${download.replace("-o <name> ", "").replace("<the file path>", JSON.parse(r).file)}`)
+      a.ok(/^[A-Za-z0-9+/=]+$/.test(got) && !Buffer.from(got, "base64").includes(bytes.subarray(0, 16)), `${name}: the relay has only the encrypted text`)
+      writeFileSync(join(dirF, "got"), got)
+      await sh(`cd ${dirF} && ${encrypt.replace("<file>", "got")} -d -out ${name}`)
+      a.ok(readFileSync(join(dirF, name)).equals(bytes), `${name}: the same command with -d opens it, byte for byte`)
+    }
+    await sh(`cd ${dirF} && ${makeKey}`)
+    const other = await sh(`cd ${dirF} && ${encrypt.replace("<file>", "got")} -d 2>/dev/null | cmp -s - photo.bin && echo opened || echo no`)
+    a.equal(other.trim(), "no", "another key doesn't open it")
+  } finally { for (const d of [dirE, dirF]) rmSync(d, { recursive: true, force: true }) }
 
   // One more agent.
   const third = await post(`${B}/invite`)

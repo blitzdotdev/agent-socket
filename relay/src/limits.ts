@@ -9,6 +9,7 @@
 //   FEEDBACK_PER_ADDRESS_HOUR      agent feedback per address in a rolling hour (feedback.ts);
 //                                  FEEDBACK_PER_HOUR counts it relay-wide in the global object
 //   LINKS_PER_ADDRESS_HOUR         new links with no app per address in a rolling hour (worker.ts)
+//   FILE_BYTES_PER_ADDRESS_HOUR    bytes of files agents send each other per address in a rolling hour (worker.ts)
 //
 // Unset or 0 turns a limit off. An entry stops counting as open after LIVE_MS
 // (longer than the 24 h resume hold), so a lost "ended" call can't lock an
@@ -193,6 +194,7 @@ export class LimitsServer extends DurableObject<Env> {
       sql.exec("CREATE TABLE IF NOT EXISTS app_starts (session TEXT PRIMARY KEY, at INTEGER NOT NULL)")
       sql.exec("CREATE TABLE IF NOT EXISTS feedback_at (at INTEGER NOT NULL)")
       sql.exec("CREATE TABLE IF NOT EXISTS links_at (at INTEGER NOT NULL)")
+      sql.exec("CREATE TABLE IF NOT EXISTS files_at (at INTEGER NOT NULL, bytes INTEGER NOT NULL)")
       this.ready = true
     }
     return sql
@@ -257,6 +259,17 @@ export class LimitsServer extends DurableObject<Env> {
     return this.countHour("links_at", cap)
   }
 
+  /** Counts a file of `bytes` if the address's files of the last hour stay within `cap` bytes. */
+  countFile(bytes: number, cap: number): boolean {
+    const sql = this.table()
+    const now = Date.now()
+    sql.exec("DELETE FROM files_at WHERE at <= ?", now - HOUR_MS)
+    if (sql.exec<{ n: number }>("SELECT coalesce(sum(bytes), 0) AS n FROM files_at").one().n + bytes > cap) return false
+    sql.exec("INSERT INTO files_at (at, bytes) VALUES (?, ?)", now, bytes)
+    void this.ctx.storage.setAlarm(now + HOUR_MS + 60_000)
+    return true
+  }
+
   private countHour(table: "feedback_at" | "links_at", cap: number): boolean {
     const sql = this.table()
     const now = Date.now()
@@ -274,7 +287,8 @@ export class LimitsServer extends DurableObject<Env> {
     sql.exec("DELETE FROM app_starts WHERE at <= ?", now - HOUR_MS)
     sql.exec("DELETE FROM feedback_at WHERE at <= ?", now - HOUR_MS)
     sql.exec("DELETE FROM links_at WHERE at <= ?", now - HOUR_MS)
-    const left = sql.exec<{ n: number }>("SELECT (SELECT count(*) FROM sessions) + (SELECT count(*) FROM app_starts) + (SELECT count(*) FROM feedback_at) + (SELECT count(*) FROM links_at) AS n").one().n
+    sql.exec("DELETE FROM files_at WHERE at <= ?", now - HOUR_MS)
+    const left = sql.exec<{ n: number }>("SELECT (SELECT count(*) FROM sessions) + (SELECT count(*) FROM app_starts) + (SELECT count(*) FROM feedback_at) + (SELECT count(*) FROM links_at) + (SELECT count(*) FROM files_at) AS n").one().n
     if (left > 0) {
       await this.ctx.storage.setAlarm(now + HOUR_MS)
       return
