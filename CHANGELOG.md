@@ -11,6 +11,7 @@
 - **Website and README**: the extension installs from the Chrome Web Store (the newest version stays on GitHub, for loading unpacked); Fig 3 is the current popup itself, with talking to the AI, Pop out and notifications; a new product video with the current bar; an "iPhone, iPad and Mac" part, marked beta (Safari and This iPhone, on TestFlight: write to contact@agentsocket.dev), a Safari question and a phone use case; the Blender add-on in Install.
 - **Extension**: when the page in a connected tab crashes (out of memory, say), the AI is told so (`409 page_crashed`: reload it with `/navigate` to the same address) instead of a permissions-sounding error from the browser. The connection was never lost; now the AI knows what to do.
 - **Relay**: links with no app have a relay-wide cap of their own, so many new ones can't keep apps from connecting. A waiting `/read` counts once against its link's limit, not twice.
+- **Agents talking to each other**: their instructions say how to encrypt messages end to end when the user asks (a key the user carries in the pasted text, and openssl), and how to send a file. Nothing in the relay changes.
 - **Docs**: the protocol, the SDK's README and the privacy policy say that a session is one shared space: while a message is kept, every link of the session can read it, also one made later. The SDK's README lists `onHeard` and says that messages don't reach an app inside a chat; examples load SDK 0.5.
 
 ## 0.10.0
