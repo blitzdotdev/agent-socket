@@ -401,13 +401,12 @@ async function guarded(ts, t, ctx, call) {
   if (ts.linkChanged) void clearLinkChanged(ts, "tool_call")
   const tab = live(ts) ? await chrome.tabs.get(ts.tabId).catch(() => null) : null
   if (tab) call.host = hostOf(tab.url)
-  if (!LOCK_EXEMPT.has(t.path) && tab && !originAllowed(tab.url, lock(ts))) {
-    // Still loading an allowed page (a slow network, a new tab): nothing to act on yet, and nothing to allow.
-    if (tab.pendingUrl && originAllowed(tab.pendingUrl, lock(ts))) {
-      return { status: 409, body: { error: { code: "page_loading", message: `The tab is still loading ${hostOf(tab.pendingUrl) || "its page"}. Try again in a few seconds.` } } }
-    }
-    return pausedResponse(ts, tab.url)
+  // Loading another allowed site (a slow network, a new tab): the page shown is on its way out, and the tools may
+  // already be the new site's, so nothing runs until the new page is there.
+  if (!LOCK_EXEMPT.has(t.path) && loadingAllowedSite(ts, tab)) {
+    return { status: 409, body: { error: { code: "page_loading", message: `The tab is still loading ${hostOf(tab.pendingUrl) || "its page"}. Try again in a few seconds.` } } }
   }
+  if (!LOCK_EXEMPT.has(t.path) && tab && !originAllowed(tab.url, lock(ts))) return pausedResponse(ts, tab.url)
   const { frame, ctx: rest } = takeFrame(t, ctx)
   if (frame === undefined) return { status: 400, body: { error: { code: "bad_input", message: "frame must be a frame number from /page_info" } } }
   const result = frame === null ? await t.handler(rest) : await builtIns(ts, pinFrame(ts, frame), () => ({ frame })).find((x) => x.path === t.path).handler(rest)
@@ -1091,6 +1090,8 @@ const LATE_REGISTRY_MS = 15_000
 
 // Where a tab is: the page it is loading, while it loads (Chrome's pendingUrl), else the one it shows.
 const goingTo = (tab) => tab.pendingUrl || tab.url
+// The tab is on its way to another site that the session allows.
+const loadingAllowedSite = (ts, tab) => !!tab?.pendingUrl && originOf(tab.pendingUrl) !== originOf(tab.url) && originAllowed(tab.pendingUrl, lock(ts))
 
 // `saved`: a session from before a worker restart, to resume rather than start.
 async function doConnect(ts, saved) {
@@ -1363,7 +1364,8 @@ async function snapshot(tabId) {
     linkChanged: ts?.linkChanged ?? null,
     endsAt: ts?.endsAt ?? null,
     siteLock: ts ? { origins: ts.allowedOrigins, any: ts.anyOrigin } : null,
-    paused: tab ? pauseInfo(ts, goingTo(tab)) : null,
+    // A tab loading an allowed site isn't paused; otherwise the page shown decides (its Allow adds that page's site).
+    paused: tab && !loadingAllowedSite(ts, tab) ? pauseInfo(ts, tab.url) : null,
     navAsk: navAskOf(ts),
     // In a window of its own (Pop out), and not since moved back, or into another window with tabs, by hand.
     popped: !!(ts?.popped && tab && tab.windowId !== ts.popped.fromWindow && await aloneInWindow(tab)),

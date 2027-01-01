@@ -654,7 +654,8 @@ try {
       // The AI, during the load: told to wait, not to ask for an Allow.
       const early = await fetch((await connectState(p)).link.replace(/agents\.md$/, "page_info"), { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })
       const earlyBody = await early.json().catch(() => null)
-      if (label.startsWith("a new tab") && (early.status !== 409 || earlyBody?.error?.code !== "page_loading")) throw new Error(`a call during the load: ${early.status} ${JSON.stringify(earlyBody)}`)
+      // (Going A → B, nothing runs in A's page either: the tools may already be B's.)
+      if (early.status !== 409 || earlyBody?.error?.code !== "page_loading") throw new Error(`a call during the load: ${early.status} ${JSON.stringify(earlyBody)}`)
       const stillLoading = await env.worker.evaluate(async () => (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0]?.status === "loading")
       if (!stillLoading) throw new Error("the page arrived before Connect was done: the step doesn't test the load")
       await waitFor(() => p.page.evaluate(() => /^Page L[23]/.test(document.querySelector("#tab-title").textContent)), 15000, "the slow page, in the popup")
@@ -675,6 +676,36 @@ try {
       await t.close()  // ends its session
     })
   }
+
+  // A connected tab slowly loading a site the session doesn't allow: no Allow for a page that isn't there yet (its
+  // handler allows only the page shown, so the button failed); once it arrives, Allow works.
+  await step("a connected tab loading a site it isn't allowed: Allow shows once the page is there, and works", async () => {
+    slowRelay.ms = 0
+    const t = await openTab(env, "G1")
+    const p = await openPopup(env)
+    await p.page.click("#connect-btn")
+    await linkShown(p)
+    void t.goto(`http://${FAST_HOST}:${STATIC_PORT}/?p=G2&delay=6000`).catch(() => {})
+    await sleep(1500)
+    const allowWorks = async (when) => {
+      const shown = await p.page.evaluate(() => !document.querySelector("#paused-card").hidden && !document.querySelector("#allow-btn").hidden)
+      if (!shown) return false
+      await p.page.click("#allow-btn")
+      await sleep(800)
+      const after = await p.page.evaluate(() => ({ err: document.querySelector("#error-msg").textContent.trim(), paused: !document.querySelector("#paused-card").hidden }))
+      if (after.err || after.paused) throw new Error(`Allow ${when}: ${JSON.stringify(after)}`)
+      return true
+    }
+    const during = await allowWorks("during the load")
+    await waitFor(() => p.page.evaluate(() => document.querySelector("#tab-title").textContent === "Page G2"), 10000, "the page, in the popup")
+    await sleep(1200)
+    const after = during || await allowWorks("after the load")
+    await p.close()
+    noErrors(p)
+    if (!after) throw new Error("no Allow once the page arrived")
+    await t.close()
+  })
+  slowRelay.ms = 2500
 
   // A slow network: Connect says it is still trying, and Cancel ends it at once.
   slowRelay.ms = 9000
