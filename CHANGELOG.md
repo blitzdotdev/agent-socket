@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Extension, Connect on a slow network** (Palash, 2027-01-01):
+  - Connect pressed while the tab is still loading locks the session to the page being loaded too (Chrome's `pendingUrl`). Before, the popup showed "AI paused" with "Allow <site>" as soon as the page arrived (a tab going to another site was locked to the old one; a new tab loading its first page, to nothing), and only Disconnect and Connect again fixed it.
+  - The site's tools from the registry get 15 s at Connect (Connect doesn't wait for them), not 3 s: on a slow network the session stayed on the built-in tools with "Tools: base only (registry unreachable)" in yellow.
+  - While Connect runs, the popup's Disconnect button is there as **Cancel**, and after 4 s a line says the relay is slow to answer. A relay that doesn't answer reads "Couldn't reach the Agent Socket relay. Check your internet connection, then press Connect again.", not "ws open timeout after 15000ms".
+  - **Disconnect tab** stays in sight: Chrome stops a popup at 600 px, and a connected tab's popup is taller, so the button sat below the fold. It now sticks to the popup's bottom edge, over the rows scrolling under it.
 - **Extension**: when the page in a connected tab crashes (out of memory, say), the AI is told so (`409 page_crashed`: reload it with `/navigate` to the same address) instead of a permissions-sounding error from the browser. The connection was never lost; now the AI knows what to do.
 - **Relay**: links with no app have a relay-wide cap of their own, so many new ones can't keep apps from connecting. A waiting `/read` counts once against its link's limit, not twice.
 - **Docs**: the protocol, the SDK's README and the privacy policy say that a session is one shared space: while a message is kept, every link of the session can read it, also one made later. The SDK's README lists `onHeard` and says that messages don't reach an app inside a chat; examples load SDK 0.5.

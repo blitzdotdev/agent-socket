@@ -1077,6 +1077,13 @@ async function discard(ts, reason) {
   await chrome.storage.session.remove(savedKey(ts.tabId)).catch(() => {})
 }
 
+// Connect doesn't wait for the registry (the site's tools are added when it answers), so a slow network gets as long
+// as the relay's own socket does; a lookup that holds something up keeps lib/registry.js's shorter budget.
+const LATE_REGISTRY_MS = 15_000
+
+// Where a tab is: the page it is loading, while it loads (Chrome's pendingUrl), else the one it shows.
+const goingTo = (tab) => tab.pendingUrl || tab.url
+
 // `saved`: a session from before a worker restart, to resume rather than start.
 async function doConnect(ts, saved) {
   const tab = await chrome.tabs.get(ts.tabId).catch(() => null)
@@ -1113,7 +1120,9 @@ async function doConnect(ts, saved) {
   // deadline for the e2e tests, settable only from devtools.
   if (!saved) {
     setDeadline(ts, settings.test_session_ms > 0 ? Date.now() + settings.test_session_ms : deadlineFor(sessionMinutes(settings.session_minutes), Date.now()))
-    ts.allowedOrigins = [originOf(tab.url)].filter(Boolean)
+    // A tab still loading (a slow network, a new tab) is locked to the site it is loading too, and the one it
+    // shows: locked to the old page alone, it was paused ("Allow …") as soon as the new one arrived.
+    ts.allowedOrigins = [...new Set([tab.url, tab.pendingUrl].map(originOf).filter(Boolean))]
     ts.anyOrigin = settings.default_any_site === true
   }
   // While resuming a saved session, its link stays on show: the relay is
@@ -1121,7 +1130,7 @@ async function doConnect(ts, saved) {
   // a retry can't bring back one the user cleared.)
   if (saved?.url) { ts.url = saved.url; ts.token = saved.token }
   // Tools for the tab's site; a resumed session that is paused keeps the ones it had.
-  const host = !originAllowed(tab.url, lock(ts)) && ts.toolsHost ? ts.toolsHost : hostOf(tab.url)
+  const host = !originAllowed(goingTo(tab), lock(ts)) && ts.toolsHost ? ts.toolsHost : hostOf(goingTo(tab))
   ts.status = { status: ts.resumeRetry ? "reconnect-failed" : "connecting" }
 
   // The registry decides the shared tools, but Connect doesn't wait for it:
@@ -1134,7 +1143,7 @@ async function doConnect(ts, saved) {
   const registryBase = ts.registryBase
   const savedAnswer = saved?.registry && saved.registry.hostname === hostname && saved.registry.base === registryBase
     && saved.registry.status !== "loading" ? saved.registry : null
-  const siteAnswer = savedAnswer || STORE ? null : fetchSiteProfile(registryBase, hostname)
+  const siteAnswer = savedAnswer || STORE ? null : fetchSiteProfile(registryBase, hostname, LATE_REGISTRY_MS)
   const registry = savedAnswer ?? { status: STORE ? "none" : "loading", hostname, base: registryBase }
 
   const reconnectBackoff = exponentialBackoff()
