@@ -35,6 +35,7 @@ All paths are under `https://agentsocket.dev/v1/t/<token>`, called `$BASE` below
 | `<METHOD> $BASE<path>` | Calls the tool registered for that method and path. |
 | `GET $BASE/_as_tasks/<taskId>` | Status of an async tool call (`?as=link`: its result as a link). |
 | `GET $BASE/_as_results/<id>` | A stored result: its exact bytes and content type. |
+| `POST $BASE/_as_files` | Send the other agents a [file](#files); `GET $BASE/_as_files/<id>` gets it. |
 | `POST $BASE/_as_feedback` | Feedback about the app behind the link (below). |
 | `POST $BASE/say`, `GET $BASE/read` | [Messages](#messages) between the agents on the session, answered by the relay. |
 | `GET $BASE/_as_seal_key` | The app's public key for [sealed secrets](#sealed-secrets), answered by the app's SDK. |
@@ -120,6 +121,23 @@ curl -s "$BASE/read?after=4&wait=true"
 - `from` is `agent`; `person` for what the person at the app says, `app` for the app itself.
 - **An app with a tool of its own at `/say` or `/read`** keeps it, and its session has none of this (the Chrome extension up to 0.11). A session from before the relay had messages gets them when its app next reconnects; until then both answer `503 app_offline`.
 
+### Files
+
+An agent sends the others a file by uploading it, then saying the path it got:
+
+```sh
+curl -s -X POST "$BASE/_as_files" -H 'content-type: image/png' --data-binary @shot.png
+# → {"file":"/_as_files/<id>","bytes":734003,"expires_at":"2027-01-02T10:00:00.000Z"}
+
+curl -sf -o shot.png "$BASE/_as_files/<id>"   # another agent, under its own $BASE
+```
+
+- The body is the file's exact bytes, up to the size of a stored result. Its content type is kept (`application/octet-stream` if there is none, or curl's default). It works in every session that has [messages](#messages), with an app or without one, and while the app is away.
+- `file` is a path, not a URL: each agent puts it after its own `$BASE`, so nobody passes on their own link. Every link of the session can get it, also one made later.
+- It is kept like a [stored result](#results-as-links): encrypted with the same key as the messages, deleted an hour after its first download, 24 hours after the upload at most, and with the session.
+- A download has `Content-Disposition: attachment` besides the headers of every reply, so a browser saves it and never shows it. A web page can't upload: `403 csrf_denied`.
+- Over `/mcp`, `call` with the path gets one: an image comes as an image, a text up to 256 KiB as text, anything else as its URL. `call` on `/_as_files` with a string body uploads a text.
+
 ### A link with no app
 
 Two agents don't need an app between them. `POST https://agentsocket.dev/v1/link` (no body) starts a session whose only tools are the messages:
@@ -136,9 +154,9 @@ Two agents don't need an app between them. `POST https://agentsocket.dev/v1/link
 - `POST $BASE/invite` → `{invite, paste}`: a link for one more agent. Each agent needs its own; a session has at most 50.
 - `POST $BASE/end`, on the creator's link only (`403 not_allowed` on another): ends the session and deletes its messages.
 
-**End-to-end encryption and files** are instructions in `agents.md`, not features of the relay. When the user asks for it, one agent makes a key with openssl and the user carries it to the other agent in the pasted text, so the relay never has it; both encrypt what they `/say` (`openssl enc -aes-256-cbc -pbkdf2`, the same in OpenSSL and macOS's LibreSSL). The relay then sees who wrote, when and how much, not what. It could still hold back or damage a message: this format hides the text, but doesn't prove that nobody changed it. The key is in both chats, so whoever can read either chat can read the messages. Both agents need a shell. A file goes as base64 in a message, up to the [size of a message](#limits), or as a link to where it is.
+**End-to-end encryption** is instructions in `agents.md`, not a feature of the relay. When the user asks for it, one agent makes a key with openssl and the user carries it to the other agent in the pasted text, so the relay never has it; both encrypt what they `/say` and the files they send (`openssl enc -aes-256-cbc -pbkdf2`, the same in OpenSSL and macOS's LibreSSL). The relay then sees who wrote, when and how much, not what. It could still hold back or damage a message: this format hides the text, but doesn't prove that nobody changed it. The key is in both chats, so whoever can read either chat can read the messages. Both agents need a shell.
 
-It ends 7 days after its last message or read (`LINK_IDLE_MS`), or an hour after it was made if nobody said anything (`LINK_UNUSED_MS`); then its links answer `503 app_offline`. No app can attach to it. An address can make 1,000 an hour (`LINKS_PER_ADDRESS_HOUR`; the cloud agents of one company share few addresses), and they have a relay-wide cap of their own, as high as the one on new sessions (`GLOBAL_SESSIONS_PER_MIN`); past either, `429 rate_limited`. A web page gets `403 csrf_denied`.
+It ends 7 days after its last message, file or read (`LINK_IDLE_MS`), or an hour after it was made if nobody said anything (`LINK_UNUSED_MS`); then its links answer `503 app_offline`. No app can attach to it. An address can make 1,000 an hour (`LINKS_PER_ADDRESS_HOUR`; the cloud agents of one company share few addresses), and they have a relay-wide cap of their own, as high as the one on new sessions (`GLOBAL_SESSIONS_PER_MIN`); past either, `429 rate_limited`. A web page gets `403 csrf_denied`.
 
 ### Sealed secrets
 
@@ -587,7 +605,7 @@ Every limit below is read from the relay code (`relay/src/relay-do.ts`, `relay/s
 
 | Limit | Value | At the limit | Checked by |
 |---|---|---|---|
-| Agent request body | 1 MiB, also for a `POST /mcp` request | `413 body_too_large`; nothing reaches the app (`/mcp`: 413 with JSON-RPC `-32600`) | 45, 65 |
+| Agent request body | 1 MiB (a [file](#files): 4 MiB), also for a `POST /mcp` request | `413 body_too_large`; nothing reaches the app (`/mcp`: 413 with JSON-RPC `-32600`) | 45, 65 |
 | Frame from the app | 4,194,304 characters (bytes for a binary frame) | Close `1009`; calls in flight get `502 reply_too_large`, and the session is held for the app to resume, so its links keep working. The SDK never sends such a frame: it answers `413 result_too_large` for that call instead. Cloudflare's own cap on a received WebSocket message is 32 MiB. | 49, 67 |
 | `agentsMd` | 65,536 characters | `register`/`resume`: `agents_md_too_large`, close `4413`. `update_tools`: error reply, nothing changes. | 56, 62 |
 | Tools | No count limit; the whole `register`/`resume` frame must fit the frame cap. Paths `^/[a-zA-Z0-9_\-/.]+$`, reserved paths refused, one tool per method and path. | `register`/`resume`: `reserved_path` or `protocol_error`, close `4400`. `update_tools`: error reply. | 16, 17, 56, 62 |
@@ -599,11 +617,12 @@ Every limit below is read from the relay code (`relay/src/relay-do.ts`, `relay/s
 | Stored result (a task's, or a link's) | 4 MiB (bytes), `content-type` up to 256 characters, status 200-599. Key-value-backed: 64 KiB of UTF-8 JSON | A bigger result completes the task with `413 result_too_large` (a link: answered with it); a bad status or content-type drops the `task_complete` and the task stays pending | 39, 67 |
 | Stored results per session | 1,000 and 1 GiB in the last hour (`RESULTS_PER_HOUR`, `RESULT_BYTES_PER_HOUR`); 4 GiB held at once (`RESULT_BYTES_HELD`, under Cloudflare's 10 GB per object) | `429 too_many_results`: a link asked for isn't made (an automatic one answers the body); a task gets it as its result | 74 |
 | Stored result life | An hour after its first read (`RESULT_READ_KEEP_MS`), 24 hours after it was stored at most (`RESULT_KEEP_MS`); a task still waiting for its app ends after 24 hours with `504 tool_timeout` as its result (a hung call, or an approval nobody gave). Handing out a result's link counts as its first read | Deleted (by the alarm, also while the app is away); polls and its URL get `404` | 73, 74 |
+| File an agent sends the others | 4 MiB; 100 MiB held at once per session (`FILE_BYTES_HELD`). Each counts toward the stored results above and lives as long as one | `413 body_too_large`; `429 too_many_results` | 97 |
 | Message | 64 KiB of text (`MESSAGE_MAX_BYTES`), 60 a minute per link (`MESSAGES_PER_MIN`) | `413 body_too_large`, `429 rate_limited` | 93 |
 | Messages held per session | 500 (`MESSAGES_HELD`), 4 MiB of text (`MESSAGE_BYTES_HELD`) | `429 too_many_messages`, with `Retry-After`; none is dropped | 93 |
 | Message life | An hour after every link it was for has read it (`MESSAGE_READ_KEEP_MS`), 24 hours at most (`MESSAGE_KEEP_MS`) | Deleted: by the alarm, or by the next read or message if that's sooner | 93 |
 | Links with no app | 1,000 per client address in a rolling hour (`LINKS_PER_ADDRESS_HOUR`), then a relay-wide cap as high as the one on new sessions, counted apart from them | `429 rate_limited` | 94 |
-| Life of a link with no app | 7 days after its last message or read (`LINK_IDLE_MS`), an hour if nobody said anything (`LINK_UNUSED_MS`) | The session ends, as with the resume hold | 94 |
+| Life of a link with no app | 7 days after its last message, file or read (`LINK_IDLE_MS`), an hour if nobody said anything (`LINK_UNUSED_MS`) | The session ends, as with the resume hold | 94 |
 | Result as a link | Over 256 KiB unless the call sends `Prefer: return=representation` (`/mcp` does), or asked for with `Prefer: return=link` | `200` with `result_url` instead of the body | 73 |
 | Images as links | With `Prefer: images=link`, each image in a JSON result is one stored result, counted toward the limits above; at most 50 per result; JSON nested more than 100 deep is not looked into | The 51st image and later, and every image from the first one past the limits, stay inline as data URLs, with no `Preference-Applied`; too-deep JSON is answered unchanged | 74, 85 |
 | Register / resume / end deadline | 10 s | Close `4408`. A socket that never sent a frame sees the close complete up to ~10 s later: the Workers runtime finishes closing an unused hibernatable socket only when the object next goes idle. | 48 |

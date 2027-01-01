@@ -39,7 +39,7 @@
 // resume secret.
 
 import { NEW_LINK_PATH, NO_SESSION_HEADER, READ_AGAIN_HEADER, READ_WAIT_HEADER, READ_WAIT_PATH, SessionServer } from "./relay-do"
-import { messageSettings, pasteText } from "./messages"
+import { FILES_PATH, messageSettings, pasteText } from "./messages"
 import { AppSession } from "./app-session"
 import { AppHost, PAGE_STEP, handleApps } from "./apps"
 import { GLOBAL_KEY, LIMIT_KEY_HEADER, LimitsServer, addressKey, globalLimits, sessionLimits } from "./limits"
@@ -57,6 +57,8 @@ import { appOrigin, envNum } from "./app-manifest"
 export { SessionServer, AppSession, AppHost, LimitsServer, EventStreams }
 
 const MAX_REQUEST_BODY_BYTES = 1024 * 1024
+// A file an agent sends the others (POST /_as_files): as big as a stored result.
+const MAX_FILE_BYTES = 4 * 1024 * 1024
 // GitHub serves the newest release's asset at this URL, so the zip name must stay fixed.
 const EXTENSION_DOWNLOAD_URL = "https://github.com/blitzdotdev/agent-socket/releases/latest/download/agent-socket-extension.zip"
 
@@ -201,8 +203,9 @@ const worker = {
       // junk verifier) throws in workerd and resets the session.
       let body: ArrayBuffer | null = null
       if (req.body) {
-        body = await readBodyCapped(req.body, MAX_REQUEST_BODY_BYTES)
-        if (!body) return errorResponse("body_too_large", `max ${MAX_REQUEST_BODY_BYTES} bytes`, 413)
+        const max = req.method === "POST" && pathname === `/v1/t/${tokenStr}${FILES_PATH}` ? MAX_FILE_BYTES : MAX_REQUEST_BODY_BYTES
+        body = await readBodyCapped(req.body, max)
+        if (!body) return errorResponse("body_too_large", `max ${max} bytes`, 413)
       }
       const session = env.RELAY.idFromName(parsed.sessionId)
       const inner = new Request(req, { body })

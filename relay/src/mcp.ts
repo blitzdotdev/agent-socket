@@ -34,6 +34,7 @@ import { APP_EVENT, TASK_EVENT, type EventTarget, type EventType, type EventsFai
 import { type AppDoor, type LinkCall, appDoor, isAppRequest } from "./apps"
 import { type Connector, linkOrigin } from "./connectors"
 import { saveFeedback } from "./feedback"
+import { FILES_PATH } from "./messages"
 
 /** Sends a request through the Worker's normal routing (worker.ts). */
 export type Forward = (req: Request) => Promise<Response>
@@ -56,6 +57,8 @@ const linkProp = { type: "string", description: "The Agent Socket link the user 
 const CALL_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"]
 // Sealed secrets: the app's public key, served through the link (sdk/src/seal.ts).
 const SEAL_KEY_PATH = "/_as_seal_key"
+// A bigger text file another agent sent comes as a URL, not in the reply.
+const FILE_TEXT_BYTES = 256 * 1024
 
 // A connector domain's one tool besides its apps': feedback about them, for the people who build them. Model-only:
 // an app's page can't call it (SEP-1865 visibility).
@@ -362,10 +365,11 @@ async function callTool(name: string, args: { [k: string]: Json }, origin: URL, 
 
   // call
   const path = args.path
-  if (typeof path !== "string" || !/^\/[a-zA-Z0-9_\-/.]*$/.test(path) || (path.startsWith("/_as_") && path !== SEAL_KEY_PATH)) {
+  if (typeof path !== "string" || !/^\/[a-zA-Z0-9_\-/.]*$/.test(path) || (path.startsWith("/_as_") && path !== SEAL_KEY_PATH && path !== FILES_PATH && !path.startsWith(`${FILES_PATH}/`))) {
     throw new ToolError(`path must be a tool path from tools_json, starting with / (e.g. /page_info), or ${SEAL_KEY_PATH}`)
   }
-  let method = typeof args.method === "string" ? args.method.toUpperCase() : path === SEAL_KEY_PATH ? "GET" : null
+  const file = path.startsWith(`${FILES_PATH}/`)
+  let method = typeof args.method === "string" ? args.method.toUpperCase() : path === SEAL_KEY_PATH || file ? "GET" : null
   if (!method) {
     // The method tools.json lists for this path, so a GET tool works without saying so.
     const list = await send("/tools.json")
@@ -395,6 +399,7 @@ async function callTool(name: string, args: { [k: string]: Json }, origin: URL, 
     }
   }
   const res = await send(path, { method, headers, body })
+  if (file && res.ok) return fileResult(res, base + path, !!ctx.links)
   const started = res.status === 202 ? res.headers.get("x-as-task") : null
   if (ctx.taskKey && started && /^[A-Za-z0-9_-]{1,64}$/.test(started)) {
     // Started as async, and the client takes MCP tasks: hand it one to poll.
@@ -488,6 +493,29 @@ async function appOffline(res: Response): Promise<{ message: string; forS: numbe
     message: typeof body?.message === "string" ? body.message : "The app is offline, so this call can finish only if the app reconnects. Tell the user.",
     forS: typeof body?.offline_for_s === "number" ? body.offline_for_s : 0,
   }
+}
+
+// A file another agent sent (GET /_as_files/<id>): an image as an image, a short text as text, the rest as its URL.
+async function fileResult(res: Response, url: string, links: boolean): Promise<object> {
+  const type = res.headers.get("content-type") ?? "application/octet-stream"
+  const body = new Uint8Array(await res.arrayBuffer())
+  const image = type.match(/^image\/(png|jpeg|webp|gif)\b/i)
+  const about = `HTTP 200 — the file (${type}, ${body.byteLength} bytes)`
+  if (image) return { content: [{ type: "text", text: `${about}:` }, { type: "image", data: base64(body), mimeType: image[0].toLowerCase() }] satisfies Content[], isError: false }
+  if (body.byteLength <= FILE_TEXT_BYTES && /^text\/|json|xml/i.test(type)) return { content: [{ type: "text", text: `${about}:\n${new TextDecoder().decode(body)}` }] satisfies Content[], isError: false }
+  return {
+    content: [
+      { type: "text", text: `${about} is at ${url}. Download it from there (e.g. curl -o <file> <url>); it isn't in this reply.` },
+      ...(links ? [{ type: "resource_link" as const, uri: url, name: "file", mimeType: type, size: body.byteLength }] : []),
+    ] satisfies Content[],
+    isError: false,
+  }
+}
+
+function base64(bytes: Uint8Array): string {
+  let s = ""
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+  return btoa(s)
 }
 
 // The relay's HTTP reply → MCP tool result. Data-URL images anywhere in a

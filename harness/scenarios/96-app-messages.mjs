@@ -61,7 +61,7 @@ async function talking(a) {
   a.equal(session.messages, true, "the relay says that it has messages")
   const [A, B] = [await link(), await link()]
   const tj = (await A.get("/tools.json")).json.tools
-  a.ok(tj.slice(-2).map((t) => t.path).join() === "/say,/read" && tj.at(-2).input_schema.properties.options, "tools.json: the relay's /say (with options) and /read, after the app's tools")
+  a.ok(tj.slice(-3).map((t) => t.path).join() === "/say,/read,/_as_files" && tj.at(-3).input_schema.properties.options, "tools.json: the relay's /say (with options), /read and files, after the app's tools")
 
   await A.say("one", "Claude"); await B.say("two", "Codex")
   await until(() => got.length === 2, "the app hearing both")

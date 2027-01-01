@@ -219,7 +219,7 @@ async function listed(a) {
   const g = await session()
   const [I, J] = [agent(await g.mint()), agent(await g.mint())]
   const tj = await (await fetch(`${I.base}/tools.json`)).json()
-  a.equal(tj.tools.map((t) => `${t.method} ${t.path}`), ["POST /echo", "POST /say", "GET /read"], "tools.json lists them after the app's tools")
+  a.equal(tj.tools.map((t) => `${t.method} ${t.path}`), ["POST /echo", "POST /say", "GET /read", "POST /_as_files"], "tools.json lists them after the app's tools")
   a.ok((await (await fetch(`${I.base}/agents.md`)).text()).includes("$BASE/say"), "agents.md names them")
   await I.say("psst")
   const echo = await fetch(`${J.base}/echo`, { method: "POST", body: "{}" })

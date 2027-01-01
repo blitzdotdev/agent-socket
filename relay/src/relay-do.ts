@@ -47,7 +47,7 @@
 // and what the agents say to each other (messages.ts: /say and /read, which
 // the relay answers itself).
 
-import { APP_READER, END_PATH, INVITE_PATH, LINK_APP, MAX_QUESTIONS, MESSAGES_NOTE, MESSAGE_TOOLS, Messages, PERSON_MESSAGES_NOTE, PERSON_MESSAGE_TOOLS, READ_PATH, SAY_PATH, type Said, cleanName, linkAgentsMd, linkTools, messageSettings, parseSaid, pasteText } from "./messages"
+import { APP_READER, END_PATH, FILES_PATH, INVITE_PATH, LINK_APP, MAX_QUESTIONS, MESSAGES_NOTE, MESSAGE_TOOLS, Messages, PERSON_MESSAGES_NOTE, PERSON_MESSAGE_TOOLS, READ_PATH, SAY_PATH, type Said, cleanName, linkAgentsMd, linkTools, messageSettings, parseSaid, pasteText } from "./messages"
 import { Server, type Connection } from "partyserver"
 import type {
   Env,
@@ -79,7 +79,7 @@ import {
   sealToken,
   verifierId,
 } from "./tokens"
-import { resultReadKeepMs } from "./app-manifest"
+import { envNum, resultReadKeepMs } from "./app-manifest"
 import { saveFeedback } from "./feedback"
 import { errorResponse, type ErrorCode } from "./errors"
 import { CallCounter, LIMIT_KEY_HEADER, busySeconds } from "./limits"
@@ -127,6 +127,10 @@ const ASYNC_AFTER_MS = 5_000
 const MAX_TASK_EVENTS = 1000
 // results.via of a question an agent asked the person with /say. No task id an app gives can be this (TASK_ID_RE).
 const ASK_VIA = "/say"
+// … and of a file an agent sent the others (not a task).
+const FILE_VIA = FILES_PATH
+// Files a session holds at once (FILE_BYTES_HELD), within the stored results' own limits.
+const DEFAULT_FILE_BYTES_HELD = 100 * 1024 * 1024
 const QUESTION_LOST_MESSAGE = "The app restarted and no longer shows this question, so nobody will answer it. Ask again if you still need the answer."
 // One stored result (a task's, or one answered as a link): the frame cap.
 const MAX_RESULT_BYTES = MAX_FRAME_BYTES
@@ -204,6 +208,7 @@ interface StoredResult {
 /** A row of the `results` table (see results()). */
 type ResultRow = {
   task: number
+  via: string | null
   status: number | null
   content_type: string | null
   bytes: number | null
@@ -946,7 +951,7 @@ export class SessionServer extends Server<Env> {
         id TEXT PRIMARY KEY,
         task INTEGER NOT NULL,            -- 1: a task the agent polls; 0: a result kept for a link
         call TEXT,                        -- a relay-made task: the tool_call whose reply it waits for
-        via TEXT,                         -- … or the app's own task id, once the app answered 202 itself
+        via TEXT,                         -- … or the app's own task id, once the app answered 202 itself; FILE_VIA: an agent's file
         link INTEGER NOT NULL DEFAULT 0,  -- the agent asked for the result as a link
         status INTEGER,
         content_type TEXT,
@@ -1178,12 +1183,33 @@ export class SessionServer extends Server<Env> {
   }
 
   // Stores `r` as result `id` (not a task); returns when it expires.
-  private keep(id: string, r: StoredResult, key: string | null): number {
+  private keep(id: string, r: StoredResult, key: string | null, via: string | null = null): number {
     const now = Date.now()
     const expires = now + this.resultKeepMs()
-    this.results().exec("INSERT INTO results (id, task, status, content_type, bytes, at, expires) VALUES (?, 0, ?, ?, ?, ?, ?)", id, r.status, r.contentType, r.body.byteLength, now, expires)
+    this.results().exec("INSERT INTO results (id, task, via, status, content_type, bytes, at, expires) VALUES (?, 0, ?, ?, ?, ?, ?, ?)", id, via, r.status, r.contentType, r.body.byteLength, now, expires)
     this.putBody(id, r.body, key)
     return expires
+  }
+
+  // POST /_as_files: an agent's file, kept as a stored result for every link of the session. The answer is a path, not
+  // a URL, so that an agent passes on no link of its own.
+  private takeFile(req: Request, body: ArrayBuffer, key: string | null): Response {
+    const sfs = req.headers.get("sec-fetch-site")
+    if (sfs && sfs !== "none") return errorResponse("csrf_denied", "files can't be sent from a web page", 403)
+    if (!key) return errorResponse("app_offline", "This session takes no files yet: it does once its app has reconnected.", 503)
+    if (!body.byteLength) return errorResponse("protocol_error", "the body is empty: send the file's bytes (curl --data-binary @<file>)", 400)
+    this.purgeResults()
+    const max = envNum(this.env.FILE_BYTES_HELD, DEFAULT_FILE_BYTES_HELD)
+    const held = this.results().exec<{ bytes: number }>("SELECT coalesce(sum(bytes), 0) AS bytes FROM results WHERE via = ?", FILE_VIA).one().bytes
+    if (held + body.byteLength > max) return errorResponse("too_many_results", `This session holds its limit of ${max} bytes of files. Each is deleted some time after its first download: try again later, or put the file somewhere else and say the link.`, 429)
+    const r: StoredResult = { status: 200, contentType: fileType(req.headers.get("content-type")), body }
+    const kept = this.storable(r)
+    if (kept !== r) return resultResponse(kept)
+    const id = generateVerifier()
+    const expires = this.keep(id, r, key, FILE_VIA)
+    this.keepLink(true)
+    this.rearm()
+    return Response.json({ file: `${FILES_PATH}/${id}`, bytes: body.byteLength, expires_at: new Date(expires).toISOString() }, { headers: { "cache-control": "no-store", "x-content-type-options": "nosniff" } })
   }
 
   // Prefer: images=link. Each data-URL image in a JSON result (a screenshot,
@@ -1235,11 +1261,12 @@ export class SessionServer extends Server<Env> {
   // GET /_as_tasks/<id> (task: true) or /_as_results/<id> on a SQLite-backed object.
   private serveStored(id: string, task: boolean, base: string, key: string | null, wantLink: boolean, inline = false, images = false): Response {
     this.purgeResults()
-    const row = this.results().exec<ResultRow>("SELECT task, status, content_type, bytes, link, at, read_at, expires, sealed FROM results WHERE id = ?", id).toArray()[0]
+    const row = this.results().exec<ResultRow>("SELECT task, via, status, content_type, bytes, link, at, read_at, expires, sealed FROM results WHERE id = ?", id).toArray()[0]
     if (!task) {
       if (!row || row.status === null) return errorResponse("not_found", "result unknown or expired", 404)
       this.markRead(id, row)
-      return resultResponse(this.storedOf(id, row, key))
+      // A file is for an agent to save: a browser never shows it.
+      return resultResponse(this.storedOf(id, row, key), row.via === FILE_VIA ? { "content-disposition": "attachment" } : undefined)
     }
     if (!row?.task) return errorResponse("not_found", "task unknown", 404, { "x-as-task-state": "unknown" })
     if (row.status === null) return taskPending(id, undefined, this.awayMs())
@@ -1933,7 +1960,8 @@ export class SessionServer extends Server<Env> {
 
     // The worker already buffered (and capped) the body, so returning above
     // without reading it is safe; read it only once the token is known good.
-    const body = await req.text()
+    const file = userPath === FILES_PATH && req.method === "POST" ? await req.arrayBuffer() : null
+    const body = file ? "" : await req.text()
     if (this.debug) await new Promise((r) => setTimeout(r, Number(req.headers.get("x-as-debug-delay")) || 0))
     // The session may have ended, or the link been revoked, during the awaits above.
     if (this.meta === null || this.reg === null) return errorResponse("app_offline", APP_OFFLINE_MESSAGE, 503)
@@ -2017,6 +2045,8 @@ export class SessionServer extends Server<Env> {
       }
       return resp
     }
+    if (this.hasMessages() && userPath === FILES_PATH) return file ? this.takeFile(req, file, this.linkMessageKey(link, parsed.verifier)) : errorResponse("not_found", `use POST ${FILES_PATH}`, 405, { allow: "POST" })
+    if (this.hasMessages() && userPath.startsWith(`${FILES_PATH}/`)) return this.serveStored(userPath.slice(FILES_PATH.length + 1), false, base, this.linkMessageKey(link, parsed.verifier), false)
     if (this.db && userPath.startsWith("/_as_results/")) return this.serveStored(userPath.slice("/_as_results/".length), false, base, this.linkMessageKey(link, parsed.verifier), false)
     if (userPath === "/_as_feedback") return saveFeedback(req, this.env, body, { app: this.reg.appId, linkLabel: link.label })
     if (userPath.startsWith("/_as_") && !userPath.startsWith("/_as_events/") && userPath !== SEAL_KEY_PATH) {
@@ -2325,6 +2355,12 @@ const SCRIPT_CAPABLE_TYPES = new Set([
 // The app's reply as the relay serves it. A string body with a content-type
 // is sent as is, but script-capable types are neutralized (XSS on our origin);
 // anything else is JSON.
+// A file's content type as its agent gave it. curl's default for a body (a form) says nothing about the file.
+function fileType(given: string | null): string {
+  const type = given?.trim() ?? ""
+  return type.length <= MAX_TASK_CONTENT_TYPE_CHARS && /^[\w.+-]+\/[\w.+-]+(\s*;.*)?$/.test(type) && !/^application\/x-www-form-urlencoded/i.test(type) ? type : "application/octet-stream"
+}
+
 function toolResult(status: number, body: unknown, headers?: Record<string, string>): StoredResult {
   if (!Number.isInteger(status) || status < 200 || status > 599) {
     return errorResult("protocol_error", "app replied with an invalid status (use 200-599)", 502)
