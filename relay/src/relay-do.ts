@@ -2355,12 +2355,6 @@ const SCRIPT_CAPABLE_TYPES = new Set([
 // The app's reply as the relay serves it. A string body with a content-type
 // is sent as is, but script-capable types are neutralized (XSS on our origin);
 // anything else is JSON.
-// A file's content type as its agent gave it. curl's default for a body (a form) says nothing about the file.
-function fileType(given: string | null): string {
-  const type = given?.trim() ?? ""
-  return type.length <= MAX_TASK_CONTENT_TYPE_CHARS && /^[\w.+-]+\/[\w.+-]+(\s*;.*)?$/.test(type) && !/^application\/x-www-form-urlencoded/i.test(type) ? type : "application/octet-stream"
-}
-
 function toolResult(status: number, body: unknown, headers?: Record<string, string>): StoredResult {
   if (!Number.isInteger(status) || status < 200 || status > 599) {
     return errorResult("protocol_error", "app replied with an invalid status (use 200-599)", 502)
@@ -2374,6 +2368,15 @@ function toolResult(status: number, body: unknown, headers?: Record<string, stri
     return { status, contentType: safeType, body: utf8(body) }
   }
   return { status, contentType: "application/json; charset=utf-8", body: utf8(body !== undefined ? JSON.stringify(body) : "") }
+}
+
+// A file's content type as its agent gave it, script-capable ones neutralized as above. curl's default for a body (a
+// form) says nothing about the file.
+function fileType(given: string | null): string {
+  const type = given?.trim() ?? ""
+  const essence = type.split(";")[0]!.trim().toLowerCase()
+  if (type.length > MAX_TASK_CONTENT_TYPE_CHARS || !/^[\w.+-]+\/[\w.+-]+$/.test(essence) || essence === "application/x-www-form-urlencoded") return "application/octet-stream"
+  return SCRIPT_CAPABLE_TYPES.has(essence) || essence.endsWith("+xml") ? "text/plain; charset=utf-8" : type
 }
 
 // task.completed's payload: the id `call` returned (task_result's task_id) and the call's HTTP status.

@@ -169,5 +169,5 @@ export function withoutRelayNote(body) {
 }
 
 /** The relay's own tools, which every session's tools.json ends with (messages, 93). */
-export const RELAY_TOOLS = ["POST /say", "GET /read"]
+export const RELAY_TOOLS = ["POST /say", "GET /read", "POST /_as_files"]
 export const RELAY_PATHS = RELAY_TOOLS.map((t) => t.split(" ")[1])

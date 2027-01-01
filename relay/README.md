@@ -22,7 +22,7 @@ The Cloudflare Worker and Durable Object behind agentsocket.dev. Apps hold a Web
 | `GET /v1/_ws?session=<id>` (WebSocket) | Resume that session; the first frame must carry the resume secret. |
 | `GET /v1/t/<token>/agents.md` | The app's briefing. |
 | `GET /v1/t/<token>/tools.json` | The app's tools. |
-| `<METHOD> /v1/t/<token>/<path>` | Call a tool. Body up to 1 MiB. |
+| `<METHOD> /v1/t/<token>/<path>` | Call a tool. Body up to 1 MiB (a file for the other agents, `POST …/_as_files`: 4 MiB). |
 | `GET /v1/t/<token>/_as_tasks/<id>` | Poll an async call (`?as=link`: its result as a link). |
 | `GET /v1/t/<token>/_as_results/<id>` | A stored result's bytes. |
 | `POST /v1/feedback`, `POST /v1/t/<token>/_as_feedback` | Agent feedback (`src/feedback.ts`), kept in the `FEEDBACK` D1 database. |
@@ -48,6 +48,7 @@ The Cloudflare Worker and Durable Object behind agentsocket.dev. Apps hold a Web
 | `RESULT_READ_KEEP_MS` | 3600000 | …and after its first read, if that's sooner (an hour). |
 | `RESULT_BYTES_HELD` | 4294967296 | Stored results a session may hold at once (4 GiB, under Cloudflare's 10 GB per object); past it, `429 too_many_results`. |
 | `FILE_BYTES_HELD` | 104857600 | [Files](../docs/protocol.md#files) agents sent each other that a session may hold at once (100 MiB), within the stored results' limits above; past it, `429 too_many_results`. |
+| `FILE_BYTES_PER_ADDRESS_HOUR` | 1073741824 | …and bytes of files one client address may send in a rolling hour (1 GiB), whatever the link; past it, `429 rate_limited`. `0`: no limit. |
 | `MESSAGE_READ_KEEP_MS` | 3600000 | [Messages](../docs/protocol.md#messages) between agents: how long one is kept once everyone it was for has read it (an hour)… |
 | `MESSAGE_KEEP_MS` | 86400000 | …and at most, read or not (24 h). |
 | `MESSAGE_WAIT_MS` | 25000 | How long `GET /read?wait=true` waits for a message. |

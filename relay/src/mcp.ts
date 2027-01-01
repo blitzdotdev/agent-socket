@@ -117,7 +117,7 @@ const TOOLS = [
       type: "object",
       properties: {
         link: linkProp,
-        path: { type: "string", description: "The tool's path from tools_json, e.g. /page_info; or /_as_seal_key: the app's public key, to seal a secret to it." },
+        path: { type: "string", description: "The tool's path from tools_json, e.g. /page_info; or /_as_seal_key: the app's public key, to seal a secret to it; or the /_as_files/… path of a file another agent sent." },
         method: { type: "string", enum: CALL_METHODS, description: "Defaults to the method tools_json lists for this path, else POST." },
         body: { description: "The request body: an object or array is sent as JSON; a string is sent as text." },
         headers: { type: "object", additionalProperties: { type: "string" }, description: "Extra request headers some tools read, such as x-why, or x-as-seal-to (your public key) to get a secret sealed. Only content-type and x-… headers are sent." },
@@ -366,7 +366,7 @@ async function callTool(name: string, args: { [k: string]: Json }, origin: URL, 
   // call
   const path = args.path
   if (typeof path !== "string" || !/^\/[a-zA-Z0-9_\-/.]*$/.test(path) || (path.startsWith("/_as_") && path !== SEAL_KEY_PATH && path !== FILES_PATH && !path.startsWith(`${FILES_PATH}/`))) {
-    throw new ToolError(`path must be a tool path from tools_json, starting with / (e.g. /page_info), or ${SEAL_KEY_PATH}`)
+    throw new ToolError(`path must be a tool path from tools_json, starting with / (e.g. /page_info), ${SEAL_KEY_PATH}, or a file another agent sent (${FILES_PATH}/…)`)
   }
   const file = path.startsWith(`${FILES_PATH}/`)
   let method = typeof args.method === "string" ? args.method.toUpperCase() : path === SEAL_KEY_PATH || file ? "GET" : null
@@ -378,7 +378,8 @@ async function callTool(name: string, args: { [k: string]: Json }, origin: URL, 
   }
   // Anything else (TRACE, HEAD, a typo) would make the Request below throw.
   if (!CALL_METHODS.includes(method)) throw new ToolError(`method must be one of ${CALL_METHODS.join(", ")}, not ${JSON.stringify(method)}`)
-  const headers = new Headers()
+  // A file counts against the caller's address (worker.ts).
+  const headers = new Headers(path === FILES_PATH ? ctx.client : undefined)
   if (args.headers && typeof args.headers === "object" && !Array.isArray(args.headers)) {
     for (const [k, v] of Object.entries(args.headers)) {
       if (typeof v === "string" && (/^x-[a-z0-9-]+$/i.test(k) || k.toLowerCase() === "content-type")) headers.set(k, v)
@@ -495,17 +496,18 @@ async function appOffline(res: Response): Promise<{ message: string; forS: numbe
   }
 }
 
-// A file another agent sent (GET /_as_files/<id>): an image as an image, a short text as text, the rest as its URL.
+// A file another agent sent (GET /_as_files/<id>): its URL, and the file itself if it is an image or a short text.
 async function fileResult(res: Response, url: string, links: boolean): Promise<object> {
   const type = res.headers.get("content-type") ?? "application/octet-stream"
+  const essence = type.split(";")[0]!.trim().toLowerCase()
   const body = new Uint8Array(await res.arrayBuffer())
-  const image = type.match(/^image\/(png|jpeg|webp|gif)\b/i)
-  const about = `HTTP 200 — the file (${type}, ${body.byteLength} bytes)`
-  if (image) return { content: [{ type: "text", text: `${about}:` }, { type: "image", data: base64(body), mimeType: image[0].toLowerCase() }] satisfies Content[], isError: false }
-  if (body.byteLength <= FILE_TEXT_BYTES && /^text\/|json|xml/i.test(type)) return { content: [{ type: "text", text: `${about}:\n${new TextDecoder().decode(body)}` }] satisfies Content[], isError: false }
+  const image = /^image\/(png|jpeg|webp|gif)$/.test(essence)
+  const text = body.byteLength <= FILE_TEXT_BYTES && /^text\/|^application\/(json|xml)$|\+json$/.test(essence)
+  const about = `HTTP 200 — the file (${type}, ${body.byteLength} bytes) is at ${url}: download it from there to save it (e.g. curl -o <file> <url>).`
   return {
     content: [
-      { type: "text", text: `${about} is at ${url}. Download it from there (e.g. curl -o <file> <url>); it isn't in this reply.` },
+      { type: "text", text: text ? `${about} Its text:\n${new TextDecoder().decode(body)}` : image ? about : `${about} It isn't in this reply.` },
+      ...(image ? [{ type: "image" as const, data: base64(body), mimeType: essence }] : []),
       ...(links ? [{ type: "resource_link" as const, uri: url, name: "file", mimeType: type, size: body.byteLength }] : []),
     ] satisfies Content[],
     isError: false,

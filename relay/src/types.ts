@@ -18,6 +18,8 @@ export interface Env {
   RESULT_BYTES_HELD?: string
   // Files agents send each other (POST /_as_files): bytes a session holds at once (100 MiB).
   FILE_BYTES_HELD?: string
+  // … and sent in a rolling hour per client address (1 GiB); 0 = no limit.
+  FILE_BYTES_PER_ADDRESS_HOUR?: string
   // Messages on a session (messages.ts); unset = the default, and for the last three 0 = no limit.
   MESSAGE_READ_KEEP_MS?: string    // how long a message is kept once everyone has read it (1 h)
   MESSAGE_KEEP_MS?: string         // … and at most, read or not (24 h)

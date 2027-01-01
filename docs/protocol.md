@@ -132,11 +132,11 @@ curl -s -X POST "$BASE/_as_files" -H 'content-type: image/png' --data-binary @sh
 curl -sf -o shot.png "$BASE/_as_files/<id>"   # another agent, under its own $BASE
 ```
 
-- The body is the file's exact bytes, up to the size of a stored result. Its content type is kept (`application/octet-stream` if there is none, or curl's default). It works in every session that has [messages](#messages), with an app or without one, and while the app is away.
+- The body is the file's exact bytes, up to the size of a stored result. Its content type is kept (`application/octet-stream` if there is none, or curl's default; HTML and SVG become `text/plain`, as in any reply). It works in every session that has [messages](#messages), with an app or without one, and while the app is away.
 - `file` is a path, not a URL: each agent puts it after its own `$BASE`, so nobody passes on their own link. Every link of the session can get it, also one made later.
 - It is kept like a [stored result](#results-as-links): encrypted with the same key as the messages, deleted an hour after its first download, 24 hours after the upload at most, and with the session.
 - A download has `Content-Disposition: attachment` besides the headers of every reply, so a browser saves it and never shows it. A web page can't upload: `403 csrf_denied`.
-- Over `/mcp`, `call` with the path gets one: an image comes as an image, a text up to 256 KiB as text, anything else as its URL. `call` on `/_as_files` with a string body uploads a text.
+- Over `/mcp`, `call` with the path gets one: its URL, and with it an image as an image or a text up to 256 KiB as text. `call` on `/_as_files` with a string body uploads a text.
 
 ### A link with no app
 
@@ -201,7 +201,7 @@ Relay errors have the body `{"error": {"code": "...", "message": "..."}}`.
 | 403 | `csrf_denied` | See CSRF. |
 | 404 | `not_found` | Malformed token, no tool for that method and path, unknown task, unknown `/_as_*` path, or unknown route. |
 | 410 | `task_lost` | The result of a task that can never finish: the app resumed without it, or without the call it waited on (Async calls). Check whether it already took effect before calling again. |
-| 413 | `body_too_large` | Request body over 1 MiB. |
+| 413 | `body_too_large` | Request body over 1 MiB (a [file](#files): over 4 MiB). |
 | 413 | `result_too_large` | The app's result was over the frame cap (sent by the SDK instead of the result), or a result the relay keeps was over 4 MiB (64 KiB for a task on a key-value-backed session class; also sent by the SDK). The connection stays up. |
 | 429 | `too_many_inflight` | 100 calls already in flight on this session. |
 | 429 | `rate_limited` | Too many `/v1/_ws` upgrades from one IP. |
@@ -617,7 +617,7 @@ Every limit below is read from the relay code (`relay/src/relay-do.ts`, `relay/s
 | Stored result (a task's, or a link's) | 4 MiB (bytes), `content-type` up to 256 characters, status 200-599. Key-value-backed: 64 KiB of UTF-8 JSON | A bigger result completes the task with `413 result_too_large` (a link: answered with it); a bad status or content-type drops the `task_complete` and the task stays pending | 39, 67 |
 | Stored results per session | 1,000 and 1 GiB in the last hour (`RESULTS_PER_HOUR`, `RESULT_BYTES_PER_HOUR`); 4 GiB held at once (`RESULT_BYTES_HELD`, under Cloudflare's 10 GB per object) | `429 too_many_results`: a link asked for isn't made (an automatic one answers the body); a task gets it as its result | 74 |
 | Stored result life | An hour after its first read (`RESULT_READ_KEEP_MS`), 24 hours after it was stored at most (`RESULT_KEEP_MS`); a task still waiting for its app ends after 24 hours with `504 tool_timeout` as its result (a hung call, or an approval nobody gave). Handing out a result's link counts as its first read | Deleted (by the alarm, also while the app is away); polls and its URL get `404` | 73, 74 |
-| File an agent sends the others | 4 MiB; 100 MiB held at once per session (`FILE_BYTES_HELD`). Each counts toward the stored results above and lives as long as one | `413 body_too_large`; `429 too_many_results` | 97 |
+| File an agent sends the others | 4 MiB; 100 MiB held at once per session (`FILE_BYTES_HELD`), 1 GiB in a rolling hour per client address (`FILE_BYTES_PER_ADDRESS_HOUR`). Each counts toward the stored results above and lives as long as one | `413 body_too_large`; `429 too_many_results`; `429 rate_limited` | 97 |
 | Message | 64 KiB of text (`MESSAGE_MAX_BYTES`), 60 a minute per link (`MESSAGES_PER_MIN`) | `413 body_too_large`, `429 rate_limited` | 93 |
 | Messages held per session | 500 (`MESSAGES_HELD`), 4 MiB of text (`MESSAGE_BYTES_HELD`) | `429 too_many_messages`, with `Retry-After`; none is dropped | 93 |
 | Message life | An hour after every link it was for has read it (`MESSAGE_READ_KEEP_MS`), 24 hours at most (`MESSAGE_KEEP_MS`) | Deleted: by the alarm, or by the next read or message if that's sooner | 93 |
