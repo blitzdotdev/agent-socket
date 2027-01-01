@@ -401,6 +401,11 @@ async function guarded(ts, t, ctx, call) {
   if (ts.linkChanged) void clearLinkChanged(ts, "tool_call")
   const tab = live(ts) ? await chrome.tabs.get(ts.tabId).catch(() => null) : null
   if (tab) call.host = hostOf(tab.url)
+  // Loading another allowed site (a slow network, a new tab): the page shown is on its way out, and the tools may
+  // already be the new site's, so nothing runs until the new page is there.
+  if (!LOCK_EXEMPT.has(t.path) && loadingAllowedSite(ts, tab)) {
+    return { status: 409, body: { error: { code: "page_loading", message: `The tab is still loading ${hostOf(tab.pendingUrl) || "its page"}. Try again in a few seconds.` } } }
+  }
   if (!LOCK_EXEMPT.has(t.path) && tab && !originAllowed(tab.url, lock(ts))) return pausedResponse(ts, tab.url)
   const { frame, ctx: rest } = takeFrame(t, ctx)
   if (frame === undefined) return { status: 400, body: { error: { code: "bad_input", message: "frame must be a frame number from /page_info" } } }
@@ -853,8 +858,10 @@ function scheduleToolSwap(ts, delay = 500) {
 async function swapTools(ts) {
   const s = ts.session
   const tab = s && live(ts) ? await chrome.tabs.get(ts.tabId).catch(() => null) : null
-  if (!tab || !originAllowed(tab.url, lock(ts))) return
-  const host = hostOf(tab.url), hostname = hostnameOf(tab.url)
+  // A tab still loading counts as on the page it is loading, as at Connect: else a swap right after a Connect during
+  // the load would go back to the old site's tools and drop the new one's registry answer still on its way.
+  if (!tab || !originAllowed(goingTo(tab), lock(ts))) return
+  const host = hostOf(goingTo(tab)), hostname = hostnameOf(goingTo(tab))
   if (!host || host === ts.toolsHost) return
   const base = ts.registryBase ?? await getRegistryBase()
   const same = ts.registry?.hostname === hostname && ts.registry.base === base
@@ -1077,6 +1084,15 @@ async function discard(ts, reason) {
   await chrome.storage.session.remove(savedKey(ts.tabId)).catch(() => {})
 }
 
+// Connect doesn't wait for the registry (the site's tools are added when it answers), so a slow network gets as long
+// as the relay's own socket does; a lookup that holds something up keeps lib/registry.js's shorter budget.
+const LATE_REGISTRY_MS = 15_000
+
+// Where a tab is: the page it is loading, while it loads (Chrome's pendingUrl), else the one it shows.
+const goingTo = (tab) => tab.pendingUrl || tab.url
+// The tab is on its way to another site that the session allows.
+const loadingAllowedSite = (ts, tab) => !!tab?.pendingUrl && originOf(tab.pendingUrl) !== originOf(tab.url) && originAllowed(tab.pendingUrl, lock(ts))
+
 // `saved`: a session from before a worker restart, to resume rather than start.
 async function doConnect(ts, saved) {
   const tab = await chrome.tabs.get(ts.tabId).catch(() => null)
@@ -1113,7 +1129,9 @@ async function doConnect(ts, saved) {
   // deadline for the e2e tests, settable only from devtools.
   if (!saved) {
     setDeadline(ts, settings.test_session_ms > 0 ? Date.now() + settings.test_session_ms : deadlineFor(sessionMinutes(settings.session_minutes), Date.now()))
-    ts.allowedOrigins = [originOf(tab.url)].filter(Boolean)
+    // A tab still loading (a slow network, a new tab) is locked to the site it is loading too, and the one it
+    // shows: locked to the old page alone, it was paused ("Allow …") as soon as the new one arrived.
+    ts.allowedOrigins = [...new Set([tab.url, tab.pendingUrl].map(originOf).filter(Boolean))]
     ts.anyOrigin = settings.default_any_site === true
   }
   // While resuming a saved session, its link stays on show: the relay is
@@ -1121,7 +1139,7 @@ async function doConnect(ts, saved) {
   // a retry can't bring back one the user cleared.)
   if (saved?.url) { ts.url = saved.url; ts.token = saved.token }
   // Tools for the tab's site; a resumed session that is paused keeps the ones it had.
-  const host = !originAllowed(tab.url, lock(ts)) && ts.toolsHost ? ts.toolsHost : hostOf(tab.url)
+  const host = !originAllowed(goingTo(tab), lock(ts)) && ts.toolsHost ? ts.toolsHost : hostOf(goingTo(tab))
   ts.status = { status: ts.resumeRetry ? "reconnect-failed" : "connecting" }
 
   // The registry decides the shared tools, but Connect doesn't wait for it:
@@ -1134,7 +1152,7 @@ async function doConnect(ts, saved) {
   const registryBase = ts.registryBase
   const savedAnswer = saved?.registry && saved.registry.hostname === hostname && saved.registry.base === registryBase
     && saved.registry.status !== "loading" ? saved.registry : null
-  const siteAnswer = savedAnswer || STORE ? null : fetchSiteProfile(registryBase, hostname)
+  const siteAnswer = savedAnswer || STORE ? null : fetchSiteProfile(registryBase, hostname, LATE_REGISTRY_MS)
   const registry = savedAnswer ?? { status: STORE ? "none" : "loading", hostname, base: registryBase }
 
   const reconnectBackoff = exponentialBackoff()
@@ -1346,7 +1364,8 @@ async function snapshot(tabId) {
     linkChanged: ts?.linkChanged ?? null,
     endsAt: ts?.endsAt ?? null,
     siteLock: ts ? { origins: ts.allowedOrigins, any: ts.anyOrigin } : null,
-    paused: tab ? pauseInfo(ts, tab.url) : null,
+    // A tab loading an allowed site isn't paused; otherwise the page shown decides (its Allow adds that page's site).
+    paused: tab && !loadingAllowedSite(ts, tab) ? pauseInfo(ts, tab.url) : null,
     navAsk: navAskOf(ts),
     // In a window of its own (Pop out), and not since moved back, or into another window with tabs, by hand.
     popped: !!(ts?.popped && tab && tab.windowId !== ts.popped.fromWindow && await aloneInWindow(tab)),

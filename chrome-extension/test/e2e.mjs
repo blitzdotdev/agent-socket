@@ -98,9 +98,11 @@ function startRelay() {
 
 // ── mock registry ─────────────────────────────────────────────────────
 // Answers like registry/src/api.ts. `mode`: "ok", or "hang" (never answers,
-// so the extension's Connect timeout is what ends the wait).
+// so the extension's Connect timeout is what ends the wait). `delayMs`: every
+// answer that late, like a slow network.
 const registry = {
   mode: "ok",
+  delayMs: 0,
   requests: [],
   submissions: [],
   sites: {
@@ -123,8 +125,12 @@ const registry = {
 
 function registryHandler(req, res, url) {
   const send = (status, body) => {
-    res.writeHead(status, { "content-type": "application/json", "access-control-allow-origin": "*" })
-    res.end(JSON.stringify(body))
+    const go = () => {
+      res.writeHead(status, { "content-type": "application/json", "access-control-allow-origin": "*" })
+      res.end(JSON.stringify(body))
+    }
+    if (registry.delayMs) setTimeout(go, registry.delayMs)
+    else go()
   }
   let raw = ""
   req.on("data", (c) => { raw += c })
@@ -710,7 +716,8 @@ async function main() {
         const took = Date.now() - t0
         // The link doesn't wait out the registry's 3 s budget.
         if (!r.ok || took > 2500) throw new Error(`connect took ${took} ms: ${JSON.stringify(r)}`)
-        if ((await profileLanded()).source.registry.status !== "unreachable") throw new Error("not marked unreachable")
+        // Connect's lookup waits 15 s (LATE_REGISTRY_MS) before it counts the registry as unreachable.
+        if ((await profileLanded(undefined, 20000)).source.registry.status !== "unreachable") throw new Error("not marked unreachable")
         const base = r.url.replace(/\/agents\.md.*$/, "")
         if (!sameSet(await toolPaths(base), BASE_PATHS)) throw new Error(`tools: ${await toolPaths(base)}`)
         if (!/registry was unreachable/.test(await (await fetch(`${base}/agents.md`)).text())) throw new Error("agents.md doesn't say so")
@@ -724,6 +731,30 @@ async function main() {
         throw new Error(`expected already_connected: ${JSON.stringify(r)}`)
       }
       // Fresh session with the registry back, for the steps below.
+      await sendToSW(popupPage, { type: "disconnect" })
+      const fresh = await sendToSW(popupPage, { type: "connect" })
+      if ((await profileLanded()).source.registry.status !== "ok") throw new Error(JSON.stringify(fresh))
+      activeTokenBase = fresh.url.replace(/\/agents\.md.*$/, "")
+    })
+
+    await step("registry slow (6 s, a slow network): the link at once, the site's tools when it answers", async () => {
+      await sendToSW(popupPage, { type: "disconnect" })
+      registry.delayMs = 6000
+      try {
+        const t0 = Date.now()
+        const r = await sendToSW(popupPage, { type: "connect" })
+        const took = Date.now() - t0
+        if (!r.ok || took > 2500) throw new Error(`connect took ${took} ms: ${JSON.stringify(r)}`)
+        // Before: given up after 3 s, so the session stayed on the base tools with "registry unreachable".
+        const landed = await profileLanded(undefined, 20000)
+        if (landed.source.registry.status !== "ok") throw new Error(`after ${Date.now() - t0} ms: ${JSON.stringify(landed.source.registry)}`)
+        const base = r.url.replace(/\/agents\.md.*$/, "")
+        await until(async () => (await toolPaths(base)).includes("/reg_counter"), 8000)
+        await until(async () => !/unreachable/.test(await popupText("#tools-source") ?? ""), 5000)
+        console.log(`       the site's profile landed ${Date.now() - t0} ms after Connect`)
+      } finally {
+        registry.delayMs = 0
+      }
       await sendToSW(popupPage, { type: "disconnect" })
       const fresh = await sendToSW(popupPage, { type: "connect" })
       if ((await profileLanded()).source.registry.status !== "ok") throw new Error(JSON.stringify(fresh))

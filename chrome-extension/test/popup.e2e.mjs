@@ -162,8 +162,11 @@ function startStatic() {
     const url = new URL(req.url, "http://x")
     if (url.pathname.startsWith("/registry/")) return registryHandler(req, res, url)
     const name = url.searchParams.get("p") ?? "page"
-    res.writeHead(200, { "content-type": "text/html" })
-    res.end(`<!DOCTYPE html><title>Page ${name}</title><h1>${name}</h1>`)
+    const send = () => { res.writeHead(200, { "content-type": "text/html" }); res.end(`<!DOCTYPE html><title>Page ${name}</title><h1>${name}</h1>`) }
+    // ?delay=ms: a page on a slow network.
+    const delay = Number(url.searchParams.get("delay") ?? 0)
+    if (delay) return void setTimeout(send, delay)
+    send()
   })
   return new Promise((r) => server.listen(STATIC_PORT, "127.0.0.1", () => r(() => new Promise((c) => server.close(c)))))
 }
@@ -292,8 +295,21 @@ const connectState = (popup) => popup.page.evaluate(() => {
     status: document.querySelector("#status-text").textContent.trim(),
     announced: document.querySelector("#connect-live")?.textContent.trim() ?? null,
     stop: shown(document.querySelector("#disconnect-btn")),
+    stopLabel: document.querySelector("#disconnect-btn").textContent.trim(),
+    rows: shown(document.querySelector("#row-timer")) || shown(document.querySelector("#row-sites")),
+    detail: shown(document.querySelector("#status-detail")) ? document.querySelector("#status-detail").textContent.trim() : null,
+    error: document.querySelector("#error-msg").textContent.trim(),
+    errorShown: shown(document.querySelector("#error-msg")) && !!document.querySelector("#error-msg").textContent.trim(),
+    // Disconnect inside the popup's window (Chrome stops a popup at 600 px) and the thing a click there hits.
+    stopInSight: (() => {
+      const d = document.querySelector("#disconnect-btn")
+      if (!shown(d)) return false
+      const r = d.getBoundingClientRect()
+      return r.top >= 0 && r.bottom <= innerHeight && !!document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest("#disconnect-btn")
+    })(),
     link: shown(document.querySelector("#link-card")) ? document.querySelector("#link-input").value : null,
     source: shown(source) ? source.textContent.trim() : null,
+    height: innerHeight, stopTop: Math.round(document.querySelector("#disconnect-btn").getBoundingClientRect().top),
   }
 })
 const linkShown = (popup) => waitFor(async () => { const s = await connectState(popup); return s.link ? s : null }, 15000, "the link")
@@ -607,10 +623,130 @@ try {
     const busy = (s) => s.shown && s.text === "Connecting…" && s.busy === "true" && s.disabled && s.spinner && s.spin !== "none" && s.status === "Connecting…"
     if (!busy(first)) throw new Error(`right after the click: ${JSON.stringify(first)}`)
     if (first.announced !== "Connecting…") throw new Error(`not announced: ${JSON.stringify(first)}`)
-    if (!busy(later) || later.stop) throw new Error(`after a refresh: ${JSON.stringify(later)}`)
-    if (done.shown || done.busy === "true" || done.text !== "Connect this tab" || !done.stop) throw new Error(`with the link: ${JSON.stringify(done)}`)
+    // While it connects, the Disconnect button is there as Cancel.
+    if (!busy(later) || !later.stop || later.stopLabel !== "Cancel") throw new Error(`after a refresh: ${JSON.stringify(later)}`)
+    if (done.shown || done.busy === "true" || done.text !== "Connect this tab" || !done.stop || done.stopLabel !== "Disconnect tab") throw new Error(`with the link: ${JSON.stringify(done)}`)
+    if (!done.stopInSight) throw new Error(`Disconnect tab out of sight: ${JSON.stringify({ height: done.height, stopTop: done.stopTop })}`)
     if (!/^Connected/.test(done.announced ?? "")) throw new Error(`with the link, announced: ${done.announced}`)
   })
+
+  // Connect pressed while the tab is still loading, as on a slow network: the session is locked to the page being
+  // loaded (and the one shown), so no "AI paused … Allow" card when it arrives. Before, a tab going from A to B was
+  // locked to A and paused on B, and a new tab still loading its first page was locked to nothing.
+  // 10 s: Connect (and the tool swap right after it) finish while the page is still loading.
+  const slowPage = (n) => `http://${SLOW_HOST}:${STATIC_PORT}/?p=${n}&delay=10000`
+  for (const [label, start] of [
+    ["a tab going to another site", async () => { const t = await openTab(env, "L1"); void t.goto(slowPage("L2")).catch(() => {}); return t }],
+    ["a new tab loading its first page", async () => { const t = await env.browser.newPage(); await t.bringToFront(); void t.goto(slowPage("L3")).catch(() => {}); return t }],
+  ]) {
+    await step(`Connect while ${label} loads: no "AI paused" card, during the load or after, and the site's tools`, async () => {
+      // The registry slower than its old 3 s too: the loading page's profile must still land.
+      registry.delays[SLOW_HOST] = 6000
+      const t = await start()
+      await sleep(500)
+      const loading = await env.worker.evaluate(async () => { const [x] = await chrome.tabs.query({ active: true, lastFocusedWindow: true }); return x?.status === "loading" && !!x.pendingUrl })
+      if (!loading) throw new Error("the tab wasn't loading at Connect: the step tests nothing")
+      const p = await openPopup(env)
+      await p.page.click("#connect-btn")
+      const paused = () => p.page.evaluate(() => document.querySelector("#paused-card").hidden ? null : document.querySelector("#paused-card").textContent.trim())
+      await linkShown(p)
+      const during = await paused()
+      // The AI, during the load: told to wait, not to ask for an Allow.
+      const early = await fetch((await connectState(p)).link.replace(/agents\.md$/, "page_info"), { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })
+      const earlyBody = await early.json().catch(() => null)
+      // (Going A → B, nothing runs in A's page either: the tools may already be B's.)
+      if (early.status !== 409 || earlyBody?.error?.code !== "page_loading") throw new Error(`a call during the load: ${early.status} ${JSON.stringify(earlyBody)}`)
+      const stillLoading = await env.worker.evaluate(async () => (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0]?.status === "loading")
+      if (!stillLoading) throw new Error("the page arrived before Connect was done: the step doesn't test the load")
+      await waitFor(() => p.page.evaluate(() => /^Page L[23]/.test(document.querySelector("#tab-title").textContent)), 15000, "the slow page, in the popup")
+      await sleep(1200)  // past the popup's once-a-second refresh
+      const after = await paused()
+      await p.shot(`15-connect-while-loading-${label.split(" ")[1]}`)
+      const link = (await connectState(p)).link
+      await p.close()
+      noErrors(p)
+      if (during || after) throw new Error(`paused card: during the load ${JSON.stringify(during)}, after ${JSON.stringify(after)}`)
+      // And the AI can use the page that arrived.
+      const r = await fetch(link.replace(/agents\.md$/, "page_info"), { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })
+      if (r.status !== 200) throw new Error(`page_info on the loaded page: ${r.status} ${await r.text()}`)
+      // Before: the swap after Connect read the old page's address and dropped this answer; the next lookup gave up at 3 s.
+      const tools = link.replace(/agents\.md$/, "tools.json")
+      await waitFor(async () => (await (await fetch(tools)).json()).tools.some((x) => x.path === "/slow_tool"), 15000, "the loading site's registry tools")
+      registry.delays[SLOW_HOST] = 0
+      await t.close()  // ends its session
+    })
+  }
+
+  // A connected tab slowly loading a site the session doesn't allow: no Allow for a page that isn't there yet (its
+  // handler allows only the page shown, so the button failed); once it arrives, Allow works.
+  await step("a connected tab loading a site it isn't allowed: Allow shows once the page is there, and works", async () => {
+    slowRelay.ms = 0
+    const t = await openTab(env, "G1")
+    const p = await openPopup(env)
+    await p.page.click("#connect-btn")
+    await linkShown(p)
+    void t.goto(`http://${FAST_HOST}:${STATIC_PORT}/?p=G2&delay=6000`).catch(() => {})
+    await sleep(1500)
+    const allowWorks = async (when) => {
+      const shown = await p.page.evaluate(() => !document.querySelector("#paused-card").hidden && !document.querySelector("#allow-btn").hidden)
+      if (!shown) return false
+      await p.page.click("#allow-btn")
+      await sleep(800)
+      const after = await p.page.evaluate(() => ({ err: document.querySelector("#error-msg").textContent.trim(), paused: !document.querySelector("#paused-card").hidden }))
+      if (after.err || after.paused) throw new Error(`Allow ${when}: ${JSON.stringify(after)}`)
+      return true
+    }
+    const during = await allowWorks("during the load")
+    await waitFor(() => p.page.evaluate(() => document.querySelector("#tab-title").textContent === "Page G2"), 10000, "the page, in the popup")
+    await sleep(1200)
+    const after = during || await allowWorks("after the load")
+    await p.close()
+    noErrors(p)
+    if (!after) throw new Error("no Allow once the page arrived")
+    await t.close()
+  })
+  slowRelay.ms = 2500
+
+  // A slow network: Connect says it is still trying, and Cancel ends it at once.
+  slowRelay.ms = 9000
+  await openTab(env, "E")
+  await step("a slow relay: \"slow to answer\" after a few seconds, and Cancel ends the Connect at once", async () => {
+    const p = await openPopup(env)
+    await p.page.click("#connect-btn")
+    const slow = await waitFor(async () => { const s = await connectState(p); return s.detail ? s : null }, 7000, "the slow line")
+    if (!/slow to answer/.test(slow.detail) || slow.stopLabel !== "Cancel" || !slow.stopInSight) throw new Error(JSON.stringify(slow))
+    const t0 = Date.now()
+    await p.page.click("#disconnect-btn")
+    const back = await waitFor(async () => { const s = await connectState(p); return s.text === "Connect this tab" && !s.disabled && s.busy !== "true" && !s.rows && s.status === "Not connected" ? s : null }, 3000, "the popup back to Not connected after Cancel")
+    const cancelMs = Date.now() - t0
+    await p.shot("16-cancelled")
+    const eId = await env.worker.evaluate(async (u) => (await chrome.tabs.query({})).find((t) => t.url === u)?.id, pageUrl("E"))
+    const snap = await p.page.evaluate((id) => chrome.runtime.sendMessage({ type: "snapshot", tabId: id }), eId)
+    if (snap.boundTab) throw new Error("the tab is still bound after Cancel")
+    // The relay's late answer doesn't bring the Connect back, or an error.
+    await sleep(9000)
+    const later = await connectState(p)
+    await p.close()
+    noErrors(p)
+    console.log(`       Connect back ${cancelMs} ms after Cancel`)
+    if (back.error || back.stop) throw new Error(`after Cancel: ${JSON.stringify(back)}`)
+    if (later.error || later.link || later.rows || later.stop || later.text !== "Connect this tab") throw new Error(`after the relay answered: ${JSON.stringify(later)}`)
+  })
+  // No answer at all: a message a person can act on, not the socket's own error.
+  slowRelay.ms = 20000
+  await openTab(env, "F")
+  await step("the relay doesn't answer: \"Couldn't reach the Agent Socket relay\"", async () => {
+    const p = await openPopup(env)
+    await p.page.click("#connect-btn")
+    const failed = await waitFor(async () => { const s = await connectState(p); return s.error && !s.rows && s.text === "Connect this tab" ? s : null }, 25000, "the error, and the tab's rows gone")
+    await p.shot("17-relay-unreachable")
+    await p.close()
+    noErrors(p)
+    if (!/^Couldn't reach the Agent Socket relay/.test(failed.error) || /ws open/.test(failed.error + failed.detail)) throw new Error(JSON.stringify(failed))
+    // Said once: under the heading, and the same text isn't repeated at the bottom.
+    if (failed.detail !== failed.error || failed.errorShown) throw new Error(`said twice: ${JSON.stringify(failed)}`)
+  })
+  slowRelay.ms = 2500
 
   await openTab(env, "D")
   await step("reduced motion: \"Connecting…\" without a spinning indicator", async () => {
