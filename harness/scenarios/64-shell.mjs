@@ -77,11 +77,16 @@ export default async function () {
   const a = new Assert("64-shell")
   if (spawnSync("script", ["--version"]).status !== 0) return { skip: "needs util-linux script for a pseudo-terminal" }
 
-  const cli = startCli()
+  // A stand-in clipboard (wl-copy or xclip on Linux, pbcopy on a Mac) that keeps what it is given.
+  const clipDir = fs.mkdtempSync(path.join(os.tmpdir(), "as-clip-")), clipFile = path.join(clipDir, "clipboard")
+  for (const bin of ["wl-copy", "xclip", "pbcopy"]) fs.writeFileSync(path.join(clipDir, bin), `#!/bin/sh\ncat > "${clipFile}"\n`, { mode: 0o755 })
+  const cli = startCli({ env: { PATH: `${clipDir}:${process.env.PATH}` } })
   try {
     const m = await cli.waitFor(/(https?:\/\/\S+\/agents\.md)/, "the link", 20_000)
     const base = m[1].replace(/\/agents\.md$/, "")
     a.pass("CLI printed a link")
+    // Copied with the same prompt as the extension's, the app's and Blender's, so a chat knows what the link is.
+    a.equal(fs.existsSync(clipFile) ? fs.readFileSync(clipFile, "utf8") : null, `Access my terminal through this link (curl or agentsocket.dev MCP) ${m[1]}`, "the link is copied with its prompt")
     await cli.waitFor(/Waiting for the agent/, "idle line")
 
     // info
