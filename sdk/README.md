@@ -177,6 +177,41 @@ if (app.door === "link") console.log((await app.session.mintAgentToken({ label: 
 
 The app also needs a manifest at `https://<your host>/.well-known/agent-socket-app.json`; the person adds `https://agentsocket.dev/apps/<your host>/mcp` as a connector. See [Open your app inside an AI chat](https://github.com/blitzdotdev/agent-socket#open-your-app-inside-an-ai-chat-mcp-apps) and [examples/mcp-app](https://github.com/blitzdotdev/agent-socket/tree/master/examples/mcp-app).
 
+## Your user's agent as the model: `@agent-socket/sdk/ai-sdk`
+
+A model for the [AI SDK](https://ai-sdk.dev) (`ai` 7) whose answers come from the agent your user already has. Your app shows a text, the person pastes it into Claude Code, Codex or their own agent, and that agent answers your app's AI requests: by itself, or by passing them on to their Ollama, OpenRouter or any OpenAI-compatible API. Your app needs no API key, and the person installs nothing.
+
+```js
+import { connectModel } from "@agent-socket/sdk/ai-sdk"
+import { streamText } from "ai"
+
+const ai = await connectModel({ appId: "trip-planner", appName: "Trip planner" })
+showToUser(ai.paste)   // "Answer Trip planner's AI requests through this link (curl or agentsocket.dev MCP) https://…"
+await ai.ready         // their agent is there
+
+const result = streamText({ model: ai.model, prompt: "Three days in Porto" })
+for await (const text of result.textStream) show(text)
+```
+
+`connectModel()` takes the options of [`connect()`](#connectoptions-promisesession) without `tools` and `agentsMd`, plus `appName` (default: `appId`), and resolves to:
+
+| | |
+|---|---|
+| `model` | For `streamText`, `generateText`, `Output.object` and the rest. Your app's own `tools` work: the agent asks for a call, the AI SDK runs it. Images and files in a prompt reach the agent inside the request. |
+| `paste`, `link` | The text for the person's agent, and the link alone. They change only when `onSessionChanged` is called: show the new one then. With `resume`, the earlier link is kept. |
+| `ready` | Resolves when an agent first asks for a request. |
+| `session` | The [session](#session). |
+| `close()` | Ends the session: the link stops working, and model calls still waiting fail. |
+
+- It is an ordinary app with two tools, described in the link's `agents.md`. `POST /next` waits for the app's next request and returns `{id, stream, request}`, where `request` is an OpenAI chat-completions body. `POST /answer` takes `{id, text}`, several times with `done: false` to stream; `{id, tool_calls}`; or `{id, error}`.
+- An agent that writes the answers itself needs a few seconds for each and streams in pieces, not word by word. Passing requests on to another model takes about as long as that model.
+- A call waits until the agent answers, also while no agent is connected. Pass an `abortSignal` to stop waiting.
+- The app holds the connection, so it runs in a page or a process that stays up, not in a function that ends with each request.
+- Token counts are `undefined`: the agent doesn't report them. A request can be up to 4 MiB with its images.
+- The AI provider's terms apply to the person's account: some don't let an app use a person's subscription this way. Their own API key or a local model avoids the question.
+
+An example in one page: [examples/ai-sdk](https://github.com/blitzdotdev/agent-socket/tree/master/examples/ai-sdk).
+
 ## `defaultAgentsMd(options)`
 
 Builds a briefing with the calling instructions, a "save this URL" line and sections for what the AI can and cannot do: `{ appName, appDescription, agentsMdUrl, capabilities?, limitations?, conventions? }`. `agentsMdUrl` is shown to the AI as the URL to re-fetch; `"$BASE/agents.md"` works.

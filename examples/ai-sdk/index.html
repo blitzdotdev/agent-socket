@@ -1,0 +1,55 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Socket: your agent as the model</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 40rem; margin: 2rem auto; padding: 0 1rem }
+  textarea { font: inherit; width: 100%; box-sizing: border-box }
+  #answer { white-space: pre-wrap }
+</style>
+<h1>Ask your own AI</h1>
+<p><button id="connect">Connect your AI</button></p>
+<div id="pasted" hidden>
+  <p>Paste this into Claude Code, Codex or your own agent:</p>
+  <textarea id="paste" rows="3" readonly></textarea>
+  <p id="status">Waiting for your AI…</p>
+</div>
+<form id="ask" hidden>
+  <textarea id="prompt" rows="3">Write a haiku about sockets.</textarea>
+  <p><button>Ask</button></p>
+</form>
+<p id="answer"></p>
+<script type="module">
+  import { connectModel } from "https://esm.sh/@agent-socket/sdk@0.6/ai-sdk"
+  import { streamText } from "https://cdn.jsdelivr.net/npm/ai@7/+esm"
+
+  const $ = (id) => document.getElementById(id)
+  let ai
+
+  $("connect").onclick = async () => {
+    $("connect").disabled = true
+    ai = await connectModel({
+      appId: "ask-your-ai",
+      appName: "the example page",
+      baseUrl: new URLSearchParams(location.search).get("relay") ?? undefined,
+      onSessionChanged: () => { $("paste").value = ai.paste },
+    })
+    $("paste").value = ai.paste
+    $("pasted").hidden = false
+    await ai.ready
+    $("status").textContent = "Your AI is answering."
+    $("ask").hidden = false
+  }
+
+  $("ask").onsubmit = async (e) => {
+    e.preventDefault()
+    $("answer").textContent = "…"
+    let text = ""
+    const result = streamText({
+      model: ai.model,
+      prompt: $("prompt").value,
+      onError: ({ error }) => { $("answer").textContent = error.message },
+    })
+    for await (const piece of result.textStream) $("answer").textContent = text += piece
+  }
+</script>

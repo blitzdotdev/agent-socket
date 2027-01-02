@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **SDK, your user's agent as the model**: `connectModel()` from `@agent-socket/sdk/ai-sdk` is a model for the AI SDK (`streamText`, `generateText`, tools, structured output) whose answers come from the agent the person already has. They paste a text with a link; the agent takes the app's requests with `/next` and answers with `/answer`, itself or through their Ollama or own API key. An ordinary app with two tools: no relay change, and no new dependency. [sdk/README.md](sdk/README.md#your-users-agent-as-the-model-agent-socketsdkai-sdk), [examples/ai-sdk](examples/ai-sdk)
 - **Website**: the "Watch it" video (a script driving Fig 1, slowed) is gone, with its recorder `relay/landing/record.mjs`: the product video in "Use your browser tab" shows the real thing, and Fig 1 is live on the page.
 - **Extension, Connect on a slow network** (Palash, 2027-01-01):
   - Connect pressed while the tab is still loading locks the session to the page being loaded too (Chrome's `pendingUrl`). Before, the popup showed "AI paused" with "Allow <site>" as soon as the page arrived (a tab going to another site was locked to the old one; a new tab loading its first page, to nothing), and only Disconnect and Connect again fixed it.
