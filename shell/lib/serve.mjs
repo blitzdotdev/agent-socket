@@ -73,19 +73,19 @@ export async function serve({ relay, version, agentsMd, managed }) {
 
   // ── the agent's calls
   const tools = [
-    { method: "GET", path: "/info", description: "OS, user, home folder, starting folder, shell, mode (always_on: commands run as they arrive) and how many are running.",
+    { method: "GET", path: "/info", description: "Runs without asking. OS, user, home folder, starting folder, shell, mode (always_on: commands run as they arrive) and how many are running.",
       handler: () => ({
         os: `${os.type()} ${os.release()} (${process.platform} ${process.arch})`, user: os.userInfo().username, home: os.homedir(), cwd: os.homedir(),
         shell: SHELL, mode: "always_on", session_ends_at: null, running: running.size, client: `agent-socket shell ${version}`,
       }) },
-    { path: "/run", description: "Run one shell command on the machine, at once. Body: the command as plain text, with the reason in an `x-why` header (optional `x-cwd`, `x-timeout` in seconds, default 300); or JSON {cmd, why, cwd, timeout_s}. Answers within ~25 s, or 202 with a taskId to poll at /_as_tasks/<taskId>. The result is plain text: status/exit/seconds lines, `---`, then the output.",
+    { path: "/run", description: "Runs without asking. Runs one shell command on the machine, at once. Body: the command as plain text, with the reason in an `x-note` header (optional `x-cwd`, `x-timeout` in seconds, default 300); or JSON {cmd, note, cwd, timeout_s}. Answers within ~25 s, or 202 with a taskId to poll at /_as_tasks/<taskId>. The result is plain text: status/exit/seconds lines, `---`, then the output.",
       handler: async ({ body, headers }) => {
         const req = parseRun(body, headers, os.homedir())
-        if (req.error) return { status: 400, body: { error: { code: "bad_request", message: req.error } } }
+        if (req.error) return { status: 400, body: { error: { code: "bad_input", message: req.error } } }
         if (running.size >= MAX_RUNNING) return { status: 429, body: { error: { code: "too_many_commands", message: `${MAX_RUNNING} commands are running. This one was not started: send it again when some have ended.` } } }
         const n = ++count, id = "run_" + crypto.randomBytes(9).toString("base64url")
         running.set(n, req.cmd)
-        log(`#${n} in ${req.cwd}${req.why ? ` · ${req.why}` : ""}\n$ ${req.cmd}`)
+        log(`#${n} in ${req.cwd}${req.note ? ` · ${req.note}` : ""}\n$ ${req.cmd}`)
         // A login shell, for the PATH the person's profile sets; no stdin, since nobody is there to type.
         const done = exec(req.cmd, req.cwd, req.timeout, { shellArgs: ["-l", "-c"], stdin: "ignore" }).then((r) => {
           running.delete(n)

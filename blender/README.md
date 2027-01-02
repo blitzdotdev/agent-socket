@@ -40,7 +40,7 @@ The link's `agents.md` ([agent_socket/agents.md](agent_socket/agents.md)) explai
 | `POST /object {name}` | One object in detail: world bounds, mesh stats (also after modifiers), modifier settings, material node summary, constraints, custom properties. |
 | `POST /screenshot {area?, max_size?}` | The 3D viewport (default) or the whole window, as a JPEG data URL. |
 | `POST /render {kind, max_size?}` | `viewport` (fast, what the 3D view shows) or `final` (the scene's engine through its camera, scaled down so the long side is at most `max_size`, default 512). |
-| `POST /python {code, why}` | Run a script once you approve it. The result: status (`done`, `refused`, `error`, `withdrawn`), stdout, stderr, the `result` variable, the traceback, your note, and whether you edited it. |
+| `POST /python {code, note}` | Run a script once you approve it. The result: status (`done`, `error`), stdout, stderr, the `result` variable, the traceback, and whether you edited it. A refusal is `403 denied_by_user` with your note. |
 
 The read tools only read; the agent passes parameters, never code. Images are JPEG data URLs, so the relay's MCP endpoint hands them to the agent as images.
 

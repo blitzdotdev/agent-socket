@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Shell, Blender (changed for agents)**: the reason for a call is `note` (`x-note` with a plain-text body), as in the extension; `why` and `x-why` are gone. A command or script the person refuses answers `403 denied_by_user` with their note, not `200` with `status: refused`. A Blender script that never ran answers `409 withdrawn`. Wrong input is `400 bad_input`, as in the extension (it was `bad_request`). Blender's images are in `data_url`, as in the extension (it was `image`). `client.sh` sends `NOTE` as `x-note` (it was `WHY`).
+- **Shell**: the agent's reason is shown on one line, so it can't draw a command or a prompt of its own above the real one. A folder that isn't there answers `400 bad_input` at once, without asking you. **Blender**: a reason sent in a header shows umlauts and other letters right.
+- **SDK, an app in a browser tab**: calls to a tab that is still starting, or was replaced by a newer one, answer an error with a code (`starting`, `tab_replaced`), as everywhere else.
 - **Every link's agents.md** says where errors come from: an app sends its own 4xx and 5xx (the tab isn't in front, a wrong field). It said that a 4xx is always Agent Socket's, so an agent could take one for a broken link. Also new: after a 5xx or no answer, check before calling again.
 - **Website**: the "Watch it" video (a script driving Fig 1, slowed) is gone, with its recorder `relay/landing/record.mjs`: the product video in "Use your browser tab" shows the real thing, and Fig 1 is live on the page.
 - **Extension, Connect on a slow network** (Palash, 2027-01-01):

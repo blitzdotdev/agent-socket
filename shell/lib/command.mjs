@@ -31,8 +31,9 @@ export function parseRun(body, headers, startDir) {
   if (/^application\/json/i.test(headers["content-type"] || "")) {
     try { req = JSON.parse(body || "{}") } catch { return { error: "the body is not valid JSON" } }
     if (!req || typeof req !== "object") return { error: "the JSON body must be an object" }
+    req.note ??= headerText(headers["x-note"])
   } else {
-    req = { cmd: body, why: headerText(headers["x-why"]), cwd: headerText(headers["x-cwd"]), timeout_s: headers["x-timeout"] }
+    req = { cmd: body, note: headerText(headers["x-note"]), cwd: headerText(headers["x-cwd"]), timeout_s: headers["x-timeout"] }
   }
   const cmd = typeof req.cmd === "string" ? req.cmd.replace(/\s+$/, "") : ""
   if (!cmd.trim()) return { error: "no command: send it as the body (or {\"cmd\": \"...\"})" }
@@ -44,17 +45,26 @@ export function parseRun(body, headers, startDir) {
   if (typeof req.cwd === "string" && req.cwd) {
     cwd = req.cwd === "~" ? os.homedir() : req.cwd.startsWith("~/") ? path.join(os.homedir(), req.cwd.slice(2)) : path.resolve(startDir, req.cwd)
   }
-  return { cmd, why: typeof req.why === "string" ? req.why.trim().slice(0, 500) : "", cwd, timeout: Math.min(timeout, 86_400) }
+  try { if (!fs.statSync(cwd).isDirectory()) throw 0 } catch { return { error: `no such folder: ${clip(cwd, 300)}` } }
+  return { cmd, note: oneLine(req.note).slice(0, 500), cwd, timeout: Math.min(timeout, 86_400) }
 }
 
+// The note is shown above the command: on one line, so it can't draw a command or a prompt of its own.
+const oneLine = (v) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim() : "")
 const clip = (s, n) => (s.length > n ? `${s.slice(0, n)}[… ${s.length - n} more characters]` : s)
+
+/** What the agent gets for a command: its result as text, or the person's no as an error. */
+export function replyTo(r) {
+  if (r.status !== "refused") return { status: 200, body: resultText(r), headers: { "content-type": "text/plain; charset=utf-8" } }
+  const error = { code: "denied_by_user", message: r.ended ? "The user ended the session. The command didn't run." : "The user refused this command, so it didn't run. Don't send it again" + (r.note ? "; `note` has their words." : ".") }
+  return { status: 403, body: { error: r.note ? { ...error, note: r.note } : error } }
+}
 
 export function resultText(r) {
   const lines = [`status: ${r.status}`]
   if (r.exit !== undefined) lines.push(`exit: ${r.exit}`)
   if (r.seconds !== undefined) lines.push(`seconds: ${r.seconds}`)
   if (r.ran) lines.push(`ran: ${clip(r.ran, 8000).replace(/\n/g, "\n     ")}`)
-  if (r.note) lines.push(`note: ${clip(r.note, 2000)}`)
   if (r.error) lines.push(`error: ${clip(r.error, 2000)}`)
   let output = r.output ?? ""
   let truncated = r.truncated

@@ -970,8 +970,8 @@ async function openTab(t: TabInfo, opts: AppOptions): Promise<TabApp> {
   const guarded = opts.tools.map((tool) => ({
     ...tool,
     handler: (ctx: Parameters<typeof tool.handler>[0]) => gone
-      ? { status: 410, body: { error: `${ui.title} moved to a newer browser tab: this one no longer runs it.` } }
-      : !booted ? { status: 503, body: { error: `${ui.title} is still starting in the browser tab: call again in a few seconds.` } }
+      ? { status: 410, body: { error: { code: "tab_replaced", message: `${ui.title} moved to a newer browser tab: this one no longer runs it.` } } }
+      : !booted ? { status: 503, body: { error: { code: "starting", message: `${ui.title} is still starting in the browser tab: call again in a few seconds.` } } }
       : tool.handler(ctx),
   }))
   // A renewed link under the same id just replaces the link; a tab a newer one replaced gets 409 (TabReplaced).

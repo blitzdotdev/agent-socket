@@ -94,6 +94,11 @@ while True:
         s = scripts.get(c["n"])
         bpy.data.texts[s.text_name].from_string(c["code"])
         emit("edited", n=c["n"])
+    elif op == "delete_text":
+        # The script's Text datablock is deleted (or its arrival undone).
+        s = scripts.get(c["n"])
+        bpy.data.texts.remove(bpy.data.texts[s.text_name])
+        emit("deleted", n=c["n"])
     elif op == "preview":
         # What the review popup would show for script n (it isn't drawn in
         # background mode): its rows, lines left out, and whether it's all there.

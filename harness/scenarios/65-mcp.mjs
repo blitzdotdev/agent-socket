@@ -26,7 +26,7 @@ export default async function () {
     tools: [
       { path: "/add", description: "Adds a and b.", handler: ({ body }) => { const { a: x, b: y } = JSON.parse(body); return { sum: x + y } } },
       { method: "GET", path: "/info", description: "A GET tool.", handler: ({ method }) => ({ method }) },
-      { path: "/echo", description: "Echoes the text body and the x-why header.", handler: ({ body, headers }) => { seenWhy = headers["x-why"] ?? null; return { text: body, why: seenWhy } } },
+      { path: "/echo", description: "Echoes the text body and the x-note header.", handler: ({ body, headers }) => { seenWhy = headers["x-note"] ?? null; return { text: body, why: seenWhy } } },
       { path: "/slow", description: "Answers later.", handler: () => { pending = "t-" + Math.random().toString(36).slice(2, 10); return { status: 202, taskId: pending } } },
       { path: "/queued", description: "Its own final reply is a 202 that mentions a taskId.", handler: () => ({ status: 202, body: { taskId: "job-42", queued: true } }) },
       { path: "/shot", description: "A screenshot.", handler: () => ({ data_url: `data:image/png;base64,${PNG}`, format: "png" }) },
@@ -72,7 +72,7 @@ export default async function () {
     a.ok(!add.isError && add.text.startsWith("HTTP 200") && /"sum":42/.test(add.text), "call: JSON body → tool result", { text: add.text })
     const info = await tool("call", { link: link.url, path: "/info" })
     a.ok(/"method":"GET"/.test(info.text), "call without method uses the GET from tools.json", { text: info.text })
-    const echo = await tool("call", { link: link.url, path: "/echo", body: "plain words", headers: { "x-why": "testing", cookie: "dropped" } })
+    const echo = await tool("call", { link: link.url, path: "/echo", body: "plain words", headers: { "x-note": "testing", cookie: "dropped" } })
     a.ok(/"text":"plain words"/.test(echo.text) && seenWhy === "testing", "call: text body and an x-header reach the tool", { text: echo.text, seenWhy })
 
     const slow = await tool("call", { link: link.url, path: "/slow", body: {} })
