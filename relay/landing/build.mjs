@@ -93,16 +93,6 @@ function transcriptHtml() {
     <p class="sidenote">The script that made this is <a href="https://github.com/blitzdotdev/agent-socket/blob/master/relay/landing/capture.mjs">relay/landing/capture.mjs</a>.</p>`
 }
 
-// ── watch it ───────────────────────────────────────────────────────────
-function watchHtml() {
-  if (existsSync(join(PUBLIC, "media", "demo.mp4"))) {
-    return `<p>A script with this page's link, in the agent's seat, drives Fig 1 through the live relay: answered calls, the laptop asleep and the line held, the plug pulled and calls turned away, then plugged back in. Recorded in a headless browser with no cuts, shown at twice the speed. The script is <a href="https://github.com/blitzdotdev/agent-socket/blob/master/relay/landing/record.mjs">relay/landing/record.mjs</a>.</p>
-    <figure class="video wide"><video src="/media/demo.mp4" poster="/media/demo.jpg" muted loop playsinline controls preload="none" width="1000" height="650" style="width:100%;height:auto;border-radius:12px;box-shadow:0 0 0 1px var(--rule)"></video></figure>`
-  }
-  // No recording yet: leave the section out rather than show a fake one.
-  return ""
-}
-
 // ── the product video (section 03) and its tags for search and link previews ──
 // relay/landing/record-product.mjs makes product.mp4, product.jpg and product.json; without them, nothing is added.
 const product = existsSync(join(PUBLIC, "media", "product.json")) && JSON.parse(read("../public/media/product.json"))
@@ -125,7 +115,6 @@ function videoMetaHtml() {
 // ── assemble ───────────────────────────────────────────────────────────
 let html = read("page.html")
 const css = `<style>${k.ISO_CSS}${FIGURE_CSS}${HOW_CSS}${POPUP_CSS}${SHELL_CSS}</style>`
-const watch = watchHtml()
 html = html
   .replace("<!--FIGURE_CSS-->", css)
   .replace("<!--HERO-->", heroPlate)
@@ -133,12 +122,9 @@ html = html
   .replace("<!--POPUP-->", popupHtml())
   .replace("<!--SHELL-->", shellHtml())
   .replace("<!--TRANSCRIPT-->", transcriptHtml())
-  .replace("<!--WATCH-->", watch)
   .replace("<!--PRODUCT_VIDEO-->", productVideoHtml())
   .replace("<!--VIDEO_META-->", videoMetaHtml())
   .replace("<!--SCRIPTS-->", `<script type="module" src="/assets/hero.js"></script>\n<script type="module" src="/assets/demo.js"></script>`)
-if (!watch) html = html.replace(/<section id="watch"[\s\S]*?<\/section>\s*/, "").replace(/\s*<a href="#watch">Watch it<\/a>/, "")
-  .replace(/<span class="n">09<\/span>/, '<span class="n">08</span>').replace(/<span class="n">10<\/span>/, '<span class="n">09</span>')
 
 mkdirSync(join(PUBLIC, "assets"), { recursive: true })
 mkdirSync(join(PUBLIC, "sdk"), { recursive: true })
