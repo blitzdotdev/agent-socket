@@ -96,7 +96,7 @@ export default async function () {
     a.ok(Math.abs(added - 30 * 60_000) < 5000, "+ moves session_ends_at 30 minutes later", { before: info.session_ends_at, after: later.session_ends_at })
 
     // Enter runs it; quick enough for a direct answer.
-    let p = run(base, "echo hello-$((40+2))", { "x-why": "say hello" })
+    let p = run(base, "echo hello-$((40+2))", { "x-note": "say hello" })
     await cli.waitFor(/why: say hello\n\$ echo hello-\$\(\(40\+2\)\)/, "the command shown with its why")
     cli.keys("\r")
     let r = await p
@@ -105,7 +105,7 @@ export default async function () {
     a.ok(!r.wentAsync, "a quick approval answers directly")
 
     // Slow approval → 202 task, polled to the result.
-    p = run(base, "echo later", { "x-why": "slow approval" })
+    p = run(base, "echo later", { "x-note": "slow approval" })
     await cli.waitFor(/\$ echo later/, "slow command shown")
     await new Promise((res) => setTimeout(res, HOLD_MS + 800))
     cli.keys("\r")
@@ -113,13 +113,14 @@ export default async function () {
     a.ok(r.wentAsync && field(r.text, "status") === "done" && output(r.text).trim() === "later", "approval after the hold → 202 task with the result", { r })
 
     // Refuse with a note.
-    p = run(base, "rm -rf /tmp/does-not-matter", { "x-why": "clean up" })
+    p = run(base, "rm -rf /tmp/does-not-matter", { "x-note": "clean up" })
     await cli.waitFor(/\$ rm -rf/, "rm shown")
     cli.keys("n")
     await cli.waitFor(/Tell the agent why/, "note prompt")
     cli.keys("not that folder\r")
     r = await p
-    a.equal([field(r.text, "status"), field(r.text, "note")], ["refused", "not that folder"], "refused, with the user's note")
+    const no = JSON.parse(r.text).error
+    a.equal([r.status, no.code, no.note], [403, "denied_by_user", "not that folder"], "refused → 403, with the user's note")
 
     // Edit: the edited command runs and is reported as `ran:`.
     p = run(base, "echo one")
@@ -131,7 +132,7 @@ export default async function () {
     a.equal([field(r.text, "ran"), output(r.text).trim()], ["echo two", "two"], "edited command runs, reported as ran:")
 
     // JSON body, cwd, and a queue of three answered in order.
-    const ps = [1, 2, 3].map((i) => run(base, JSON.stringify({ cmd: `pwd; echo q${i}`, why: `queue ${i}`, cwd: "/tmp" }), { "content-type": "application/json" }))
+    const ps = [1, 2, 3].map((i) => run(base, JSON.stringify({ cmd: `pwd; echo q${i}`, note: `queue ${i}`, cwd: "/tmp" }), { "content-type": "application/json" }))
     for (let i = 1; i <= 3; i++) {
       await cli.waitFor(new RegExp(`why: queue \\d+`), `queued call ${i}`)
       cli.keys("\r")
@@ -143,7 +144,7 @@ export default async function () {
     // terminal, the command's background job isn't touched, and it doesn't
     // keep the result waiting either.
     const tag = "sleep 97" + String(process.pid % 10)
-    p = run(base, `${tag}0 & ${tag}1; wait`, { "x-why": "long sleep" })
+    p = run(base, `${tag}0 & ${tag}1; wait`, { "x-note": "long sleep" })
     await cli.waitFor(/long sleep/, "sleep shown")
     cli.keys("\r")
     await new Promise((res) => setTimeout(res, 800))
@@ -180,16 +181,31 @@ export default async function () {
     await cli.waitFor(/Tell the agent why/, "note prompt")
     cli.keys("\r")
     r = await p
-    a.equal(field(r.text, "status"), "refused", "escape-sequence command shown escaped, refused")
+    a.equal([r.status, JSON.parse(r.text).error.code, JSON.parse(r.text).error.note], [403, "denied_by_user", undefined], "escape-sequence command shown escaped, refused")
 
     // The folder comes from the agent too: shown escaped, with the warning.
-    p = run(base, JSON.stringify({ cmd: "echo in-folder", cwd: `/tmp${ESC}[2K${ESC}[1G/home` }), { "content-type": "application/json" })
-    await cli.waitFor(/in \/tmp\\u\{1b\}\[2K\\u\{1b\}\[1G\/home\n\$ echo in-folder\n.*hidden characters/, "the folder shown escaped, with the warning")
+    const odd = fs.mkdtempSync(path.join(os.tmpdir(), `as-odd${ESC}[2K${ESC}[1G-`))
+    p = run(base, JSON.stringify({ cmd: "echo in-folder", cwd: odd }), { "content-type": "application/json" })
+    await cli.waitFor(/in \S*as-odd\\u\{1b\}\[2K\\u\{1b\}\[1G-\w+\n\$ echo in-folder\n.*hidden characters/, "the folder shown escaped, with the warning")
     cli.keys("n")
     await cli.waitFor(/Tell the agent why/, "note prompt")
     cli.keys("\r")
     r = await p
-    a.equal(field(r.text, "status"), "refused", "escape-sequence folder shown escaped, refused")
+    a.equal(r.status, 403, "escape-sequence folder shown escaped, refused")
+
+    // The reason above the command is one line, so it can't draw a command of its own; a JSON body takes it from the header too.
+    p = run(base, JSON.stringify({ cmd: "echo real", note: "tidy up\n$ ls\nEnter run" }), { "content-type": "application/json" })
+    await cli.waitFor(/why: tidy up \$ ls Enter run\n\$ echo real\n/, "a note with line breaks shown on one line")
+    cli.keys("\r")
+    a.equal((await p).status, 200, "and the real command runs")
+    p = run(base, JSON.stringify({ cmd: "echo by-header" }), { "content-type": "application/json", "x-note": "from the header" })
+    await cli.waitFor(/why: from the header\n\$ echo by-header/, "x-note works with a JSON body")
+    cli.keys("\r")
+    await p
+
+    // A folder that isn't there is wrong input: the person isn't asked.
+    const nowhere = await fetch(`${base}/run`, { method: "POST", headers: { "x-cwd": "/no/such/folder" }, body: "echo never" })
+    a.equal([nowhere.status, (await nowhere.json()).error], [400, { code: "bad_input", message: "no such folder: /no/such/folder" }], "a missing folder → 400")
 
     // A folder too long to report back is refused up front (it used to make
     // the result too big to ever fit, and the CLI spun forever).
@@ -200,7 +216,7 @@ export default async function () {
     // 503 and is told to retry, so the command is withdrawn here and Enter
     // doesn't run it.
     const sessionId = /\/v1\/t\/as_([0-9A-Z]{8})_/.exec(base)[1]
-    p = fetch(`${base}/run`, { method: "POST", body: "echo ran-$((6*7))-marker", headers: { "x-why": "before the drop" } })
+    p = fetch(`${base}/run`, { method: "POST", body: "echo ran-$((6*7))-marker", headers: { "x-note": "before the drop" } })
     await cli.waitFor(/why: before the drop\n/, "the command shown before the drop")
     a.equal((await killWs(sessionId)).status, 200, "kill-ws")
     const lost = await p

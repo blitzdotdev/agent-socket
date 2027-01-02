@@ -1,0 +1,134 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Tool calls, version 1",
+  "description": "Shapes from tool-calls.md. Validate against one of the $defs: link_tools_json, direct_tools_json, error, running, result_link, image, answer.",
+  "$defs": {
+    "app": {
+      "type": "object",
+      "required": ["id", "name"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$" },
+        "name": { "type": "string" },
+        "description": { "type": "string" }
+      }
+    },
+    "tool": {
+      "type": "object",
+      "required": ["method", "path", "description"],
+      "properties": {
+        "method": { "type": "string", "pattern": "^[A-Z]+$" },
+        "path": { "type": "string", "pattern": "^/" },
+        "description": { "type": "string", "minLength": 1 },
+        "input_schema": { "type": "object" }
+      }
+    },
+    "parameter": {
+      "type": "object",
+      "required": ["name", "in"],
+      "properties": {
+        "name": { "type": "string" },
+        "in": { "enum": ["path", "query", "header"] },
+        "required": { "type": "boolean" },
+        "description": { "type": "string" },
+        "schema": { "type": "object" }
+      }
+    },
+    "tools_json": {
+      "type": "object",
+      "required": ["version", "app", "tools"],
+      "properties": {
+        "version": { "const": "1.0" },
+        "app": { "$ref": "#/$defs/app" },
+        "tools": { "type": "array", "items": { "$ref": "#/$defs/tool" } }
+      }
+    },
+    "link_tools_json": {
+      "allOf": [{ "$ref": "#/$defs/tools_json" }],
+      "properties": {
+        "tools": {
+          "items": {
+            "properties": {
+              "path": { "pattern": "^/[a-zA-Z0-9_\\-/.]+$" },
+              "parameters": false,
+              "content_type": false,
+              "auth": false
+            }
+          }
+        }
+      }
+    },
+    "direct_tools_json": {
+      "allOf": [{ "$ref": "#/$defs/tools_json" }],
+      "properties": {
+        "tools": {
+          "items": {
+            "properties": {
+              "path": { "pattern": "^/([a-zA-Z0-9_\\-/.]|\\{[a-z_]+\\})*$" },
+              "parameters": { "type": "array", "items": { "$ref": "#/$defs/parameter" } },
+              "content_type": { "type": "string" },
+              "auth": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "error": {
+      "type": "object",
+      "required": ["error"],
+      "properties": {
+        "error": {
+          "type": "object",
+          "required": ["code", "message"],
+          "properties": {
+            "code": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+            "message": { "type": "string", "minLength": 1 },
+            "note": { "type": "string" }
+          }
+        }
+      }
+    },
+    "running": {
+      "type": "object",
+      "required": ["taskId"],
+      "properties": {
+        "taskId": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" },
+        "completed": { "const": false },
+        "app": { "const": "offline" },
+        "offline_for_s": { "type": "number" },
+        "message": { "type": "string" }
+      }
+    },
+    "result_link": {
+      "type": "object",
+      "required": ["result_url", "status", "content_type", "bytes", "expires_at"],
+      "properties": {
+        "result_url": { "type": "string", "format": "uri" },
+        "status": { "type": "integer", "minimum": 200, "maximum": 599 },
+        "content_type": { "type": "string" },
+        "bytes": { "type": "integer", "minimum": 0 },
+        "expires_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "image": {
+      "type": "object",
+      "required": ["data_url", "format", "width", "height"],
+      "properties": {
+        "data_url": { "type": "string", "pattern": "^data:image/(png|jpeg|webp|gif);base64," },
+        "format": { "type": "string" },
+        "width": { "type": "integer" },
+        "height": { "type": "integer" }
+      }
+    },
+    "answer": {
+      "type": "object",
+      "required": ["answer"],
+      "oneOf": [
+        { "properties": { "answer": { "type": "string" } } },
+        {
+          "required": ["skipped"],
+          "properties": { "answer": { "type": "null" }, "skipped": { "const": true }, "reason": { "type": "string" } }
+        }
+      ]
+    }
+  }
+}
