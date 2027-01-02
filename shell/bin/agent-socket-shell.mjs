@@ -336,9 +336,12 @@ function copy(text) {
   }
   return false
 }
+// What is copied: a short prompt, then the link, as in the Chrome extension, the iPhone app and the Blender add-on.
+// A chat that can't open the link still learns what it is and how to reach it.
+const copyText = (url) => `Access my terminal through this link (curl or agentsocket.dev MCP) ${url}`
 function showLink(url, changed) {
   link = url
-  const copied = copy(url)
+  const copied = copy(copyText(url))
   out()
   out(changed ? yellow(bold("The link changed. Paste this new one into the agent's chat:")) : bold(`Link${copied ? " (copied)" : ""}:`))
   out("  " + cyan(url))

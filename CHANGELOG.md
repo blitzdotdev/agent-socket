@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Shell, Blender add-on** (Palash, 2027-01-02: the same everywhere): Copy puts a short prompt before the link, as the Chrome extension does: "Access my terminal through this link (curl or agentsocket.dev MCP) <link>" (the shell), "Access my Blender through this link …" (the add-on). A chat that can't open the link still learns what it is and how to reach it. The iPhone and iPad app does the same from its next build ("Access my iPad through this link …").
 - **Website**: the "Watch it" video (a script driving Fig 1, slowed) is gone, with its recorder `relay/landing/record.mjs`: the product video in "Use your browser tab" shows the real thing, and Fig 1 is live on the page.
 - **Extension, Connect on a slow network** (Palash, 2027-01-01):
   - Connect pressed while the tab is still loading locks the session to the page being loaded too (Chrome's `pendingUrl`). Before, the popup showed "AI paused" with "Allow <site>" as soon as the page arrived (a tab going to another site was locked to the old one; a new tab loading its first page, to nothing), and only Disconnect and Connect again fixed it.
