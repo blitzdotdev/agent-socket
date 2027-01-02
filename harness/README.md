@@ -53,7 +53,7 @@ Without `RELAY_URL`, `run.mjs` boots its own `wrangler dev` (`DEBUG=1`, `HEARTBE
   - **96** An app that shows messages (SDK `onMessage`, `say`): both ways, riding on replies, questions, the app away
   - **97** Files agents send each other: exact bytes, every link of the session and no other, limits, deletion, sealed storage, over `/mcp`, with an app and while it is away
   - **90** `/v1/_ws` rate limit (last, so its burst can't starve the others)
-  - **98** The person's agent as an AI SDK model (`@agent-socket/sdk/ai-sdk`), with the real `ai` package: agents.md's own commands, streaming, a long wait as a task, the app's tools, structured output, errors and stopped calls, two requests at once, `/mcp`, a drop and a restart with a request open
+  - **98** The person's agent as an AI SDK model (`@agent-socket/sdk/provider`), with the real `ai` package: agents.md's own commands, streaming, a long wait as a task, the app's tools, structured output, errors and stopped calls, two requests at once, `/mcp`, a drop and a restart with a request open
 
 ## Adding a scenario
 

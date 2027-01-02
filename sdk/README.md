@@ -177,15 +177,15 @@ if (app.door === "link") console.log((await app.session.mintAgentToken({ label: 
 
 The app also needs a manifest at `https://<your host>/.well-known/agent-socket-app.json`; the person adds `https://agentsocket.dev/apps/<your host>/mcp` as a connector. See [Open your app inside an AI chat](https://github.com/blitzdotdev/agent-socket#open-your-app-inside-an-ai-chat-mcp-apps) and [examples/mcp-app](https://github.com/blitzdotdev/agent-socket/tree/master/examples/mcp-app).
 
-## Your user's agent as the model: `@agent-socket/sdk/ai-sdk`
+## Your user's agent as the AI provider: `@agent-socket/sdk/provider`
 
 A model for the [AI SDK](https://ai-sdk.dev) (`ai` 7) whose answers come from the agent your user already has. Your app shows a text, the person pastes it into Claude Code, Codex or their own agent, and that agent answers your app's AI requests: by itself, or by passing them on to their Ollama, OpenRouter or any OpenAI-compatible API. Your app needs no API key, and the person installs nothing.
 
 ```js
-import { connectModel } from "@agent-socket/sdk/ai-sdk"
+import { connectProvider } from "@agent-socket/sdk/provider"
 import { streamText } from "ai"
 
-const ai = await connectModel({ appId: "trip-planner", appName: "Trip planner" })
+const ai = await connectProvider({ appId: "trip-planner", appName: "Trip planner" })
 showToUser(ai.paste)   // "Answer Trip planner's AI requests through this link (curl or agentsocket.dev MCP) https://…"
 await ai.ready         // their agent is there
 
@@ -193,7 +193,7 @@ const result = streamText({ model: ai.model, prompt: "Three days in Porto" })
 for await (const text of result.textStream) show(text)
 ```
 
-`connectModel()` takes the options of [`connect()`](#connectoptions-promisesession) without `tools` and `agentsMd`, plus `appName` (default: `appId`), and resolves to:
+`connectProvider()` takes the options of [`connect()`](#connectoptions-promisesession) without `tools` and `agentsMd`, plus `appName` (default: `appId`), and resolves to:
 
 | | |
 |---|---|
@@ -216,9 +216,9 @@ for await (const text of result.textStream) show(text)
 `ai.chat()` sends one OpenAI chat-completions body and resolves with the assistant's message, ready to add to `messages`. That is all a hand-written agent loop needs, and `ai` doesn't have to be installed:
 
 ```js
-import { connectModel } from "@agent-socket/sdk/ai-sdk"
+import { connectProvider } from "@agent-socket/sdk/provider"
 
-const ai = await connectModel({ appId: "my-harness" })
+const ai = await connectProvider({ appId: "my-harness" })
 console.log(ai.paste)
 
 const messages = [{ role: "user", content: "What is in this folder?" }]
@@ -237,7 +237,7 @@ for (;;) {
 - `onText` gets the text as it comes; leave it out if you only want the whole message.
 - It rejects when the agent says it can't answer, when `signal` aborts, and after `close()`.
 
-An example in one page: [examples/ai-sdk](https://github.com/blitzdotdev/agent-socket/tree/master/examples/ai-sdk).
+An example in one page: [examples/provider](https://github.com/blitzdotdev/agent-socket/tree/master/examples/provider).
 
 ## `defaultAgentsMd(options)`
 

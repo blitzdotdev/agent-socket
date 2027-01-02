@@ -1,4 +1,4 @@
-// @agent-socket/sdk/ai-sdk: a model whose answers come from the person's own agent, for the AI SDK (npm `ai`, version 7)
+// @agent-socket/sdk/provider: a model whose answers come from the person's own agent, for the AI SDK (npm `ai`, version 7)
 // or, with chat(), for any code of your own.
 //
 // An ordinary Agent Socket app with two tools. The app's model calls wait in a queue; the agent takes them with
@@ -125,15 +125,15 @@ export interface ChatOptions {
   signal?: AbortSignal
 }
 
-// ── connectModel ────────────────────────────────────────────────────────
+// ── connectProvider ────────────────────────────────────────────────────────
 
 /** The options of `connect()`, but for the tools and agents.md, which are the model's. */
-export interface ConnectModelOptions extends Omit<ConnectOptions, "tools" | "agentsMd"> {
+export interface ConnectProviderOptions extends Omit<ConnectOptions, "tools" | "agentsMd"> {
   /** The app's name, for the person and the agent. Default: `appId`. */
   appName?: string
 }
 
-export interface ConnectedModel {
+export interface ConnectedProvider {
   /** The model: `streamText({ model: ai.model, prompt })`. A call waits until the agent answers it, or its `abortSignal`. */
   readonly model: AgentLanguageModel
   /**
@@ -153,7 +153,7 @@ export interface ConnectedModel {
 }
 
 /** Connect an app to the person's own agent and use that agent as its model. */
-export async function connectModel(opts: ConnectModelOptions): Promise<ConnectedModel> {
+export async function connectProvider(opts: ConnectProviderOptions): Promise<ConnectedProvider> {
   const { appName = opts.appId, onSessionChanged, ...rest } = opts
   const requests = new Requests()
   let link = ""
@@ -171,7 +171,7 @@ export async function connectModel(opts: ConnectModelOptions): Promise<Connected
   try {
     // A resumed session keeps the link the person has pasted already.
     const kept = opts.resume?.sessionId === session.sessionId ? (await session.listAgentTokens())[0] : undefined
-    link = (kept ?? await session.mintAgentToken({ label: "model" })).url
+    link = (kept ?? await session.mintAgentToken({ label: "provider" })).url
   } catch (e) {
     session.close()
     throw e

@@ -82,15 +82,15 @@ The AI reads the link's `agents.md`, fetches `tools.json`, and calls `POST .../i
 With the [AI SDK](https://ai-sdk.dev), the model can be the agent your user already has: no API key in your app, and nothing for them to install.
 
 ```js
-import { connectModel } from "@agent-socket/sdk/ai-sdk"
+import { connectProvider } from "@agent-socket/sdk/provider"
 import { streamText } from "ai"
 
-const ai = await connectModel({ appId: "trip-planner", appName: "Trip planner" })
+const ai = await connectProvider({ appId: "trip-planner", appName: "Trip planner" })
 showToUser(ai.paste)   // they paste it into Claude Code, Codex or their own agent
 const { textStream } = streamText({ model: ai.model, prompt: "Three days in Porto" })
 ```
 
-Without the AI SDK, `await ai.chat({ messages, tools })` gives your own agent loop the assistant's message. Their agent reads the link, waits for your app's requests and answers them, or passes them on to their Ollama or their own API key. Details: [sdk/README.md](sdk/README.md#your-users-agent-as-the-model-agent-socketsdkai-sdk); an example in one page: [examples/ai-sdk](examples/ai-sdk).
+Without the AI SDK, `await ai.chat({ messages, tools })` gives your own agent loop the assistant's message. Their agent reads the link, waits for your app's requests and answers them, or passes them on to their Ollama or their own API key. Details: [sdk/README.md](sdk/README.md#your-users-agent-as-the-ai-provider-agent-socketsdkprovider); an example in one page: [examples/provider](examples/provider).
 
 ## Open your app inside an AI chat (MCP Apps)
 

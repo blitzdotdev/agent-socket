@@ -1,4 +1,4 @@
-// 98-ai-sdk-model — the person's agent as an AI SDK model (sdk/src/ai-sdk.ts), with the real `ai` package and relay:
+// 98-provider — the person's agent as an app's AI provider (sdk/src/provider.ts), with the real `ai` package and relay:
 //   - the pasted text and the link's agents.md; the shell commands there work as written;
 //   - streamText: the answer reaches the app while the agent still writes; a request the agent waited long for (a task);
 //   - the app's tools: a call, its result in a new request, the last answer; an unknown tool → 400;
@@ -13,7 +13,7 @@ import { execFile } from "node:child_process"
 import { createServer } from "node:http"
 import { promisify } from "node:util"
 import { generateText, jsonSchema, Output, stepCountIs, streamText, tool } from "ai"
-import { connectModel } from "@agent-socket/sdk/ai-sdk"
+import { connectProvider } from "@agent-socket/sdk/provider"
 import { Assert } from "../lib/assert.mjs"
 import { RELAY_HTTP, httpGet, killWs, needsDebug, sdkHeartbeat, until } from "../lib/relay.mjs"
 
@@ -22,7 +22,7 @@ const sh = async (script) => (await promisify(execFile)("bash", ["-c", script], 
 const failure = (p) => Promise.resolve(p).then(() => null, (e) => e)
 
 async function open(name, opts = {}) {
-  const ai = await connectModel({ appId: name, baseUrl: RELAY_HTTP, ...sdkHeartbeat(), ...opts })
+  const ai = await connectProvider({ appId: name, baseUrl: RELAY_HTTP, ...sdkHeartbeat(), ...opts })
   const base = ai.link.replace(/\/agents\.md$/, "")
   const post = async (path, body = {}) => {
     const r = await fetch(base + path, { method: "POST", body: typeof body === "string" ? body : JSON.stringify(body) })
@@ -44,7 +44,7 @@ async function open(name, opts = {}) {
 export default async function () {
   const skip = await needsDebug()
   if (skip) return skip
-  const a = new Assert("98-ai-sdk-model")
+  const a = new Assert("98-provider")
   await Promise.all([asWritten(a), streaming(a), tools(a), structured(a), forwarded(a), plain(a), failures(a), mcp(a), drop(a), restart(a)])
 }
 

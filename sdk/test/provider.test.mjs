@@ -1,9 +1,9 @@
-// The AI SDK model (src/ai-sdk.ts) against an in-memory mock relay: what harness 98, on the real one, doesn't reach.
+// The AI SDK model (src/provider.ts) against an in-memory mock relay: what harness 98, on the real one, doesn't reach.
 // Run: npm test -w sdk   (builds first; imports ../dist)
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { connectModel } from "../dist/ai-sdk.js"
+import { connectProvider } from "../dist/provider.js"
 
 let socket
 
@@ -42,7 +42,7 @@ const settle = () => new Promise((r) => setImmediate(r))
 
 /** The chat-completions body, and the warnings, of one model call. */
 async function request(options) {
-  const ai = await connectModel({ appId: "app" })
+  const ai = await connectProvider({ appId: "app" })
   const answered = ai.model.doGenerate(options)
   const { body } = await socket.call("/next")
   await socket.call("/answer", { id: body.id, text: "{}" })
@@ -107,7 +107,7 @@ test("settings, a chosen tool and a provider's own tool", async () => {
 })
 
 test("a request goes to the newest waiting call; one nobody answers is listed and can be read again", async (t) => {
-  const ai = await connectModel({ appId: "app" })
+  const ai = await connectProvider({ appId: "app" })
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() })
   const lost = socket.call("/next", { wait_s: 600 })
   await settle()
@@ -140,14 +140,14 @@ test("a request goes to the newest waiting call; one nobody answers is listed an
 })
 
 test("a request too big for the relay fails at once, in UTF-8 bytes", async () => {
-  const ai = await connectModel({ appId: "app" })
+  const ai = await connectProvider({ appId: "app" })
   const text = "é".repeat(2.2 * 1024 * 1024)
   await assert.rejects(ai.model.doGenerate({ prompt: [user({ type: "text", text })] }), /at most 4 MiB/)
   ai.close()
 })
 
 test("an app that stops reading the stream closes the request", async () => {
-  const ai = await connectModel({ appId: "app" })
+  const ai = await connectProvider({ appId: "app" })
   const { stream } = await ai.model.doStream(hello)
   const { body } = await socket.call("/next")
   await stream.cancel()

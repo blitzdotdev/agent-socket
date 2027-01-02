@@ -20,7 +20,7 @@
 </form>
 <p id="answer"></p>
 <script type="module">
-  import { connectModel } from "https://esm.sh/@agent-socket/sdk@0.6/ai-sdk"
+  import { connectProvider } from "https://esm.sh/@agent-socket/sdk@0.6/provider"
   import { streamText } from "https://cdn.jsdelivr.net/npm/ai@7/+esm"
 
   const $ = (id) => document.getElementById(id)
@@ -28,7 +28,7 @@
 
   $("connect").onclick = async () => {
     $("connect").disabled = true
-    ai = await connectModel({
+    ai = await connectProvider({
       appId: "ask-your-ai",
       appName: "the example page",
       baseUrl: new URLSearchParams(location.search).get("relay") ?? undefined,
