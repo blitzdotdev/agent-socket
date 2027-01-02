@@ -174,6 +174,8 @@ export interface AgentMessage {
   at: string
   /** A question: the answers to choose from, or none for a typed one. */
   ask?: { id: string; options: string[] }
+  /** The number of the message this one answers. */
+  reply_to?: number
 }
 
 export interface DisconnectInfo {

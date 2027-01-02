@@ -468,13 +468,13 @@ class SessionImpl implements Session {
   }
 
   // In order, one at a time; read once the app's handler is done with it.
-  _takeMessage({ n, by, text, at, ask }: AgentMessage): void {
+  _takeMessage({ n, by, text, at, ask, reply_to }: AgentMessage): void {
     const session = this._sessionId
     this._messageChain = this._messageChain.then(async () => {
       if (session !== this._sessionId || n <= this._lastMessage) return
       // Named in a resume, so the relay knows that this app still has the question.
       if (ask) this.runningTasks.add(ask.id)
-      try { await this.onMessage?.({ n, by, text, at, ...(ask ? { ask } : {}) }) } catch (e) {
+      try { await this.onMessage?.({ n, by, text, at, ...(ask ? { ask } : {}), ...(reply_to ? { reply_to } : {}) }) } catch (e) {
         console.error("[agent-socket] onMessage failed:", e)
       }
       if (session !== this._sessionId) return
@@ -483,11 +483,12 @@ class SessionImpl implements Session {
     })
   }
 
-  say(text: string, opts: { from?: "person" | "app"; by?: string; once?: string } = {}): Promise<{ n: number }> {
-    return this._say(text, { from: opts.from ?? "person", by: opts.by, ...(opts.once ? { once: opts.once } : {}) })
+  /** `reply_to`: the number of the message this one answers (the person answering a question: the question's `n`). */
+  say(text: string, opts: { from?: "person" | "app"; by?: string; once?: string; reply_to?: number } = {}): Promise<{ n: number }> {
+    return this._say(text, { from: opts.from ?? "person", by: opts.by, ...(opts.once ? { once: opts.once } : {}), ...(opts.reply_to ? { reply_to: opts.reply_to } : {}) })
   }
 
-  async _say(text: string, { by, ...as }: { from?: "person" | "app"; call?: string; by?: string; once?: string }): Promise<{ n: number }> {
+  async _say(text: string, { by, ...as }: { from?: "person" | "app"; call?: string; by?: string; once?: string; reply_to?: number }): Promise<{ n: number }> {
     if (!this.onMessage) throw new Error("say: connect with onMessage first")
     await this._waitConnected()
     if (!this.messages) throw Object.assign(new Error("say: this relay has no messages"), { code: "unsupported" })

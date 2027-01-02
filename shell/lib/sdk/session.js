@@ -491,7 +491,7 @@ class SessionImpl {
             err ? w.reject(err) : w.resolve();
     }
     // In order, one at a time; read once the app's handler is done with it.
-    _takeMessage({ n, by, text, at, ask }) {
+    _takeMessage({ n, by, text, at, ask, reply_to }) {
         const session = this._sessionId;
         this._messageChain = this._messageChain.then(async () => {
             if (session !== this._sessionId || n <= this._lastMessage)
@@ -500,7 +500,7 @@ class SessionImpl {
             if (ask)
                 this.runningTasks.add(ask.id);
             try {
-                await this.onMessage?.({ n, by, text, at, ...(ask ? { ask } : {}) });
+                await this.onMessage?.({ n, by, text, at, ...(ask ? { ask } : {}), ...(reply_to ? { reply_to } : {}) });
             }
             catch (e) {
                 console.error("[agent-socket] onMessage failed:", e);
@@ -512,8 +512,9 @@ class SessionImpl {
                 this._sendFrame({ type: "messages_read", n });
         });
     }
+    /** `reply_to`: the number of the message this one answers (the person answering a question: the question's `n`). */
     say(text, opts = {}) {
-        return this._say(text, { from: opts.from ?? "person", by: opts.by, ...(opts.once ? { once: opts.once } : {}) });
+        return this._say(text, { from: opts.from ?? "person", by: opts.by, ...(opts.once ? { once: opts.once } : {}), ...(opts.reply_to ? { reply_to: opts.reply_to } : {}) });
     }
     async _say(text, { by, ...as }) {
         if (!this.onMessage)
