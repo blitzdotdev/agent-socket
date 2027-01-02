@@ -146,11 +146,17 @@ def wait_stopped(timeout=5.0):
     return True
 
 
+# What is copied: a short prompt, then the link, as in the Chrome extension, the iPhone app and the shell. A chat
+# that can't open the link still learns what it is and how to reach it.
+def copy_text(url):
+    return "Access my Blender through this link (curl or agentsocket.dev MCP) " + url
+
+
 def copy_link():
     L = state.link
     if L and L.url:
         try:
-            bpy.context.window_manager.clipboard = L.url
+            bpy.context.window_manager.clipboard = copy_text(L.url)
         except Exception:
             return False
         state.copied_url = L.url
