@@ -17,7 +17,7 @@
 //   POST /v1/link                             → a new link with no app, for agents to talk to each other (messages.ts):
 //                                                {link, invite, paste, next}
 //   POST /v1/provider                         → a new link for an agent that answers apps' AI requests (provider.ts):
-//                                                {link, base_url, api_key, model, next}
+//                                                {link, base_url, api_key, model, endpoints, docs, next}
 //   *    /ai/…                                → the APIs of the common AI providers, answered by that agent (ai.ts)
 //   POST /v1/feedback                         → agent feedback about Agent Socket (feedback.ts; under a link: $BASE/_as_feedback)
 //   POST /mcp                                 → the same agent surface as MCP tools (mcp.ts), forwarded to /v1/t/…;

@@ -145,6 +145,12 @@ async function asWritten(a) {
   a.equal([p.api_key, p.base_url, p.link], [p.link.match(/as_[^/]+/)[0], `${RELAY}/ai/v1`, `${RELAY}/v1/t/${p.api_key}/agents.md`], "POST /v1/provider → link, key, base URL")
   const md = await (await fetch(p.link)).text()
   a.ok(md.startsWith("# You are an AI provider") && md.includes(p.api_key) && md.includes(`${RELAY}/ai/v1`), "agents.md: the app's settings and how to answer")
+  const called = Object.values(p.endpoints).flatMap((e) => e.match(/[/:][\w/<>:]+/g)).map((e) => e.startsWith(":") ? `/models/x${e}` : e.replace("<model>", "x"))
+  a.equal(called.length, 8, "the reply lists the endpoints")
+  for (const path of called) {
+    a.ok(md.includes(path.replace("/models/x", "")), `agents.md has ${path}`)
+    a.equal((await fetch(p.base_url + path, { method: "POST", body: "{}" })).status, 401, `${path} is there (and wants a key)`)
+  }
   a.equal((await (await fetch(`${p.base}/tools.json`)).json()).tools.map((t) => t.path), ["/next", "/answer", "/end"], "tools.json")
   const [loop, reply] = [...md.matchAll(/```sh\n([\s\S]*?)```/g)].map((m) => m[1])
   const got = sh(loop)
@@ -225,7 +231,11 @@ async function one(a, name, api) {
   const wants = app.ask({ json: true })
   const j = await p.next()
   a.equal((await p.answer(j.id, { text: '```json\n{"a":1}\n```' })).status, 400, is("text around a JSON answer → 400"))
-  await p.answer(j.id, { text: '{"a":1}' })
+  await p.answer(j.id, { text: "Here: ", done: false })
+  const pieces = await p.answer(j.id, { text: '{"a":1}' })
+  a.ok(pieces.status === 400 && pieces.body.error.message.includes("from the start"), is("also in pieces, for an app that doesn't stream"), { pieces })
+  await p.answer(j.id, { text: '{"a":', done: false })
+  await p.answer(j.id, { text: "1}" })
   a.equal(JSON.parse((await wants).text), { a: 1 }, is("corrected, the app gets its JSON"))
 }
 

@@ -319,3 +319,13 @@ export const AI_FORMATS: Record<string, AiFormat> = {
   "/api/generate": ollamaGenerate,
 }
 export const GEMINI = gemini
+
+/** What an app's developer is told to call, under the base URL (POST /v1/provider, agents.md; llms.txt has the same). */
+export const ENDPOINTS = {
+  "OpenAI chat completions (also OpenRouter's and most others')": "POST /chat/completions",
+  "OpenAI responses": "POST /responses",
+  "Anthropic messages": "POST /messages",
+  "Gemini": "POST /models/<model>:generateContent, or :streamGenerateContent",
+  "Ollama": "POST /api/chat, or /api/generate",
+  "OpenAI completions": "POST /completions",
+}

@@ -7,7 +7,7 @@
 // Requests and answers are only in memory, never in storage: when the object goes, so has the app's request.
 
 import { envNum } from "./app-manifest"
-import type { AiCall, AiTool } from "./ai-formats"
+import { type AiCall, type AiTool, ENDPOINTS } from "./ai-formats"
 import { type ErrorCode, errorResponse } from "./errors"
 import { END_PATH } from "./messages"
 import type { Env } from "./types"
@@ -176,17 +176,19 @@ export class Provider {
         given.push({ ...(typeof call.id === "string" && call.id ? { id: call.id } : {}), name: f.name, arguments: args })
       }
     }
-    // Nothing of a one-piece answer has reached the app yet, so the agent can still correct it.
-    if (r.json && done && !r.text && !given.length && error === undefined && !isJson(text ?? "")) {
-      return bad("`text` must be only JSON, with nothing around it: the request asks for a JSON answer.")
+    const all = r.text + (text ?? "")
+    // While nothing of it has reached the app, the agent can still correct it.
+    if (r.json && done && !(r.stream && r.text) && !given.length && error === undefined && !isJson(all)) {
+      const again = r.text ? " Send it again from the start: the earlier pieces are dropped." : ""
+      r.text = ""
+      return bad(`\`text\` must be only JSON, with nothing around it: the request asks for a JSON answer.${again}`)
     }
 
     r.touched = this.seen
-    if (text) {
-      r.text += text
-      r.send({ text })
-    }
+    r.text = all
     const finished = done || given.length > 0 || error !== undefined
+    // An app that doesn't stream gets it in one piece.
+    if (r.stream ? text : finished && all) r.send({ text: r.stream ? text! : all })
     if (error !== undefined) r.send({ error: { status: 502, code: "agent_error", message: `The agent couldn't answer: ${error}` } })
     else if (finished) r.send({ done: true, calls: given })
     return json({ received: r.text.length, done: finished })
@@ -236,11 +238,15 @@ export const PROVIDER_TOOLS = [
   { method: "POST", path: END_PATH, description: "End this link: the app's key stops working." },
 ]
 
+const PROVIDER_DOCS = "https://github.com/blitzdotdev/agent-socket/blob/master/docs/protocol.md#an-agent-as-an-ai-provider"
+
 /** The settings an app needs, for the link with this token. */
 export const appSettings = (origin: string, token: string) => ({
   base_url: `${origin}/ai/v1`,
   api_key: token,
   model: "agent",
+  endpoints: ENDPOINTS,
+  docs: PROVIDER_DOCS,
 })
 
 /** For another agent to take over, or for the person to paste. */
@@ -259,7 +265,11 @@ Give them to your user, or put them where the app keeps its own (its \`.env\`), 
 - API key: \`${token}\`
 - Model: any name, for example \`agent\`
 
-They are the same for every API that the app may speak: OpenAI's (chat completions, responses, completions) and the many that copy it, Anthropic's, Gemini's and Ollama's. Common names are \`OPENAI_BASE_URL\` and \`OPENAI_API_KEY\`, \`ANTHROPIC_BASE_URL\` and \`ANTHROPIC_API_KEY\`.
+They are the same for every API that the app may speak. A provider's own library adds the path to the base URL by itself; code that makes its own requests adds one of these, as it would for that provider, with the key as \`Authorization: Bearer\`:
+
+${Object.entries(ENDPOINTS).map(([api, path]) => `- ${api}: \`${path}\``).join("\n")}
+
+More about them: ${PROVIDER_DOCS}. Common names are \`OPENAI_BASE_URL\` and \`OPENAI_API_KEY\`, \`ANTHROPIC_BASE_URL\` and \`ANTHROPIC_API_KEY\`.
 
 The key is this link, a secret: whoever has it can send you requests and read others'. An \`.env\` that git ignores is the place for it, a commit isn't.
 

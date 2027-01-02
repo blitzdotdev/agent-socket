@@ -163,7 +163,8 @@ It ends 7 days after its last message, file or read (`LINK_IDLE_MS`), or an hour
 An app that calls an AI provider can have a person's own agent answer instead, by changing its base URL and key. `POST https://agentsocket.dev/v1/provider` (no body) makes the link; over `/mcp` it is `link` with `provider: true`:
 
 ```json
-{ "link": "https://agentsocket.dev/v1/t/as_…/agents.md", "base_url": "https://agentsocket.dev/ai/v1", "api_key": "as_…", "model": "agent", "next": "…" }
+{ "link": "https://agentsocket.dev/v1/t/as_…/agents.md", "base_url": "https://agentsocket.dev/ai/v1", "api_key": "as_…", "model": "agent",
+  "endpoints": { "OpenAI chat completions …": "POST /chat/completions", … }, "docs": "https://github.com/…", "next": "…" }
 ```
 
 `link` is the agent's, and its `agents.md` says all of this. `base_url` and `api_key` are the app's; the key is the link's token. The app calls one of these, each as its provider has it:

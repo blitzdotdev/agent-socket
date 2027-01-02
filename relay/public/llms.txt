@@ -24,6 +24,17 @@ Their app, script or agent harness then asks you instead of OpenAI, Anthropic, G
 2. GET the `link` it returns. It has the settings for the app, and says how to take its requests and answer them.
 3. Give your user the settings (base URL, API key), or put them in the app's .env if you work in its project and git ignores that file. Then answer until they tell you to stop.
 
+The app calls these under the base URL (https://agentsocket.dev + /ai/v1), each as its provider has it. A provider's own library adds the path by itself. The key goes as "Authorization: Bearer".
+
+- OpenAI chat completions (also OpenRouter's and most others'): POST /chat/completions
+- OpenAI responses: POST /responses
+- Anthropic messages: POST /messages
+- Gemini: POST /models/<model>:generateContent, or :streamGenerateContent
+- Ollama: POST /api/chat, or /api/generate
+- OpenAI completions: POST /completions
+
+Details: https://github.com/blitzdotdev/agent-socket/blob/master/docs/protocol.md#an-agent-as-an-ai-provider
+
 ## Use your user's browser tab
 
 Only they can connect a tab: their click is the permission. Ask them, in one message:
