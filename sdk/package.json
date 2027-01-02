@@ -27,6 +27,11 @@
       "types": "./dist/mcp-app.d.ts",
       "import": "./dist/mcp-app.js",
       "default": "./dist/mcp-app.js"
+    },
+    "./provider": {
+      "types": "./dist/provider.d.ts",
+      "import": "./dist/provider.js",
+      "default": "./dist/provider.js"
     }
   },
   "files": [
@@ -36,12 +41,13 @@
   ],
   "scripts": {
     "build": "tsc && node scripts/build-runtime.mjs",
-    "check": "tsc --noEmit",
+    "check": "tsc --noEmit && tsc --noEmit -p test/types",
     "watch": "tsc --watch",
     "test": "npm run build && node --test \"test/*.test.mjs\"",
     "prepublishOnly": "npm run build"
   },
   "devDependencies": {
+    "ai": "^7.1.23",
     "esbuild": "^0.27.3",
     "typescript": "^5.5.0"
   }
