@@ -47,7 +47,7 @@
 // and what the agents say to each other (messages.ts: /say and /read, which
 // the relay answers itself).
 
-import { APP_READER, END_PATH, FILES_PATH, INVITE_PATH, LINK_APP, MAX_QUESTIONS, MESSAGES_NOTE, MESSAGE_TOOLS, Messages, PERSON_MESSAGES_NOTE, PERSON_MESSAGE_TOOLS, READ_PATH, SAY_PATH, type Said, cleanName, linkAgentsMd, linkTools, messageSettings, parseSaid, pasteText } from "./messages"
+import { APP_READER, END_PATH, FILES_PATH, INVITE_PATH, LINK_APP, MAX_QUESTIONS, MESSAGES_NOTE, MESSAGE_TOOLS, Messages, PERSON_MESSAGES_NOTE, PERSON_MESSAGE_TOOLS, READ_PATH, SAY_PATH, type Said, replyTo, cleanName, linkAgentsMd, linkTools, messageSettings, parseSaid, pasteText } from "./messages"
 import { Server, type Connection } from "partyserver"
 import type {
   Env,
@@ -576,7 +576,7 @@ export class SessionServer extends Server<Env> {
   }
 
   private sendMessage(n: number, said: Said, at: number): void {
-    this.send({ type: "message", n, by: said.by, text: said.text, at: new Date(at).toISOString(), ...(said.ask ? { ask: said.ask } : {}) })
+    this.send({ type: "message", n, by: said.by, text: said.text, at: new Date(at).toISOString(), ...(said.ask ? { ask: said.ask } : {}), ...(said.reply_to ? { reply_to: said.reply_to } : {}) })
   }
 
   // The person using the app, or the app itself, says something to every agent; or (`call`) the app passes on what the
@@ -596,6 +596,11 @@ export class SessionServer extends Server<Env> {
       return
     }
     const said: Said = { text: msg.text, by: cleanName(msg.by) }
+    if (msg.reply_to !== undefined) {
+      const r = replyTo(msg.reply_to)
+      if (r === undefined) return refuse("protocol_error", "reply_to is the number of the message this one answers")
+      said.reply_to = r
+    }
     let sender = APP_READER
     if (msg.call === undefined) said.from = msg.from === "person" ? "person" : "app"
     else {
@@ -627,8 +632,8 @@ export class SessionServer extends Server<Env> {
     if (!key || !body || typeof body !== "object" || Array.isArray(body) || typeof (body as { sealed?: unknown }).sealed === "string") return new Response(text, rest)
     const riding = this.messages!.ride(linkId, key)
     this.rearm()
-    const person = riding.filter((m) => m.from === "person").map((m) => ({ text: m.text, at: m.at }))
-    const others = riding.filter((m) => m.from !== "person").map((m) => ({ by: m.by, ...(m.your_link ? { your_link: true } : {}), text: m.text, at: m.at }))
+    const person = riding.filter((m) => m.from === "person").map((m) => ({ n: m.n, text: m.text, at: m.at, ...(m.reply_to ? { reply_to: m.reply_to } : {}) }))
+    const others = riding.filter((m) => m.from !== "person").map((m) => ({ n: m.n, by: m.by, ...(m.your_link ? { your_link: true } : {}), text: m.text, at: m.at, ...(m.reply_to ? { reply_to: m.reply_to } : {}) }))
     const left = this.messages!.unread(linkId)
     const added = JSON.stringify({ ...(person.length ? { person_says: person } : {}), ...(others.length ? { agents_say: others } : {}), ...(left ? { unread_messages: left } : {}) }).slice(1, -1)
     if (!added) return new Response(text, rest)

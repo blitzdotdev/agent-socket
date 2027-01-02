@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Relay, SDK**: a message can be a reply: `reply_to`, the number of the message it answers, in `/say` (JSON), in the app's `say` frame and `session.say(text, {reply_to})`, and on every message read (`/read`, the app's `message`, `onMessage`). The person's answer to a question is said with the question's number, so every agent on the session sees it and what it answers. Messages riding on replies (`person_says`, `agents_say`) now have their number `n`. The text for agents on a session with a person says: keep waiting for the person's messages while you work, read `person_says` in every reply, and a message may ride again for about a minute (same `n`). Additive: nothing that worked changes.
+- **Privacy policy**: the iPhone and iPad app's next build: past sessions kept on the device, photo and file pickers, and the microphone (recording and on-device speech to text).
 - **Website**: the "Watch it" video (a script driving Fig 1, slowed) is gone, with its recorder `relay/landing/record.mjs`: the product video in "Use your browser tab" shows the real thing, and Fig 1 is live on the page.
 - **Extension, Connect on a slow network** (Palash, 2027-01-01):
   - Connect pressed while the tab is still loading locks the session to the page being loaded too (Chrome's `pendingUrl`). Before, the popup showed "AI paused" with "Allow <site>" as soon as the page arrived (a tab going to another site was locked to the old one; a new tab loading its first page, to nothing), and only Disconnect and Connect again fixed it.
