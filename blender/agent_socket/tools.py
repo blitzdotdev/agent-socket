@@ -304,7 +304,7 @@ class Image:
                 with open(jpg, "rb") as f:
                     data = base64.b64encode(f.read()).decode("ascii")
                 url = "data:image/jpeg;base64," + data
-                last = {"image": url, "width": w, "height": h, "format": "jpeg", **self.extra}
+                last = {"data_url": url, "width": w, "height": h, "format": "jpeg", **self.extra}
                 if len(url) + 400 <= limit:
                     return last
                 if quality > 60:
@@ -322,14 +322,14 @@ def _max_size(v, default):
     if v is None:
         return default
     if not isinstance(v, int) or isinstance(v, bool) or not 64 <= v <= 4096:
-        raise ToolError(400, "bad_request", "max_size must be an integer from 64 to 4096")
+        raise ToolError(400, "bad_input", "max_size must be an integer from 64 to 4096")
     return v
 
 
 def screenshot(area, max_size):
     max_size = _max_size(max_size, 1280)
     if area not in (None, "viewport", "window"):
-        raise ToolError(400, "bad_request", 'area must be "viewport" or "window"')
+        raise ToolError(400, "bad_input", 'area must be "viewport" or "window"')
     if bpy.app.background or not _windows():
         raise ToolError(409, "no_window", "Blender is running without a window (background mode), so there is nothing to screenshot. POST /render with kind \"final\" still works.")
     png = _tmp(".png")
@@ -390,7 +390,7 @@ def _save_render_result(png):
 
 def render(kind, max_size):
     if kind not in ("viewport", "final"):
-        raise ToolError(400, "bad_request", 'kind must be "viewport" or "final"')
+        raise ToolError(400, "bad_input", 'kind must be "viewport" or "final"')
     sc = bpy.context.scene
     r = sc.render
     max_size = _max_size(max_size, 1024 if kind == "viewport" else 512)
