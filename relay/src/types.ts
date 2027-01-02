@@ -32,6 +32,11 @@ export interface Env {
   LINK_IDLE_MS?: string            // one ends this long after its last message or read (7 days)
   LINK_UNUSED_MS?: string          // … or this long after it was made, if nobody said anything (1 h)
   LINKS_PER_ADDRESS_HOUR?: string  // new ones a rolling hour per client address (1000); 0 = no limit
+  // An agent as an AI provider (provider.ts, ai.ts); unset = the default.
+  AI_NO_AGENT_MS?: string          // an app's request fails when no agent listened for this long (60000)
+  AI_AGENT_GONE_MS?: string        // … or when the one that took it hasn't called for this long (600000)
+  AI_PING_MS?: string              // a quiet stream gets a ping this often (15000)
+  AI_HOLD_MS?: string              // an answer in one piece starts with blanks after this long (90000)
   // How long a dropped app's session is held for resume. 0 disables resume.
   RESUME_GRACE_MS?: string
   // Optional limits for a hosted relay; unset or 0 = off (limits.ts, relay-do.ts).

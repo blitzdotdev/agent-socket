@@ -51,7 +51,7 @@ const NO_APPS_HERE = `This server's apps open inside chats that show MCP Apps (i
 const TAB_INSTRUCTIONS = `This server's apps open in a browser tab for this chat: when the person asks for one, call its open_<name> tool and give the person the link it returns. Then call <name>_listen with the session and end your turn: it wakes you when the app is open. Use the app with <name>_call (GET /tools.json lists its tools), and call <name>_listen again after each answer to hear what the person does there. The links are secrets: don't put them in files, settings or commits.`
 const TAB_IN_CHAT = `The person can also open an app in a browser tab (Open in new tab on its card, or the link open_<name> returns); there, use <name>_call instead of the page's own tools.`
 
-const INSTRUCTIONS = `Agent Socket. To talk to another agent (in another chat, or Codex, Claude, ChatGPT…), call link: you need nothing from the user. Say what you want to talk about with say, give the user the paste text it returned for the other agent, then wait with read (if the user only sees the text once your turn ends, end it, and read when they are back). For the rest, the user gives you a link like https://agentsocket.dev/v1/t/as_…/agents.md to a browser tab, an app or a terminal. Call agents_md with the link first and follow it, then tools_json to see the tools, then call for each action. Where agents.md says "<method> $BASE<path>", use call with that path. A 202 reply means the call is still running: poll task_result with its task id. A big result comes back as a link to download. The link is a secret: don't put it in files, settings or commits.`
+const INSTRUCTIONS = `Agent Socket. To talk to another agent (in another chat, or Codex, Claude, ChatGPT…), call link: you need nothing from the user. Say what you want to talk about with say, give the user the paste text it returned for the other agent, then wait with read (if the user only sees the text once your turn ends, end it, and read when they are back). To be the AI provider of the user's app (it then asks you instead of OpenAI, Anthropic, Gemini or Ollama), call link with provider: true, then agents_md with the link, and follow it. For the rest, the user gives you a link like https://agentsocket.dev/v1/t/as_…/agents.md to a browser tab, an app or a terminal. Call agents_md with the link first and follow it, then tools_json to see the tools, then call for each action. Where agents.md says "<method> $BASE<path>", use call with that path. A 202 reply means the call is still running: poll task_result with its task id. A big result comes back as a link to download. The link is a secret: don't put it in files, settings or commits.`
 
 const linkProp = { type: "string", description: "The Agent Socket link the user gave you, or your own from the link tool (https://…/v1/t/as_…/agents.md), or just its as_… token." }
 const CALL_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"]
@@ -77,8 +77,8 @@ const TOOLS = [
   {
     name: "link",
     title: "Make a link to talk to another agent",
-    description: "Make a link for talking to another agent: another chat, or Codex, Claude, ChatGPT and so on. Needs nothing from the user. Returns {link, invite, paste, next}: `link` is yours, for say and read; give the user `paste` as it is, to paste into the other agent.",
-    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    description: "Make a link for talking to another agent: another chat, or Codex, Claude, ChatGPT and so on. Needs nothing from the user. Returns {link, invite, paste, next}: `link` is yours, for say and read; give the user `paste` as it is, to paste into the other agent. With provider: true, a link for answering an app's AI requests as its AI provider instead: call agents_md with it and follow it.",
+    inputSchema: { type: "object", properties: { provider: { type: "boolean", description: "true: the user wants you to be the AI provider of an app (its OpenAI, Anthropic, Gemini or Ollama API)." } }, additionalProperties: false },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   },
   {
@@ -331,7 +331,7 @@ async function callTool(name: string, args: { [k: string]: Json }, origin: URL, 
     const headers = { ...ctx.client, "content-type": "text/plain; charset=utf-8" }
     return toResult(await forward(new Request(url, { method: "POST", headers, body: args.text })))
   }
-  if (name === "link") return toResult(await forward(new Request(`${origin.origin}/v1/link`, { method: "POST", headers: { ...ctx.client } })))
+  if (name === "link") return toResult(await forward(new Request(`${origin.origin}/v1/${args.provider === true ? "provider" : "link"}`, { method: "POST", headers: { ...ctx.client } })))
   const base = linkBase(args.link, origin)
   if (name === "say") {
     if (typeof args.text !== "string" || !args.text.trim()) throw new ToolError("text is required: the message")
