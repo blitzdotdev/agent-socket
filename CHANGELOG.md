@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Website**: the "Watch it" video (a script driving Fig 1, slowed) is gone, with its recorder `relay/landing/record.mjs`: the product video in "Use your browser tab" shows the real thing, and Fig 1 is live on the page.
 - **Extension, Connect on a slow network** (Palash, 2027-01-01):
   - Connect pressed while the tab is still loading locks the session to the page being loaded too (Chrome's `pendingUrl`). Before, the popup showed "AI paused" with "Allow <site>" as soon as the page arrived (a tab going to another site was locked to the old one; a new tab loading its first page, to nothing), and only Disconnect and Connect again fixed it.
   - While the tab is loading another allowed site, the popup doesn't show "AI paused" for it, and the AI's calls answer `409 page_loading` ("The tab is still loading <site>. Try again in a few seconds."): not "ask the user to allow" a page with no address yet, and nothing runs in the page on its way out (the tools may already be the new site's). The tools swap to the loading site's right away, so its registry answer isn't dropped (Codex, #102).
