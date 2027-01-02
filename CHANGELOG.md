@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Every link's agents.md** says where errors come from: an app sends its own 4xx and 5xx (the tab isn't in front, a wrong field). It said that a 4xx is always Agent Socket's, so an agent could take one for a broken link. Also new: after a 5xx or no answer, check before calling again.
 - **Website**: the "Watch it" video (a script driving Fig 1, slowed) is gone, with its recorder `relay/landing/record.mjs`: the product video in "Use your browser tab" shows the real thing, and Fig 1 is live on the page.
 - **Extension, Connect on a slow network** (Palash, 2027-01-01):
   - Connect pressed while the tab is still loading locks the session to the page being loaded too (Chrome's `pendingUrl`). Before, the popup showed "AI paused" with "Allow <site>" as soon as the page arrived (a tab going to another site was locked to the old one; a new tab loading its first page, to nothing), and only Disconnect and Connect again fixed it.
