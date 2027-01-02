@@ -209,7 +209,6 @@ for await (const text of result.textStream) show(text)
 - A call waits until the agent answers, also while no agent is connected. Pass an `abortSignal` to stop waiting.
 - The app holds the connection, so it runs in a page or a process that stays up, not in a function that ends with each request.
 - Token counts are `undefined`: the agent doesn't report them. A request can be up to 4 MiB with its images.
-- The AI provider's terms apply to the person's account: some don't let an app use a person's subscription this way. Their own API key or a local model avoids the question.
 
 ### Without the AI SDK
 
