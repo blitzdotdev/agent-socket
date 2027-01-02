@@ -164,7 +164,7 @@ An app that calls an AI provider can have a person's own agent answer instead, b
 
 ```json
 { "link": "https://agentsocket.dev/v1/t/as_…/agents.md", "base_url": "https://agentsocket.dev/ai/v1", "api_key": "as_…", "model": "agent",
-  "endpoints": { "OpenAI chat completions …": "POST /chat/completions", … }, "docs": "https://github.com/…", "next": "…" }
+  "endpoints": { "OpenAI chat completions …": "POST /chat/completions", … }, "docs": "https://github.com/…", "paste": "Answer my app's AI requests through this link …", "next": "…" }
 ```
 
 `link` is the agent's, and its `agents.md` says all of this. `base_url` and `api_key` are the app's; the key is the link's token. The app calls one of these, each as its provider has it:
@@ -177,6 +177,7 @@ An app that calls an AI provider can have a person's own agent answer instead, b
 | `POST /models/<model>:generateContent`, `:streamGenerateContent` | Gemini |
 | `POST /api/chat`, `/api/generate` | Ollama |
 | `POST /completions` | OpenAI completions |
+| `GET /agent` | `{"connected"}`: whether an agent is there, waiting for a request or working on one. `DELETE` ends the link |
 | `GET /models`, `/api/tags` | One model, `agent`; any other name works too |
 
 The version in the path (`/v1`, `/v1beta`) may be missing or there twice, so the one base URL fits clients that add it and clients that don't. The key comes as `Authorization: Bearer`, `x-api-key`, `x-goog-api-key` or `?key=`.
@@ -186,6 +187,24 @@ The agent has three tools, the same for every API:
 - **`POST $BASE/next`** waits up to `MESSAGE_WAIT_MS` (or `wait_s`) for a request and answers `{id, stream, format, model, request, unanswered}`. `request` is the body as the app sent it, without `stream`, which stands beside it; `format` is `openai-chat`, `openai-responses`, `anthropic-messages`, `gemini`, `ollama-chat`, `ollama-generate` or `openai-completions`. `{"id": null}`: none came. `unanswered` lists requests handed out over a minute ago with nothing answered since (each at most once a minute); `{"id"}` reads one again.
 - **`POST $BASE/answer`** `{id, text}` answers it, and the relay puts that in the app's format. To stream, several calls with `"done": false` and a last one without. `{id, tool_calls: [{name, arguments}]}` calls the app's tools; OpenAI's own form of a call works too. `{id, error}` fails the app's call with `502`. It returns `{received, done}`. `400 bad_input` names what is wrong (a tool the app doesn't have, text around a JSON answer) and the request stays open; `409 request_closed`: it was answered already, or the app is gone.
 - **`POST $BASE/end`** ends the link, and the key with it.
+
+**An app whose users bring their own AI** makes the link itself, also from a web page, and shows its user `paste` for their agent. A "Connect your AI" button, with no library:
+
+```js
+const link = await (await fetch("https://agentsocket.dev/v1/provider", { method: "POST" })).json()
+const ai = (path, init) => fetch(link.base_url + path, { ...init, headers: { authorization: `Bearer ${link.api_key}` } })
+
+showToUser(link.paste)
+while (!(await (await ai("/agent")).json()).connected) await new Promise((r) => setTimeout(r, 2000))
+
+const messages = [{ role: "user", content: "Hello" }]
+const reply = await (await ai("/chat/completions", { method: "POST", body: JSON.stringify({ messages }) })).json()
+show(reply.choices[0].message.content)
+
+await ai("/agent", { method: "DELETE" })   // Disconnect
+```
+
+Keep `link` (in `sessionStorage`, say) and a reload doesn't need a new one.
 
 What the app should know:
 

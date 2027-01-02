@@ -741,6 +741,11 @@ export class SessionServer extends Server<Env> {
   // A provider link's own tools (provider.ts), and the apps' requests from the worker (ai.ts). Null: another path.
   private handleProvider(req: Request, userPath: string, body: string): Response | null {
     if (userPath !== AI_PATH && userPath !== NEXT_PATH && userPath !== ANSWER_PATH) return null
+    if (userPath === AI_PATH && req.method === "GET") return this.provider.status()
+    if (userPath === AI_PATH && req.method === "DELETE") {
+      this.endSession()
+      return Response.json({ ok: true, ended: true })
+    }
     if (req.method !== "POST") return errorResponse("not_found", `use POST ${userPath}`, 405, { allow: "POST" })
     this.keepLink(!this.meta!.link!.used)
     if (userPath === AI_PATH) return this.provider.take(body)

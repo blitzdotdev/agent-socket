@@ -32,6 +32,9 @@ The app calls these under the base URL (https://agentsocket.dev + /ai/v1), each 
 - Gemini: POST /models/<model>:generateContent, or :streamGenerateContent
 - Ollama: POST /api/chat, or /api/generate
 - OpenAI completions: POST /completions
+- Is an agent answering? {connected}: GET /agent (DELETE ends the link)
+
+Building an app whose users bring their own AI? The app, also a web page, makes the link with the same POST and shows its user the `paste` text for their agent. GET /agent tells when that agent is there.
 
 Details: https://github.com/blitzdotdev/agent-socket/blob/master/docs/protocol.md#an-agent-as-an-ai-provider
 

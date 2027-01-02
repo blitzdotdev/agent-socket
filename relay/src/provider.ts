@@ -26,10 +26,13 @@ export const providerSettings = (env: Env) => ({
 
 /** A request handed out this long ago, with nothing answered since, is listed in /next's `unanswered`. */
 const QUIET_MS = 60_000
+/** An agent that called this lately is there, also between two calls. */
+const HERE_MS = 15_000
 /** Apps' requests open at once on one link. */
 const MAX_OPEN = 100
 
-/** Worker → session object, under the link: an app's request, as AiOpen; answers a stream of AiEvent lines. */
+/** Worker → session object, under the link: an app's request, as AiOpen; answers a stream of AiEvent lines.
+ *  GET: whether an agent is there; DELETE: end the link. */
 export const AI_PATH = "/_as_ai"
 export const NEXT_PATH = "/next"
 export const ANSWER_PATH = "/answer"
@@ -65,6 +68,11 @@ export class Provider {
   /** Something for a waiting /next. */
   hasNext(): boolean {
     return [...this.open.values()].some((r) => !r.touched)
+  }
+
+  /** For the app: is an agent there? Waiting for a request, working on one, or just between the two. */
+  status(): Response {
+    return json({ connected: this.listening() || Date.now() - this.seen < HERE_MS || [...this.open.values()].some((r) => r.touched) })
   }
 
   /** An app's request. */
@@ -247,10 +255,11 @@ export const appSettings = (origin: string, token: string) => ({
   model: "agent",
   endpoints: ENDPOINTS,
   docs: PROVIDER_DOCS,
+  paste: providerPaste(`${origin}/v1/t/${token}/agents.md`),
 })
 
 /** For another agent to take over, or for the person to paste. */
-export const providerPaste = (link: string) => `Answer my apps' AI requests through this link (curl or agentsocket.dev MCP) ${link}`
+export const providerPaste = (link: string) => `Answer my app's AI requests through this link (curl or agentsocket.dev MCP) ${link}`
 
 export function providerAgentsMd(base: string, origin: string, token: string): string {
   return `# You are an AI provider

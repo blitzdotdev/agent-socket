@@ -7,10 +7,12 @@
 //   - the request reaches the agent as the app sent it; two at once; a wrong answer → 400, a finished request → 409;
 //   - nobody answering → 503 in the API's form; an agent gone with a request → 504; an app that stops a stream → 409 for the agent;
 //   - a slow answer: pings in every stream, blanks before one in one piece; the clients take both;
+//   - a web page makes a link, hears when an agent is there, asks, and ends it (docs/protocol.md's own code);
 //   - models, CORS, other paths, a messages link as a key; over /mcp alone; /end ends the key;
 //   - requests are never in storage.
 
 import { execFile } from "node:child_process"
+import { readFileSync } from "node:fs"
 import { promisify } from "node:util"
 import OpenAI from "openai"
 import Anthropic from "@anthropic-ai/sdk"
@@ -136,7 +138,7 @@ export default async function () {
   const relay = await bootRelay({ vars: { DEBUG: "1", MESSAGE_WAIT_MS: "3000", AI_NO_AGENT_MS: "1500", AI_AGENT_GONE_MS: "7000", AI_PING_MS: "300", AI_HOLD_MS: "2500" } })
   RELAY = relay.url
   try {
-    await Promise.all([asWritten(a), ...Object.entries(APIS).map(([name, api]) => one(a, name, api)), requests(a), nobody(a), edges(a), mcp(a)])
+    await Promise.all([asWritten(a), ...Object.entries(APIS).map(([name, api]) => one(a, name, api)), requests(a), page(a), nobody(a), edges(a), mcp(a)])
   } finally { await relay.stop() }
 }
 
@@ -145,7 +147,7 @@ async function asWritten(a) {
   a.equal([p.api_key, p.base_url, p.link], [p.link.match(/as_[^/]+/)[0], `${RELAY}/ai/v1`, `${RELAY}/v1/t/${p.api_key}/agents.md`], "POST /v1/provider → link, key, base URL")
   const md = await (await fetch(p.link)).text()
   a.ok(md.startsWith("# You are an AI provider") && md.includes(p.api_key) && md.includes(`${RELAY}/ai/v1`), "agents.md: the app's settings and how to answer")
-  const called = Object.values(p.endpoints).flatMap((e) => e.match(/[/:][\w/<>:]+/g)).map((e) => e.startsWith(":") ? `/models/x${e}` : e.replace("<model>", "x"))
+  const called = Object.values(p.endpoints).filter((e) => e.startsWith("POST")).flatMap((e) => e.match(/[/:][\w/<>:]+/g)).map((e) => e.startsWith(":") ? `/models/x${e}` : e.replace("<model>", "x"))
   a.equal(called.length, 8, "the reply lists the endpoints")
   for (const path of called) {
     a.ok(md.includes(path.replace("/models/x", "")), `agents.md has ${path}`)
@@ -270,6 +272,38 @@ async function requests(a) {
   await stopped
   await until(async () => (await p.answer(s.id, { text: "x", done: false })).status === 409, "the app went away: the agent hears 409", 5000)
   a.pass("the app went away → 409 for the agent")
+}
+
+async function page(a) {
+  const docs = readFileSync(new URL("../../docs/protocol.md", import.meta.url), "utf8")
+  const code = docs.match(/with no library:\n\n```js\n([\s\S]*?)```/)[1].replace("https://agentsocket.dev", RELAY)
+  // As from a page on another site: the headers a browser adds, and only replies that it would let the page read.
+  const browser = async (url, init = {}) => {
+    const r = await fetch(url, { ...init, headers: { ...init.headers, origin: "https://app.example", "sec-fetch-site": "cross-site" } })
+    a.equal(r.headers.get("access-control-allow-origin"), "*", `a page may read ${init.method ?? "GET"} ${new URL(url).pathname}`)
+    return r
+  }
+  let paste, shown
+  const ran = new (Object.getPrototypeOf(async () => {}).constructor)("fetch", "showToUser", "show", code)(browser, (t) => { paste = t }, (t) => { shown = t })
+  await until(() => paste, "the page shows the text for the agent")
+  const base = paste.match(/http\S+(?=\/agents\.md$)/)[0], key = base.split("/").pop()
+  a.ok(paste.startsWith("Answer my app's AI requests through this link (curl or agentsocket.dev MCP) http"), "the usual copy line", { paste })
+  const connected = async () => (await fetch(`${RELAY}/ai/v1/agent`, { headers: { authorization: `Bearer ${key}` } })).json()
+  a.equal(await connected(), { connected: false }, "no agent yet")
+  const post = async (path, body) => (await fetch(base + path, { method: "POST", body: JSON.stringify(body) })).json()
+  const waiting = post("/next", {})
+  await until(async () => (await connected()).connected, "connected while the agent waits", 3000)
+  let r = await waiting
+  while (!r.id) r = await post("/next", {})
+  a.equal(await connected(), { connected: true }, "and while it works")
+  await post("/answer", { id: r.id, text: "Hi!" })
+  await ran
+  a.equal(shown, "Hi!", "the code in the docs works as written")
+  a.equal((await fetch(`${base}/agents.md`)).status, 503, "DELETE /agent ended the link")
+  a.equal((await fetch(`${RELAY}/ai/v1/agent`, { headers: { authorization: `Bearer ${key}` } })).status, 401, "…and the key")
+  const pre = await fetch(`${RELAY}/v1/provider`, { method: "OPTIONS", headers: { origin: "https://app.example", "access-control-request-method": "POST" } })
+  a.equal([pre.status, pre.headers.get("access-control-allow-origin")], [204, "*"], "preflight for /v1/provider")
+  a.equal((await fetch(`${RELAY}/v1/link`, { method: "POST", headers: { "sec-fetch-site": "cross-site" } })).status, 403, "a messages link still can't be made from a page")
 }
 
 async function nobody(a) {

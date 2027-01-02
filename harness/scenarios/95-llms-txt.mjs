@@ -31,7 +31,7 @@ export default async function () {
   a.ok((await (await fetch(provider.link)).text()).includes(provider.api_key), "the command for a provider link, whose agents.md has the app's settings")
 
   const listed = Object.entries(provider.endpoints).map(([api, path]) => `- ${api}: ${path}`)
-  a.ok(listed.length === 6 && listed.every((l) => txt.includes(`${l}\n`)) && txt.includes(provider.docs), "the same endpoints and docs as the command's reply", { listed })
+  a.ok(listed.length === 7 && listed.every((l) => txt.includes(`${l}\n`)) && txt.includes(provider.docs), "the same endpoints and docs as the command's reply", { listed })
 
   const own = [...new Set([...txt.matchAll(/https:\/\/agentsocket\.dev(\/[^\s"]*)/g)].map((m) => m[1]))].filter((p) => !p.includes("as_..."))
   a.ok(own.length >= 4, "it links to the site", { own })

@@ -17,7 +17,7 @@
 //   POST /v1/link                             → a new link with no app, for agents to talk to each other (messages.ts):
 //                                                {link, invite, paste, next}
 //   POST /v1/provider                         → a new link for an agent that answers apps' AI requests (provider.ts):
-//                                                {link, base_url, api_key, model, endpoints, docs, next}
+//                                                {link, base_url, api_key, model, endpoints, docs, paste, next}
 //   *    /ai/…                                → the APIs of the common AI providers, answered by that agent (ai.ts)
 //   POST /v1/feedback                         → agent feedback about Agent Socket (feedback.ts; under a link: $BASE/_as_feedback)
 //   POST /mcp                                 → the same agent surface as MCP tools (mcp.ts), forwarded to /v1/t/…;
@@ -271,9 +271,22 @@ async function countFile(req: Request, env: Env, bytes: number): Promise<Respons
 // POST /v1/link and /v1/provider: a session with no app, counted against the address, then relay-wide, apart from apps' sessions. The
 // address cap is high: the agents of one AI company's cloud share a few addresses.
 async function newLink(req: Request, env: Env, origin: string, provider: boolean): Promise<Response> {
-  if (req.method !== "POST") return errorResponse("not_found", provider ? "use POST /v1/provider: it makes a link for answering an app's AI requests" : "use POST /v1/link: it makes a link for talking to another agent", 405, { allow: "POST" })
+  // A web page may make a provider link, for a visitor who brings their own agent: it gives access to nothing but that
+  // page's own requests, unlike what a link for agents may come to hold.
+  if (provider) {
+    const cors = { "access-control-allow-origin": "*" }
+    if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: { ...cors, "access-control-allow-methods": "POST", "access-control-allow-headers": "content-type", "access-control-max-age": "86400" } })
+    const res = await makeLink(req, env, origin, true)
+    res.headers.set("access-control-allow-origin", "*")
+    return res
+  }
   const sfs = req.headers.get("sec-fetch-site")
-  if (sfs && sfs !== "none") return errorResponse("csrf_denied", "links can't be made from a web page", 403)
+  if (req.method === "POST" && sfs && sfs !== "none") return errorResponse("csrf_denied", "links can't be made from a web page", 403)
+  return makeLink(req, env, origin, false)
+}
+
+async function makeLink(req: Request, env: Env, origin: string, provider: boolean): Promise<Response> {
+  if (req.method !== "POST") return errorResponse("not_found", provider ? "use POST /v1/provider: it makes a link for answering an app's AI requests" : "use POST /v1/link: it makes a link for talking to another agent", 405, { allow: "POST" })
   const cap = messageSettings(env).linksPerAddressHour
   const global = globalLimits(env)
   let refused: Response | null = null
@@ -295,7 +308,7 @@ async function newLink(req: Request, env: Env, origin: string, provider: boolean
     const t = await res.json() as { link: string; invite: string }
     const at = (token: string) => `${origin}/v1/t/${token}/agents.md`
     if (provider) {
-      return Response.json({ link: at(t.link), ...appSettings(origin, t.link), next: "`link` is yours: GET it and follow it. The rest is for your user's app. agents.md says how you take its requests and answer them." },
+      return Response.json({ link: at(t.link), ...appSettings(origin, t.link), next: "If you are the agent that will answer: GET `link` and follow it. It says how you take the app's requests; the rest is for the app. If you are the app: give the person `paste`, for their agent." },
         { headers: { "cache-control": "no-store", "x-content-type-options": "nosniff" } })
     }
     const invite = at(t.invite)

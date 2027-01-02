@@ -3,6 +3,7 @@
 // link's session (provider.ts), where the agent takes and answers it, and the answer goes back in the app's format.
 //
 //   POST /ai/v1/chat/completions, /ai/v1/messages, …     see ai-formats.ts; with or without the version
+//   GET  /ai/v1/agent                                     is an agent there? {connected}; DELETE ends the link
 //   GET  /ai/v1/models, /ai/v1beta/models, /ai/api/tags   one model, "agent": any other name works too
 //
 // Web pages may call it, unlike a link's tools: the key travels in a header, so no page can use it without having it.
@@ -24,19 +25,27 @@ export async function handleAi(req: Request, env: Env): Promise<Response> {
   // base URL does for all of them.
   const [, version = "", path = ""] = url.pathname.match(/^\/ai((?:\/v1(?:beta|alpha)?(?=\/))*)(\/.*)$/) ?? []
   if (req.method === "OPTIONS") {
-    return new Response(null, { status: 204, headers: { ...CORS, "access-control-allow-methods": "GET, POST", "access-control-allow-headers": req.headers.get("access-control-request-headers") ?? "*", "access-control-max-age": "86400" } })
+    return new Response(null, { status: 204, headers: { ...CORS, "access-control-allow-methods": "GET, POST, DELETE", "access-control-allow-headers": req.headers.get("access-control-request-headers") ?? "*", "access-control-max-age": "86400" } })
   }
   const models = req.method === "GET" ? modelsAt(path, /beta|alpha/.test(version)) : null
   if (models) return Response.json(models, { headers: CORS })
 
   const g = path.match(/^\/models\/([^/:]+):(generateContent|streamGenerateContent)$/)
-  const format = g ? GEMINI : Object.hasOwn(AI_FORMATS, path) ? AI_FORMATS[path]! : null
+  const agent = path === "/agent" && (req.method === "GET" || req.method === "DELETE")
+  const format = g ? GEMINI : agent ? AI_FORMATS["/chat/completions"]! : Object.hasOwn(AI_FORMATS, path) ? AI_FORMATS[path]! : null
   if (!format) return failed(AI_FORMATS["/chat/completions"]!, { status: 404, code: "not_found", message: `Nothing at ${req.method} ${url.pathname}. Under ${url.origin}/ai/v1 there are ${Object.keys(AI_FORMATS).join(", ")} and /models/<model>:generateContent.` })
-  if (req.method !== "POST") return failed(format, { status: 405, code: "not_found", message: "Use POST." })
+  if (!agent && req.method !== "POST") return failed(format, { status: 405, code: "not_found", message: "Use POST." })
 
   const key = (req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") || req.headers.get("x-api-key") || req.headers.get("x-goog-api-key") || url.searchParams.get("key") || "").trim()
   const parsed = parseAgentToken(key)
   if (!parsed) return failed(format, { status: 401, code: "token_invalid", message: `The API key must be the as_… key of a provider link. Your agent makes one: ask it to be your AI provider with Agent Socket (${url.origin}).` })
+
+  const session = env.RELAY.get(env.RELAY.idFromName(parsed.sessionId))
+  const inner = `${url.origin}/v1/t/${key}${AI_PATH}`
+  if (agent) {
+    const res = await session.fetch(new Request(inner, { method: req.method }))
+    return res.ok ? new Response(res.body, { headers: headers("application/json; charset=utf-8") }) : refused(format, res)
+  }
 
   const raw = req.body ? await readBodyCapped(req.body, MAX_AI_BODY_BYTES) : new ArrayBuffer(0)
   if (!raw) return failed(format, { status: 413, code: "body_too_large", message: `The request is over ${MAX_AI_BODY_BYTES / 1024 / 1024} MiB. Send less, or smaller images.` })
@@ -56,14 +65,8 @@ export async function handleAi(req: Request, env: Env): Promise<Response> {
   // How the app wants its reply is the relay's business; passed on to another API it would change that one's reply.
   const { stream: _s, stream_options: _o, ...request } = body
   const open: AiOpen = { format: format.name, model, stream, ...read, request }
-  const session = env.RELAY.get(env.RELAY.idFromName(parsed.sessionId))
-  const res = await session.fetch(new Request(`${url.origin}/v1/t/${key}${AI_PATH}`, { method: "POST", body: JSON.stringify(open) }))
-  if (!res.ok || !res.body) {
-    const e = (await res.json().catch(() => null) as { error?: { code: string; message: string } } | null)?.error
-    // A link that is gone is a wrong key, for an app.
-    const gone = e?.code === "app_offline"
-    return failed(format, { status: gone ? 401 : res.status, code: e?.code ?? "internal_error", message: gone ? "This key's link has ended. Ask your agent for a new one." : e?.message ?? "The relay failed." }, res.headers.get("retry-after"))
-  }
+  const res = await session.fetch(new Request(inner, { method: "POST", body: JSON.stringify(open) }))
+  if (!res.ok || !res.body) return refused(format, res)
   const events = new Events(res.body)
   return stream ? streamed(format, x, events, env) : whole(format, x, events, env)
 }
@@ -74,6 +77,14 @@ const headers = (type: string) => ({ ...CORS, "content-type": type, "cache-contr
 // get twice. Not for "too many requests", where waiting helps.
 function failed(format: AiFormat, e: AiError, retryAfter?: string | null): Response {
   return new Response(JSON.stringify(format.error(e)), { status: e.status, headers: { ...headers("application/json; charset=utf-8"), ...(e.status === 429 ? {} : { "x-should-retry": "false" }), ...(retryAfter ? { "retry-after": retryAfter } : {}) } })
+}
+
+// What the session refused, in the app's format.
+async function refused(format: AiFormat, res: Response): Promise<Response> {
+  const e = (await res.json().catch(() => null) as { error?: { code: string; message: string } } | null)?.error
+  // A link that is gone is a wrong key, for an app.
+  const gone = e?.code === "app_offline"
+  return failed(format, { status: gone ? 401 : res.status, code: e?.code ?? "internal_error", message: gone ? "This key's link has ended. Make a new one, or ask your agent for it." : e?.message ?? "The relay failed." }, res.headers.get("retry-after"))
 }
 
 const LOST: AiEvent = { error: { status: 502, code: "internal_error", message: "The relay lost this request. Send it again." } }

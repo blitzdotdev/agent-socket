@@ -328,4 +328,5 @@ export const ENDPOINTS = {
   "Gemini": "POST /models/<model>:generateContent, or :streamGenerateContent",
   "Ollama": "POST /api/chat, or /api/generate",
   "OpenAI completions": "POST /completions",
+  "Is an agent answering? {connected}": "GET /agent (DELETE ends the link)",
 }
