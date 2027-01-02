@@ -90,7 +90,7 @@ showToUser(ai.paste)   // they paste it into Claude Code, Codex or their own age
 const { textStream } = streamText({ model: ai.model, prompt: "Three days in Porto" })
 ```
 
-Their agent reads the link, waits for your app's requests and answers them, or passes them on to their Ollama or their own API key. Details: [sdk/README.md](sdk/README.md#your-users-agent-as-the-model-agent-socketsdkai-sdk); an example in one page: [examples/ai-sdk](examples/ai-sdk).
+Without the AI SDK, `await ai.chat({ messages, tools })` gives your own agent loop the assistant's message. Their agent reads the link, waits for your app's requests and answers them, or passes them on to their Ollama or their own API key. Details: [sdk/README.md](sdk/README.md#your-users-agent-as-the-model-agent-socketsdkai-sdk); an example in one page: [examples/ai-sdk](examples/ai-sdk).
 
 ## Open your app inside an AI chat (MCP Apps)
 

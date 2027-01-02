@@ -1,4 +1,5 @@
-// @agent-socket/sdk/ai-sdk: a model for the AI SDK (npm `ai`, version 7) whose answers come from the person's own agent.
+// @agent-socket/sdk/ai-sdk: a model whose answers come from the person's own agent, for the AI SDK (npm `ai`, version 7)
+// or, with chat(), for any code of your own.
 //
 // An ordinary Agent Socket app with two tools. The app's model calls wait in a queue; the agent takes them with
 // POST /next and answers with POST /answer, as often as it likes for one request (that is the stream). The agent can
@@ -97,6 +98,33 @@ const NO_USAGE: ModelUsage = {
   outputTokens: { total: undefined, text: undefined, reasoning: undefined },
 }
 
+// ── chat(): OpenAI chat-completions, in and out ─────────────────────────
+
+/** An OpenAI chat-completions body. `messages` is required; the other settings reach the agent as they are. */
+export interface ChatRequest {
+  messages: Array<{ role: string; [field: string]: unknown }>
+  tools?: Array<{ type: "function"; function: { name: string; description?: string; parameters?: unknown; strict?: boolean } }>
+  response_format?: { type: string; [field: string]: unknown }
+  [setting: string]: unknown
+}
+
+export interface ChatToolCall { id: string; type: "function"; function: { name: string; arguments: string } }
+
+/** The answer, as the message to add to `messages`. */
+export interface ChatMessage {
+  role: "assistant"
+  content: string | null
+  /** Calls to the request's `tools` for you to run; absent when there are none. */
+  tool_calls?: ChatToolCall[]
+  [field: string]: unknown
+}
+
+export interface ChatOptions {
+  /** Called with each piece of text as it comes. */
+  onText?: (piece: string) => void
+  signal?: AbortSignal
+}
+
 // ── connectModel ────────────────────────────────────────────────────────
 
 /** The options of `connect()`, but for the tools and agents.md, which are the model's. */
@@ -108,6 +136,11 @@ export interface ConnectModelOptions extends Omit<ConnectOptions, "tools" | "age
 export interface ConnectedModel {
   /** The model: `streamText({ model: ai.model, prompt })`. A call waits until the agent answers it, or its `abortSignal`. */
   readonly model: AgentLanguageModel
+  /**
+   * The same without the AI SDK: send an OpenAI chat-completions body, get the assistant's message. Waits until the agent
+   * answers, or `signal`; rejects when the agent says it can't.
+   */
+  chat(request: ChatRequest, options?: ChatOptions): Promise<ChatMessage>
   /** The text the person pastes into their agent: what to do, and the link. Changes when `onSessionChanged` fires. */
   readonly paste: string
   /** The link alone. */
@@ -119,7 +152,7 @@ export interface ConnectedModel {
   close(): void
 }
 
-/** Connect an app to the person's own agent and use that agent as an AI SDK model. */
+/** Connect an app to the person's own agent and use that agent as its model. */
 export async function connectModel(opts: ConnectModelOptions): Promise<ConnectedModel> {
   const { appName = opts.appId, onSessionChanged, ...rest } = opts
   const requests = new Requests()
@@ -145,6 +178,7 @@ export async function connectModel(opts: ConnectModelOptions): Promise<Connected
   }
   return {
     model: requests.model(),
+    chat: (request, options) => requests.chat(request, options),
     get link() { return link },
     get paste() { return `Answer ${appName}'s AI requests through this link (curl or agentsocket.dev MCP) ${link}` },
     ready: requests.ready,
@@ -298,7 +332,7 @@ class Requests {
       }
     }
     // Nothing of a one-piece answer has reached the app yet, so the agent can still correct it.
-    if (r.request.response_format && done && !r.text && !toolCalls.length && error === undefined && !isJson(text ?? "")) {
+    if (/^json/.test(String(r.request.response_format?.type)) && done && !r.text && !toolCalls.length && error === undefined && !isJson(text ?? "")) {
       return bad("`text` must be only JSON, with nothing around it: see the request's `response_format`.")
     }
 
@@ -321,12 +355,12 @@ class Requests {
 
   // ── The app's side ──
 
-  private open(options: ModelCallOptions, stream: boolean): ReadableStream<ModelStreamPart> {
-    const signal = options.abortSignal
+  private open(body: ChatRequest, stream: boolean, signal?: AbortSignal, warnings: ModelWarning[] = []): ReadableStream<ModelStreamPart> {
     signal?.throwIfAborted()
     if (this.closed) throw new Error("The link to the agent is closed.")
-    const { request, warnings } = toChat(options)
-    const bytes = new TextEncoder().encode(JSON.stringify(request)).byteLength
+    const json = JSON.stringify(body)
+    const request: ChatRequest = JSON.parse(json)  // what the app changes in its own later isn't in this one
+    const bytes = new TextEncoder().encode(json).byteLength
     if (bytes > MAX_REQUEST_BYTES) throw new Error(`The request is ${(bytes / 1024 / 1024).toFixed(1)} MiB; at most 4 MiB fits through Agent Socket. Send less, or smaller images.`)
 
     let drop: (reason?: unknown) => void
@@ -378,28 +412,56 @@ class Requests {
     for (const drop of [...this.drops]) drop(new Error("The link to the agent was closed."))
   }
 
+  async chat(body: ChatRequest, { onText, signal }: ChatOptions = {}): Promise<ChatMessage> {
+    if (!Array.isArray(body?.messages)) throw new TypeError("chat: `messages` must be an array")
+    // stream is the caller's word for onText; passed on to another API, it would change the form of the reply.
+    const { stream: _stream, stream_options: _options, ...request } = body
+    if (request.tools?.some((t) => typeof t?.function?.name !== "string")) throw new TypeError("chat: each of `tools` must be {type: \"function\", function: {name, description, parameters}}")
+    const { text, calls } = await this.read(this.open(request as ChatRequest, !!onText, signal), onText)
+    return {
+      role: "assistant",
+      content: text || (calls.length ? null : ""),
+      ...(calls.length ? { tool_calls: calls.map((c) => ({ id: c.toolCallId, type: "function" as const, function: { name: c.toolName, arguments: c.input } })) } : {}),
+    }
+  }
+
+  /** The whole answer. */
+  private async read(stream: ReadableStream<ModelStreamPart>, onText?: (piece: string) => void) {
+    let text = ""
+    let finishReason: ModelFinishReason = { unified: "stop", raw: undefined }
+    let warnings: ModelWarning[] = []
+    const calls: ModelToolCall[] = []
+    const reader = stream.getReader()
+    try {
+      for (;;) {
+        const { done, value: part } = await reader.read()
+        if (done) return { text, calls, finishReason, warnings }
+        if (part.type === "stream-start") warnings = part.warnings
+        else if (part.type === "text-delta") { text += part.delta; onText?.(part.delta) }
+        else if (part.type === "tool-call") calls.push(part)
+        else if (part.type === "finish") finishReason = part.finishReason
+        else if (part.type === "error") throw part.error
+      }
+    } catch (e) {
+      // onText threw: the request is no longer needed.
+      reader.cancel(e).catch(() => {})
+      throw e
+    }
+  }
+
   model(): AgentLanguageModel {
+    const open = (options: ModelCallOptions, stream: boolean) => {
+      const { request, warnings } = toChat(options)
+      return this.open(request, stream, options.abortSignal, warnings)
+    }
     return {
       specificationVersion: "v4",
       provider: "agent-socket",
       modelId: "agent",
       supportedUrls: {},
-      doStream: async (options) => ({ stream: this.open(options, true) }),
+      doStream: async (options) => ({ stream: open(options, true) }),
       doGenerate: async (options) => {
-        let text = ""
-        let finishReason: ModelFinishReason = { unified: "stop", raw: undefined }
-        let warnings: ModelWarning[] = []
-        const calls: ModelToolCall[] = []
-        const reader = this.open(options, false).getReader()
-        for (;;) {
-          const { done, value: part } = await reader.read()
-          if (done) break
-          if (part.type === "stream-start") warnings = part.warnings
-          else if (part.type === "text-delta") text += part.delta
-          else if (part.type === "tool-call") calls.push(part)
-          else if (part.type === "finish") finishReason = part.finishReason
-          else if (part.type === "error") throw part.error
-        }
+        const { text, calls, finishReason, warnings } = await this.read(open(options, false))
         return { content: [...(text ? [{ type: "text" as const, text }] : []), ...calls], finishReason, usage: NO_USAGE, warnings }
       },
     }
@@ -418,14 +480,7 @@ function isJson(text: string): boolean {
   try { JSON.parse(text); return true } catch { return false }
 }
 
-// ── The request, as an OpenAI chat-completions body ─────────────────────
-
-interface ChatRequest {
-  messages: Array<Record<string, unknown>>
-  tools?: Array<{ type: "function"; function: { name: string; description?: string; parameters: unknown; strict?: boolean } }>
-  response_format?: unknown
-  [setting: string]: unknown
-}
+// ── The AI SDK's request, as an OpenAI chat-completions body ────────────
 
 function toChat(o: ModelCallOptions): { request: ChatRequest; warnings: ModelWarning[] } {
   const warnings: ModelWarning[] = []
@@ -455,7 +510,7 @@ function toChat(o: ModelCallOptions): { request: ChatRequest; warnings: ModelWar
     }
   }
 
-  const messages = o.prompt.flatMap((m): Array<Record<string, unknown>> => {
+  const messages = o.prompt.flatMap((m): ChatRequest["messages"] => {
     if (typeof m.content === "string") return [{ role: m.role, content: m.content }]
     if (m.role === "tool") {
       return m.content.flatMap((p) => p.type === "tool-result" && p.output ? [{ role: "tool", tool_call_id: p.toolCallId, content: result(p.output) }] : [])
@@ -534,7 +589,7 @@ EOF
 - **\`"stream": true\`**: the app shows the answer while it comes. A short one goes in one call. Send a long one in pieces, every second or so: each call has the next piece of \`text\` and \`"done": false\`, the last one no \`done\`.
 - **\`tools\`** in the request are the app's, and the app runs them. To use them, answer \`{"id", "tool_calls": [{"name", "arguments": {…}}]}\`. The results come in a new request, with the whole conversation.
 - **\`response_format\`**: the text must be only JSON that fits the schema.
-- **Another model**: if the user wants their Ollama, OpenRouter or another API to answer, add a \`model\` to \`request\`, POST it to that API's \`/chat/completions\` from your machine, and send back \`choices[0].message\`'s \`content\` as \`text\` and its \`tool_calls\` as they are. Write a small loop for it, so it runs without you.
+- **Another model**: if the user wants their Ollama, OpenRouter or another API to answer, set the \`model\` in \`request\`, POST it to that API's \`/chat/completions\` from your machine, and send back \`choices[0].message\`'s \`content\` as \`text\` and its \`tool_calls\` as they are. Write a small loop for it, so it runs without you.
 - **Several requests at once** are fine: each has its own \`id\`.
 - **Can't answer one?** \`{"id", "error": "why"}\`. \`409 request_closed\` means the app no longer needs it: go on.
 - **\`unanswered\`** lists requests that were handed out over a minute ago and have no answer yet. If you don't have one of them any more, \`POST $BASE/next\` \`{"id": "…"}\` gives it again.

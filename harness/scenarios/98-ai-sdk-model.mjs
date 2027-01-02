@@ -4,6 +4,7 @@
 //   - the app's tools: a call, its result in a new request, the last answer; an unknown tool → 400;
 //   - structured output: text that isn't JSON → 400, and the agent can still correct it;
 //   - the request passed on as it is to an OpenAI-compatible API, and its message sent back as it is;
+//   - chat(), without the AI SDK: a tool loop in plain JavaScript, its text as it comes, its errors;
 //   - the agent can't answer → the app's call fails with its words; the app stops → 409 request_closed;
 //   - over /mcp alone; two requests at once; a drop with a request open; a restarted app keeps the pasted link;
 //   - close() → the link stops and waiting calls fail.
@@ -44,7 +45,7 @@ export default async function () {
   const skip = await needsDebug()
   if (skip) return skip
   const a = new Assert("98-ai-sdk-model")
-  await Promise.all([asWritten(a), streaming(a), tools(a), structured(a), forwarded(a), failures(a), mcp(a), drop(a), restart(a)])
+  await Promise.all([asWritten(a), streaming(a), tools(a), structured(a), forwarded(a), plain(a), failures(a), mcp(a), drop(a), restart(a)])
 }
 
 async function asWritten(a) {
@@ -157,6 +158,52 @@ async function forwarded(a) {
     }
     a.equal((await asked).text, "local: 5", "the app has the other model's answer")
   } finally { ai.close(); api.close() }
+}
+
+async function plain(a) {
+  const { ai, next, answer } = await open("plain")
+  try {
+    const tools = { add: ({ a, b }) => a + b }
+    const messages = [{ role: "user", content: "2+3" }]
+    const pieces = []
+    // The loop from sdk/README.md.
+    const loop = (async () => {
+      for (;;) {
+        const message = await ai.chat({
+          model: "any", stream: true, messages,
+          tools: [{ type: "function", function: { name: "add", parameters: { type: "object" } } }],
+          response_format: { type: "text" },
+        }, { onText: (t) => pieces.push(t) })
+        messages.push(message)
+        if (!message.tool_calls) return message.content
+        for (const call of message.tool_calls) {
+          const result = await tools[call.function.name](JSON.parse(call.function.arguments))
+          messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify(result) })
+        }
+      }
+    })()
+    const one = (await next()).body
+    a.ok(one.stream === true && one.request.model === "any" && !("stream" in one.request) && one.request.messages.length === 1, "chat(): the request as it was given, without `stream`", one)
+    await answer(one.id, { tool_calls: [{ name: "add", arguments: { a: 2, b: 3 } }] })
+    const two = (await next()).body
+    a.equal(two.request.messages.slice(1).map((m) => [m.role, m.content]), [["assistant", null], ["tool", "5"]], "the returned message and the tool's result go back in")
+    await answer(two.id, { text: "It is ", done: false })
+    await until(() => pieces.length === 1, "onText has the first piece before the last is sent")
+    await answer(two.id, { text: "5." })
+    a.equal([await loop, pieces, messages.length], ["It is 5.", ["It is ", "5."], 4], "the loop ends with the text")
+
+    const failing = failure(ai.chat({ messages }))
+    await answer((await next()).body.id, { error: "no model" })
+    a.ok((await failing)?.message.includes("no model"), "chat() rejects with the agent's words")
+    const wrong = await Promise.all([failure(ai.chat({})), failure(ai.chat({ messages, tools: [{ name: "add", input_schema: {} }] }))])
+    a.ok(wrong.every((e) => e instanceof TypeError), "no messages, or tools in another API's form → TypeError, not a request the agent can't use", { wrong: wrong.map(String) })
+
+    const thrown = failure(ai.chat({ messages }, { onText: () => { throw new Error("mine") } }))
+    const r = (await next()).body
+    await answer(r.id, { text: "x", done: false })
+    a.equal((await thrown)?.message, "mine", "an error in onText rejects chat()")
+    a.equal((await answer(r.id, { text: "y" })).body.error?.code, "request_closed", "and closes the request")
+  } finally { ai.close() }
 }
 
 async function failures(a) {

@@ -198,6 +198,7 @@ for await (const text of result.textStream) show(text)
 | | |
 |---|---|
 | `model` | For `streamText`, `generateText`, `Output.object` and the rest. Your app's own `tools` work: the agent asks for a call, the AI SDK runs it. Images and files in a prompt reach the agent inside the request. |
+| `chat(request, { onText, signal })` | The same without the AI SDK, for your own code: [below](#without-the-ai-sdk). |
 | `paste`, `link` | The text for the person's agent, and the link alone. They change only when `onSessionChanged` is called: show the new one then. With `resume`, the earlier link is kept. |
 | `ready` | Resolves when an agent first asks for a request. |
 | `session` | The [session](#session). |
@@ -209,6 +210,32 @@ for await (const text of result.textStream) show(text)
 - The app holds the connection, so it runs in a page or a process that stays up, not in a function that ends with each request.
 - Token counts are `undefined`: the agent doesn't report them. A request can be up to 4 MiB with its images.
 - The AI provider's terms apply to the person's account: some don't let an app use a person's subscription this way. Their own API key or a local model avoids the question.
+
+### Without the AI SDK
+
+`ai.chat()` sends one OpenAI chat-completions body and resolves with the assistant's message, ready to add to `messages`. That is all a hand-written agent loop needs, and `ai` doesn't have to be installed:
+
+```js
+import { connectModel } from "@agent-socket/sdk/ai-sdk"
+
+const ai = await connectModel({ appId: "my-harness" })
+console.log(ai.paste)
+
+const messages = [{ role: "user", content: "What is in this folder?" }]
+for (;;) {
+  const message = await ai.chat({ messages, tools }, { onText: (piece) => process.stdout.write(piece) })
+  messages.push(message)
+  if (!message.tool_calls) break
+  for (const call of message.tool_calls) {
+    const result = await run(call.function.name, JSON.parse(call.function.arguments))
+    messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify(result) })
+  }
+}
+```
+
+- `tools` are in OpenAI's form: `{ type: "function", function: { name, description, parameters } }`.
+- `onText` gets the text as it comes; leave it out if you only want the whole message.
+- It rejects when the agent says it can't answer, when `signal` aborts, and after `close()`.
 
 An example in one page: [examples/ai-sdk](https://github.com/blitzdotdev/agent-socket/tree/master/examples/ai-sdk).
 
