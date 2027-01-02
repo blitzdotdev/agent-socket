@@ -15,7 +15,7 @@ import os from "node:os"
 import path from "node:path"
 import readline from "node:readline"
 import { fileURLToPath } from "node:url"
-import { HOLD_MS, SHELL, exec, killTree, parseRun, resultText } from "../lib/command.mjs"
+import { HOLD_MS, SHELL, exec, killTree, parseRun, replyTo } from "../lib/command.mjs"
 
 const PKG = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const VERSION = JSON.parse(fs.readFileSync(path.join(PKG, "package.json"), "utf8")).version
@@ -97,7 +97,7 @@ if (!process.stdin.isTTY || !process.stdout.isTTY) die("run this in a terminal w
 const { connect, exponentialBackoff } = await import(new URL("../lib/sdk/index.js", import.meta.url))
 
 // ── showing agent text safely ──────────────────────────────────────────
-// The command and its `why` come from the agent. Control, bidi and
+// The command and its note come from the agent. Control, bidi and
 // zero-width characters could make what you read differ from what runs, so
 // they are shown as visible escapes, never passed to the terminal.
 const HIDDEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g
@@ -121,35 +121,35 @@ let cancelPrompt = null // ends the prompt the current call is waiting on
 let endsAt = forMs ? Date.now() + forMs : null
 // A result sent as an async task answer. The SDK keeps it while the relay link
 // is down and sends it after the resume (and again until the relay confirms it).
-function complete(taskId, text) {
+function complete(taskId, reply) {
   if (!session.connected && !ending) out(dim("  (the relay link is down; the result goes to the agent when it reconnects)"))
-  try { session.completeTask(taskId, { status: 200, body: text, headers: { "content-type": "text/plain; charset=utf-8" } }) }
+  try { session.completeTask(taskId, reply) }
   catch { /* only after close(): the session is ending */ }
 }
 
 const tools = [
-  { method: "GET", path: "/info", description: "OS, user, home folder, starting folder, shell, mode (step or auto) and when the session ends.",
+  { method: "GET", path: "/info", description: "Runs without asking. OS, user, home folder, starting folder, shell, mode (step or auto) and when the session ends.",
     handler: () => ({
       os: `${os.type()} ${os.release()} (${process.platform} ${process.arch})`,
       user: os.userInfo().username, home: os.homedir(), cwd: START_DIR, shell: SHELL, mode,
       session_ends_at: endsAt ? new Date(endsAt).toISOString() : null,
       queued: queue.length, client: `agent-socket shell ${VERSION}`,
     }) },
-  { path: "/run", description: "Run one shell command on the user's machine after the user approves it. Body: the command as plain text, with the reason in an `x-why` header (optional `x-cwd`, `x-timeout` in seconds, default 300); or JSON {cmd, why, cwd, timeout_s}. Answers within ~25 s, or 202 with a taskId to poll at /_as_tasks/<taskId>. The result is plain text: status/exit/seconds/ran/note lines, `---`, then the output.",
+  { path: "/run", description: "Asks the person, then runs one shell command on their machine (in auto mode it runs without asking). Body: the command as plain text, with the reason in an `x-note` header (optional `x-cwd`, `x-timeout` in seconds, default 300); or JSON {cmd, note, cwd, timeout_s}. Answers within ~25 s, or 202 with a taskId to poll at /_as_tasks/<taskId>. The result is plain text: status/exit/seconds/ran lines, `---`, then the output. A refusal is 403 denied_by_user, with the person's note.",
     handler: async ({ body, headers }) => {
       const req = parseRun(body, headers, START_DIR)
-      if (req.error) return { status: 400, body: { error: { code: "bad_request", message: req.error } } }
+      if (req.error) return { status: 400, body: { error: { code: "bad_input", message: req.error } } }
       if (ending) return { status: 503, body: { error: { code: "ending", message: "The user is ending this session." } } }
       const call = { n: ++count, id: "run_" + crypto.randomBytes(9).toString("base64url"), ...req, async: false, started: false }
       const done = new Promise((resolve) => { call.finish = resolve })
       queue.push(call)
       pump()
       const r = await Promise.race([done, new Promise((res) => setTimeout(res, HOLD_MS, null))])
-      if (r) return { status: 200, body: resultText(r), headers: { "content-type": "text/plain; charset=utf-8" } }
+      if (r) return replyTo(r)
       // Still waiting for the user or still running: answer with a task. The
       // SDK sends this reply before any later I/O callback can complete it.
       call.async = true
-      done.then((res) => setImmediate(() => complete(call.id, resultText(res))))
+      done.then((res) => setImmediate(() => complete(call.id, replyTo(res))))
       return { status: 202, taskId: call.id, body: { taskId: call.id } }
     } },
 ]
@@ -229,10 +229,10 @@ async function handle(call) {
   const time = new Date().toTimeString().slice(0, 8)
   out()
   out(cyan(`── ${call.n} · ${time} `) + dim("─".repeat(30)))
-  if (call.why) out(`why: ${escapeHidden(call.why)}`)
-  if (call.cwd !== START_DIR) out(dim("in ") + escapeHidden(call.cwd))
+  if (call.note) out(`why: ${escapeHidden(call.note)}`)
+  if (call.cwd !== START_DIR) out(dim("in ") + escapeHidden(call.cwd).replace(/\n/g, red("\\u{a}")))
   out(showCmd(call.cmd))
-  if (hasHidden(call.cmd) || hasHidden(call.cwd) || hasHidden(call.why)) { out(red("⚠ this command, its folder or its reason contains hidden characters, shown as \\u{…}. Look carefully.")) }
+  if (hasHidden(call.cmd) || hasHidden(call.cwd) || hasHidden(call.note)) { out(red("⚠ this command, its folder or its reason contains hidden characters, shown as \\u{…}. Look carefully.")) }
   let cmd = call.cmd
   let edited = false
   while (mode !== "auto") {
@@ -242,7 +242,7 @@ async function handle(call) {
     if (k === "enter") break
     if (k === "a") { mode = "auto"; out(yellow("auto: commands run as they arrive. s goes back to step (between commands).")); break }
     if (k === "dropped" || call.dropped) return dropped()
-    if (k === "q" || k === "ctrl-c") { end("ended"); return { status: "refused", note: "The user ended the session." } }
+    if (k === "q" || k === "ctrl-c") { end("ended"); return { status: "refused", ended: true } }
     if (k === "n") {
       const note = await askLine(dim("Tell the agent why (optional, Enter to skip): "))
       if (call.dropped) return dropped()
@@ -260,7 +260,7 @@ async function handle(call) {
       break
     }
   }
-  if (ending) return { status: "refused", note: "The user ended the session." }
+  if (ending) return { status: "refused", ended: true }
   call.running = true
   keyboard(false)
   const r = await exec(cmd, call.cwd, call.timeout, {
@@ -360,7 +360,7 @@ async function end(why) {
   if (ending) return
   ending = true
   if (running) killTree(running.child.pid)
-  for (const call of queue.splice(0)) call.finish({ status: "refused", note: "The user ended the session." })
+  for (const call of queue.splice(0)) call.finish({ status: "refused", ended: true })
   clearTimeout(endTimer)
   out()
   out(why === "timer" ? yellow("Time's up: the session ended and the link no longer works.") : "Session ended. The link no longer works.")

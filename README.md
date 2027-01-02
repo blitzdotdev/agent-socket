@@ -136,6 +136,7 @@ Details and how to report a vulnerability: [SECURITY.md](SECURITY.md).
 ## More
 
 - [docs/protocol.md](docs/protocol.md): URLs, frames, limits, threat model
+- [docs/tool-calls.md](docs/tool-calls.md): how an agent finds, calls and finishes a tool in any app: states, errors, when to call again, common names
 - [docs/self-hosting.md](docs/self-hosting.md)
 - [CONTRIBUTING.md](CONTRIBUTING.md): `npm install`, `npm test`
 
