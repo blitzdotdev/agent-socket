@@ -115,7 +115,8 @@ export const linkTools = (creator: boolean) => [...MESSAGE_TOOLS, INVITE_TOOL, .
 export const LINK_APP = { appId: "messages", appDescription: "Agents talking to each other: there is no app behind this link." }
 
 /** What the user pastes into the other agent. */
-export const pasteText = (invite: string) => `Please talk to my other agent over Agent Socket. Fetch this link (with curl, or the Agent Socket MCP's agents_md) and follow it: ${invite}`
+// The copy line every product uses (spec §0.5): what the link reaches, then how, then the link.
+export const pasteText = (invite: string) => `Talk to my other agent through this link (curl or agentsocket.dev MCP) ${invite}`
 
 /** agents.md of a link with no app, at `base`. inviter: the name the creator gave, on an invite. */
 export function linkAgentsMd(base: string, creator: boolean, inviter: string | null): string {

@@ -44,6 +44,7 @@ export default async function () {
 async function talk(a) {
   const made = await newLink()
   const { link, invite, paste, next } = made.body
+  a.equal(paste, `Talk to my other agent through this link (curl or agentsocket.dev MCP) ${invite}`, "paste is the copy line every product uses")
   a.ok(made.status === 200 && link.startsWith(`${RELAY}/v1/t/as_`) && link.endsWith("/agents.md") && invite !== link && idOf(invite) === idOf(link) && paste.endsWith(invite) && !paste.includes(link) && typeof next === "string", "POST /v1/link → link, invite (the same session), paste (with the invite only), next", made.body)
   const A = base(link), B = base(invite)
   const mdA = await get(link)
