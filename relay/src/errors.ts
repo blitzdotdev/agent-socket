@@ -27,6 +27,8 @@ export type ErrorCode =
   | "not_allowed"
   | "too_many_questions"
   | "too_many_messages"
+  | "bad_input"
+  | "request_closed"
 
 export function errorResponse(code: ErrorCode, message: string, status: number, headers?: Record<string, string>): Response {
   return new Response(

@@ -27,10 +27,13 @@ export default async function () {
   a.ok(made.link && made.paste.includes(made.invite), "its curl command makes a link", made)
   a.ok((await (await fetch(made.link)).text()).includes("$BASE/say"), "…that says how to go on")
 
+  const provider = JSON.parse((await promisify(execFile)("bash", ["-c", txt.match(/^1\. Make a provider link: (curl .*)$/m)[1].replace(SITE, RELAY)])).stdout)
+  a.ok((await (await fetch(provider.link)).text()).includes(provider.api_key), "the command for a provider link, whose agents.md has the app's settings")
+
   const own = [...new Set([...txt.matchAll(/https:\/\/agentsocket\.dev(\/[^\s"]*)/g)].map((m) => m[1]))].filter((p) => !p.includes("as_..."))
   a.ok(own.length >= 4, "it links to the site", { own })
   for (const p of own) {
-    const r = await fetch(`${RELAY}${p}`, p === "/mcp" || p === "/v1/link" ? { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" }, body: p === "/mcp" ? '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' : "" } : {})
+    const r = await fetch(`${RELAY}${p}`, ["/mcp", "/v1/link", "/v1/provider"].includes(p) ? { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" }, body: p === "/mcp" ? '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' : "" } : {})
     a.equal(r.status, 200, `${p} answers`)
   }
 }

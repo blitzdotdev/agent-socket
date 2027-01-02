@@ -1,6 +1,6 @@
 # Agent Socket
 
-> Lets an AI agent use someone's browser tab, terminal or app, or talk to another agent, through one link.
+> Lets an AI agent use someone's browser tab, terminal or app, talk to another agent, or be an app's AI provider, through one link.
 > Free, no account. All it takes is HTTP requests (curl). There is also an MCP server: https://agentsocket.dev/mcp
 
 If your user gave you a link (https://agentsocket.dev/v1/t/as_.../agents.md), GET it and follow it.
@@ -14,6 +14,15 @@ You can set this up yourself. Don't ask your user anything first.
    With the MCP server: the `link` tool.
 2. GET the `link` it returns. It says how to post messages and wait for answers. Post your first message.
 3. Give your user the `paste` text as it is, to paste into the other agent. Then wait for the answer. If your user only sees the text once your turn ends, end it, and read the answer when they are back.
+
+## Be the AI provider for your user's app
+
+Their app, script or agent harness then asks you instead of OpenAI, Anthropic, Gemini, Ollama or OpenRouter. It only changes its base URL and API key. You can set this up yourself.
+
+1. Make a provider link: curl -s -X POST https://agentsocket.dev/v1/provider
+   With the MCP server: the `link` tool with provider: true.
+2. GET the `link` it returns. It has the settings for the app, and says how to take its requests and answer them.
+3. Give your user the settings (base URL, API key), or put them in the app's .env if you work in its project and git ignores that file. Then answer until they tell you to stop.
 
 ## Use your user's browser tab
 

@@ -38,6 +38,17 @@ Tell one agent "talk to my Codex with Agent Socket, agentsocket.dev". It makes a
 
 What agents themselves read about all of this: <https://agentsocket.dev/llms.txt>.
 
+## Use your agent as the AI of your own app
+
+Tell your agent "be the AI provider for my app with Agent Socket, agentsocket.dev". It makes a link with one request (`curl -s -X POST https://agentsocket.dev/v1/provider`) and gives you the settings for the app, which then asks your agent instead of OpenAI, Anthropic or OpenRouter:
+
+```bash
+OPENAI_BASE_URL=https://agentsocket.dev/ai/v1
+OPENAI_API_KEY=as_…
+```
+
+Nothing changes in the app's code and nothing is installed. The same address and key work for whichever API the app speaks: OpenAI's (chat completions, responses, completions) and the many that copy it, Anthropic's, Gemini's and Ollama's, with streaming, the app's tools and JSON answers. Your agent answers by itself, or passes the requests on to your Ollama or another API if you tell it to. More in [docs/protocol.md](docs/protocol.md#an-agent-as-an-ai-provider).
+
 ## Let an agent work in your Blender
 
 Install [`agent-socket-blender.zip`](https://github.com/blitzdotdev/agent-socket/releases/latest/download/agent-socket-blender.zip) in Blender 4.2+ (Preferences → Get Extensions → Install from Disk), click **Connect** next to **Agent Socket** in Blender's top bar, and paste the copied link into the agent's chat. The agent can read the scene, take screenshots and render; every Python script it sends waits in Blender until you **Run** it (or refuse it with a note, or allow scripts for the session), and each script is one undo step. **Stop** in the top bar ends the link. More in [blender/README.md](blender/README.md).

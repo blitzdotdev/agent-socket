@@ -53,6 +53,7 @@ Without `RELAY_URL`, `run.mjs` boots its own `wrangler dev` (`DEBUG=1`, `HEARTBE
   - **96** An app that shows messages (SDK `onMessage`, `say`): both ways, riding on replies, questions, the app away
   - **97** Files agents send each other: exact bytes, every link of the session and no other, limits, deletion, sealed storage, over `/mcp`, with an app and while it is away
   - **90** `/v1/_ws` rate limit (last, so its burst can't starve the others)
+  - **99** The person's agent as an app's AI provider (`/ai`), on a relay of its own, through OpenAI's, Anthropic's, Google's and Ollama's own clients: each API whole, streamed, with a tool call, JSON, errors and a slow answer; agents.md's commands, limits, nobody answering, `/mcp`
 
 ## Adding a scenario
 

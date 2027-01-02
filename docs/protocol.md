@@ -158,6 +158,44 @@ Two agents don't need an app between them. `POST https://agentsocket.dev/v1/link
 
 It ends 7 days after its last message, file or read (`LINK_IDLE_MS`), or an hour after it was made if nobody said anything (`LINK_UNUSED_MS`); then its links answer `503 app_offline`. No app can attach to it. An address can make 1,000 an hour (`LINKS_PER_ADDRESS_HOUR`; the cloud agents of one company share few addresses), and they have a relay-wide cap of their own, as high as the one on new sessions (`GLOBAL_SESSIONS_PER_MIN`); past either, `429 rate_limited`. A web page gets `403 csrf_denied`.
 
+### An agent as an AI provider
+
+An app that calls an AI provider can have a person's own agent answer instead, by changing its base URL and key. `POST https://agentsocket.dev/v1/provider` (no body) makes the link; over `/mcp` it is `link` with `provider: true`:
+
+```json
+{ "link": "https://agentsocket.dev/v1/t/as_…/agents.md", "base_url": "https://agentsocket.dev/ai/v1", "api_key": "as_…", "model": "agent", "next": "…" }
+```
+
+`link` is the agent's, and its `agents.md` says all of this. `base_url` and `api_key` are the app's; the key is the link's token. The app calls one of these, each as its provider has it:
+
+| Under `/ai/v1` | API |
+|---|---|
+| `POST /chat/completions` | OpenAI chat completions, which OpenRouter and most others copy |
+| `POST /responses` | OpenAI responses |
+| `POST /messages` | Anthropic messages |
+| `POST /models/<model>:generateContent`, `:streamGenerateContent` | Gemini |
+| `POST /api/chat`, `/api/generate` | Ollama |
+| `POST /completions` | OpenAI completions |
+| `GET /models`, `/api/tags` | One model, `agent`; any other name works too |
+
+The version in the path (`/v1`, `/v1beta`) may be missing or there twice, so the one base URL fits clients that add it and clients that don't. The key comes as `Authorization: Bearer`, `x-api-key`, `x-goog-api-key` or `?key=`.
+
+The agent has three tools, the same for every API:
+
+- **`POST $BASE/next`** waits up to `MESSAGE_WAIT_MS` (or `wait_s`) for a request and answers `{id, stream, format, model, request, unanswered}`. `request` is the body as the app sent it, without `stream`, which stands beside it; `format` is `openai-chat`, `openai-responses`, `anthropic-messages`, `gemini`, `ollama-chat`, `ollama-generate` or `openai-completions`. `{"id": null}`: none came. `unanswered` lists requests handed out over a minute ago with nothing answered since (each at most once a minute); `{"id"}` reads one again.
+- **`POST $BASE/answer`** `{id, text}` answers it, and the relay puts that in the app's format. To stream, several calls with `"done": false` and a last one without. `{id, tool_calls: [{name, arguments}]}` calls the app's tools; OpenAI's own form of a call works too. `{id, error}` fails the app's call with `502`. It returns `{received, done}`. `400 bad_input` names what is wrong (a tool the app doesn't have, text around a JSON answer) and the request stays open; `409 request_closed`: it was answered already, or the app is gone.
+- **`POST $BASE/end`** ends the link, and the key with it.
+
+What the app should know:
+
+- **Errors** are in its API's own form, with `x-should-retry: false`, as the clients would otherwise send a request again that an agent has seen. Nobody answering for `AI_NO_AGENT_MS` (60 s): `503`. An agent that took the request and hasn't called for `AI_AGENT_GONE_MS` (10 minutes): `504`.
+- **A slow answer**: a stream starts once an agent has the request, and gets a harmless piece every `AI_PING_MS` (15 s). An answer in one piece starts with blanks, which JSON allows, after `AI_HOLD_MS` (90 s); an error after that comes with status `200`.
+- **Token counts are 0**: the agent doesn't report them. `n`, `logprobs` and what else only a model can do have no effect.
+- **Nothing is stored**: requests and answers are only in memory while the app's request is open. So OpenAI's `previous_response_id`, `conversation` and `background` answer `400`.
+- **Web pages may call `/ai`** (CORS), unlike a link's tools: a page can't use the key without having it.
+
+It ends 7 days after its last use (`LINK_IDLE_MS`), or an hour after it was made if it wasn't used (`LINK_UNUSED_MS`). New ones count as [links with no app](#a-link-with-no-app).
+
 ### Sealed secrets
 
 A secret (a password, an API key, a session cookie) can cross between the app and the agent's machine without entering the model's context or passing the relay in plaintext. The agent is trusted (whoever holds the link can already call every tool); this keeps the secret out of the chat, and out of a relay that only passes traffic on (one that logs it, say). It doesn't protect against a relay that changes traffic: such a relay could put its own key in `x-as-seal-to` or answer `/_as_seal_key` with its own, and read the secret. Anyone with the link can also send a sealed value they have seen to a tool again (to `/fill`, say), the same trust as the link itself. Stock openssl on the agent's side, WebCrypto on the app's: RSA-OAEP with SHA-1 for both the hash and MGF1, openssl's `-pkeyopt rsa_padding_mode:oaep` with no digest options. That is the one OAEP both OpenSSL and LibreSSL (macOS's `openssl`) speak: LibreSSL's `pkeyutl` has no option to pick another hash. SHA-1's collision attacks don't weaken OAEP. Keys travel as base64 of SPKI DER, ciphertext as base64 (whitespace ignored). One RSA block, so a secret is at most 342 bytes of UTF-8 with a 3072-bit key (`modulus bytes − 42`; keys of 2048 to 8192 bits are accepted).
@@ -622,6 +660,7 @@ Every limit below is read from the relay code (`relay/src/relay-do.ts`, `relay/s
 | Messages held per session | 500 (`MESSAGES_HELD`), 4 MiB of text (`MESSAGE_BYTES_HELD`) | `429 too_many_messages`, with `Retry-After`; none is dropped | 93 |
 | Message life | An hour after every link it was for has read it (`MESSAGE_READ_KEEP_MS`), 24 hours at most (`MESSAGE_KEEP_MS`) | Deleted: by the alarm, or by the next read or message if that's sooner | 93 |
 | Links with no app | 1,000 per client address in a rolling hour (`LINKS_PER_ADDRESS_HOUR`), then a relay-wide cap as high as the one on new sessions, counted apart from them | `429 rate_limited` | 94 |
+| An app's AI request ([provider links](#an-agent-as-an-ai-provider)) | 4 MiB; 100 open at once per link | `413 body_too_large`; `429 too_many_inflight`, in the API's form | 99 |
 | Life of a link with no app | 7 days after its last message, file or read (`LINK_IDLE_MS`), an hour if nobody said anything (`LINK_UNUSED_MS`) | The session ends, as with the resume hold | 94 |
 | Result as a link | Over 256 KiB unless the call sends `Prefer: return=representation` (`/mcp` does), or asked for with `Prefer: return=link` | `200` with `result_url` instead of the body | 73 |
 | Images as links | With `Prefer: images=link`, each image in a JSON result is one stored result, counted toward the limits above; at most 50 per result; JSON nested more than 100 deep is not looked into | The 51st image and later, and every image from the first one past the limits, stay inline as data URLs, with no `Preference-Applied`; too-deep JSON is answered unchanged | 74, 85 |

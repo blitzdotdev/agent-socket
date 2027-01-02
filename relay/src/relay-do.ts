@@ -47,6 +47,7 @@
 // and what the agents say to each other (messages.ts: /say and /read, which
 // the relay answers itself).
 
+import { AI_PATH, ANSWER_PATH, NEXT_PATH, PROVIDER_APP, PROVIDER_TOOLS, Provider, providerAgentsMd } from "./provider"
 import { APP_READER, END_PATH, FILES_PATH, INVITE_PATH, LINK_APP, MAX_QUESTIONS, MESSAGES_NOTE, MESSAGE_TOOLS, Messages, PERSON_MESSAGES_NOTE, PERSON_MESSAGE_TOOLS, READ_PATH, SAY_PATH, type Said, replyTo, cleanName, linkAgentsMd, linkTools, messageSettings, parseSaid, pasteText } from "./messages"
 import { Server, type Connection } from "partyserver"
 import type {
@@ -152,6 +153,8 @@ const DEFAULT_RESULT_BYTES_HELD = 4 * 1024 * 1024 * 1024
 const DEFAULT_RESULT_KEEP_MS = 24 * 3_600_000
 const HOUR_MS = 3_600_000
 const READ_WAIT_TAG = "read-wait"
+// … and that wait for an app's AI request (provider.ts).
+const NEXT_WAIT_TAG = "next-wait"
 const DEFAULT_RESUME_GRACE_MS = 24 * 60 * 60 * 1000
 // The hold of a session registered with `keep`: until the app ends it. An alarm needs a date, so 100 years.
 const KEEP_MS = 36_500 * DEFAULT_RESUME_GRACE_MS
@@ -262,7 +265,7 @@ interface SessionMeta {
   /** The session's message key (messages.ts), wrapped under the app's token key. */
   messageKey?: string
   /** A link with no app (messages.ts): nothing ever attaches; heldUntil is when it ends. used: someone said something. */
-  link?: { used: boolean }
+  link?: { used: boolean; /** Made by POST /v1/provider: AI requests (provider.ts), not messages. */ provider?: true }
 }
 
 interface StoredToken {
@@ -312,7 +315,8 @@ function stateOf(c: Connection): SocketState | null {
 
 /** Worker → session object: a socket that hears when another link than `link` said something after `after` (readWait). */
 export const READ_WAIT_PATH = "/_as_read_wait"
-/** Worker → an empty session object: start a session with no app; answers {link, invite} as tokens, 409 if it isn't empty. */
+/** Worker → an empty session object: start a session with no app; answers {link, invite} as tokens, 409 if it isn't empty.
+ *  With ?provider: one for AI requests (provider.ts); answers {link}. */
 export const NEW_LINK_PATH = "/_as_new_link"
 /** Session object → worker, never to the agent: it wants to wait and nothing came yet; the query for the wait's socket. */
 export const READ_WAIT_HEADER = "x-as-read-wait"
@@ -357,6 +361,8 @@ export class SessionServer extends Server<Env> {
   readonly subs: EventSubs | null
   // What the agents say to each other (SQLite-backed objects only).
   readonly messages: Messages | null
+  // Apps' AI requests waiting for the agent (a link made by POST /v1/provider).
+  readonly provider: Provider
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
@@ -373,6 +379,7 @@ export class SessionServer extends Server<Env> {
       this.send({ type: "heard", n })
       return true
     }) : null
+    this.provider = new Provider(env, () => ctx.getWebSockets(NEXT_WAIT_TAG).length > 0, () => this.wakeAll(NEXT_WAIT_TAG))
     this.subs = db ? new EventSubs({
       sql: db, env, ctx, deliveries: new CallCounter(env, "deliveries"), name: TASK_EVENT,
       log: (link, task) => this.taskLog(link, task),
@@ -534,7 +541,7 @@ export class SessionServer extends Server<Env> {
   // Whether the relay answers /say and /read here: an app with either tool of its own keeps both (the extension
   // before it showed the session's messages).
   private hasMessages(): boolean {
-    return !!this.messages && !!(this.reg?.messages || !this.reg?.tools.some((t) => t.path === SAY_PATH || t.path === READ_PATH))
+    return !!this.messages && !this.meta?.link?.provider && !!(this.reg?.messages || !this.reg?.tools.some((t) => t.path === SAY_PATH || t.path === READ_PATH))
   }
 
   // The message key, for the app: while its socket is open.
@@ -660,6 +667,12 @@ export class SessionServer extends Server<Env> {
   // can hibernate meanwhile, as with app mode's waits. It only hears that there is something; the worker reads again.
   private readWait(url: URL): Response {
     const { 0: client, 1: server } = new WebSocketPair()
+    if (url.searchParams.has("next")) {
+      // The same for POST /next: an app's request.
+      this.ctx.acceptWebSocket(server, [NEXT_WAIT_TAG])
+      if (!this.meta || this.provider.hasNext()) this.wakeReader(server)
+      return new Response(null, { status: 101, webSocket: client })
+    }
     const link = url.searchParams.get("link") ?? ""
     this.ctx.acceptWebSocket(server, [READ_WAIT_TAG])
     server.serializeAttachment({ link })
@@ -678,16 +691,20 @@ export class SessionServer extends Server<Env> {
     }
   }
 
+  private wakeAll(tag: string): void {
+    for (const ws of this.ctx.getWebSockets(tag)) this.wakeReader(ws)
+  }
+
   // A session with no app: two links and the message key, wrapped for each. No resume secret exists for it, so no
   // app can ever attach.
-  private startLink(): Response {
+  private startLink(provider: boolean): Response {
     if (this.meta || this.appWs || !this.messages) return new Response(null, { status: 409 })
     const now = Date.now()
-    this.meta = { v: 1, check: deriveResumeKeys(generateResumeSecret()).check, regChunks: 0, heldUntil: now + messageSettings(this.env).linkUnusedMs, detachedAt: null, link: { used: false } }
-    this.setRegistration({ ...LINK_APP, agentsMd: "", tools: [] })
+    this.meta = { v: 1, check: deriveResumeKeys(generateResumeSecret()).check, regChunks: 0, heldUntil: now + messageSettings(this.env).linkUnusedMs, detachedAt: null, link: { used: false, ...(provider ? { provider } : {}) } }
+    this.setRegistration({ ...(provider ? PROVIDER_APP : LINK_APP), agentsMd: "", tools: [] })
     const key = generateMessageKey()
     const link = this.mintLink(key, true)
-    const invite = this.mintLink(key)
+    const invite = provider ? undefined : this.mintLink(key)
     this.setAlarm(this.holdAlarm())
     return Response.json({ link, invite })
   }
@@ -709,7 +726,7 @@ export class SessionServer extends Server<Env> {
     const { linkIdleMs } = messageSettings(this.env)
     const until = Date.now() + linkIdleMs
     if (!said && until - meta.heldUntil! < Math.min(HOUR_MS, linkIdleMs / 10)) return
-    this.meta = { ...meta, heldUntil: until, link: { used: true } }
+    this.meta = { ...meta, heldUntil: until, link: { ...meta.link, used: true } }
     this.write(this.ctx.storage.put("m", this.meta))
     this.setAlarm(this.holdAlarm())
   }
@@ -721,9 +738,20 @@ export class SessionServer extends Server<Env> {
     return key && by ? openToken(by, key) : null
   }
 
+  // A provider link's own tools (provider.ts), and the apps' requests from the worker (ai.ts). Null: another path.
+  private handleProvider(req: Request, userPath: string, body: string): Response | null {
+    if (userPath !== AI_PATH && userPath !== NEXT_PATH && userPath !== ANSWER_PATH) return null
+    if (req.method !== "POST") return errorResponse("not_found", `use POST ${userPath}`, 405, { allow: "POST" })
+    this.keepLink(!this.meta!.link!.used)
+    if (userPath === AI_PATH) return this.provider.take(body)
+    if (userPath === ANSWER_PATH) return this.provider.answer(body)
+    // Nothing yet: the worker waits, then asks again.
+    return this.provider.next(body, !req.headers.has(READ_AGAIN_HEADER)) ?? this.provider.nothing({ [READ_WAIT_HEADER]: "next" })
+  }
+
   // What only a link with no app has: /invite and /end. Null: another path.
   private handleLink(req: Request, userPath: string, origin: string, verifier: string, link: StoredToken): Response | null {
-    if (userPath !== INVITE_PATH && userPath !== END_PATH) return null
+    if (userPath !== END_PATH && (userPath !== INVITE_PATH || this.meta!.link!.provider)) return null
     if (req.method !== "POST") return errorResponse("not_found", `use POST ${userPath}`, 405, { allow: "POST" })
     if (userPath === END_PATH) {
       if (!link.creator) return errorResponse("not_allowed", "Only the agent that made this session can end it. To leave, just stop reading.", 403)
@@ -876,6 +904,8 @@ export class SessionServer extends Server<Env> {
     this.subs?.reset()
     this.messages?.reset()
     this.wakeReaders(null)
+    this.provider.end()
+    this.wakeAll(NEXT_WAIT_TAG)
     if (this.debug) console.log(`[DO] session ended sessionId=${this.sessionId}`)
   }
 
@@ -1927,7 +1957,7 @@ export class SessionServer extends Server<Env> {
 
     // Strip the routing prefix `/v1/t/<token>` to get the user-facing path.
     // Worker entry already validated the token format and routed here.
-    if (pathname === NEW_LINK_PATH) return this.startLink()
+    if (pathname === NEW_LINK_PATH) return this.startLink(url.searchParams.has("provider"))
     const m = pathname.match(/^\/v1\/t\/[^/]+(\/.*)?$/)
     const userPath = m?.[1] ?? "/"
 
@@ -1985,7 +2015,7 @@ export class SessionServer extends Server<Env> {
       // (FRAMEWORK_CONTRACT_MARKER, emitted by defaultAgentsMd) first and
       // falls back to a "tools.json" substring match for legacy / hand-
       // written docs.
-      const md = this.meta.link ? linkAgentsMd(base, !!link.creator, this.inviter(parsed.verifier, link)) : hasFrameworkContract(appMd) ? appMd : FRAMEWORK_PREAMBLE + appMd
+      const md = this.meta.link?.provider ? providerAgentsMd(base, url.origin, tokenStr) : this.meta.link ? linkAgentsMd(base, !!link.creator, this.inviter(parsed.verifier, link)) : hasFrameworkContract(appMd) ? appMd : FRAMEWORK_PREAMBLE + appMd
       // The relay's own note, last (production: a free public service, don't abuse it).
       const note = this.env.AGENTS_MD_NOTE?.trim()
       const said = this.hasMessages() && !this.meta.link ? `${md.replace(/\s+$/, "")}\n\n## ${this.reg.messages ? "Messages" : "Other agents"}\n\n${this.reg.messages ? PERSON_MESSAGES_NOTE : MESSAGES_NOTE}\n` : md
@@ -2006,7 +2036,7 @@ export class SessionServer extends Server<Env> {
           name: this.reg.appId,
           description: this.reg.appDescription,
         },
-        tools: (this.meta.link ? linkTools(!!link.creator) : [...this.reg.tools, ...(!this.hasMessages() ? [] : this.reg.messages ? PERSON_MESSAGE_TOOLS : MESSAGE_TOOLS)] as ToolDef[]).map((t: ToolDef) => ({
+        tools: (this.meta.link?.provider ? PROVIDER_TOOLS : this.meta.link ? linkTools(!!link.creator) : [...this.reg.tools, ...(!this.hasMessages() ? [] : this.reg.messages ? PERSON_MESSAGE_TOOLS : MESSAGE_TOOLS)] as ToolDef[]).map((t: ToolDef) => ({
           method: t.method,
           path: t.path,
           description: t.description,
@@ -2054,7 +2084,7 @@ export class SessionServer extends Server<Env> {
     if (this.hasMessages() && userPath.startsWith(`${FILES_PATH}/`)) return this.serveStored(userPath.slice(FILES_PATH.length + 1), false, base, this.linkMessageKey(link, parsed.verifier), false)
     if (this.db && userPath.startsWith("/_as_results/")) return this.serveStored(userPath.slice("/_as_results/".length), false, base, this.linkMessageKey(link, parsed.verifier), false)
     if (userPath === "/_as_feedback") return saveFeedback(req, this.env, body, { app: this.reg.appId, linkLabel: link.label })
-    if (userPath.startsWith("/_as_") && !userPath.startsWith("/_as_events/") && userPath !== SEAL_KEY_PATH) {
+    if (userPath.startsWith("/_as_") && !userPath.startsWith("/_as_events/") && userPath !== SEAL_KEY_PATH && userPath !== AI_PATH) {
       return errorResponse("not_found", "unknown internal path", 404)
     }
 
@@ -2084,7 +2114,8 @@ export class SessionServer extends Server<Env> {
 
     // The relay's own: also while the app is away.
     if ((userPath === SAY_PATH || userPath === READ_PATH) && this.hasMessages()) return this.handleMessages(req, url, body, parsed.verifier, linkId, link)
-    if (this.meta.link) return this.handleLink(req, userPath, url.origin, parsed.verifier, link) ?? errorResponse("not_found", `no tool for ${req.method} ${userPath}: this link has no app, only messages (see /tools.json)`, 404)
+    if (userPath === AI_PATH && !this.meta.link?.provider) return errorResponse("not_allowed", "This key is an Agent Socket link for something else, not for AI requests. Ask your agent to be your AI provider with Agent Socket: it makes the right one.", 403)
+    if (this.meta.link) return (this.meta.link.provider ? this.handleProvider(req, userPath, body) : null) ?? this.handleLink(req, userPath, url.origin, parsed.verifier, link) ?? errorResponse("not_found", `no tool for ${req.method} ${userPath}: this link has no app, only ${this.meta.link.provider ? "an app's AI requests" : "messages"} (see /tools.json)`, 404)
 
     // The app dropped and may resume while the session is held.
     if (!this.appWs) {
