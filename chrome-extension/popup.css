@@ -47,7 +47,8 @@ input, select { font: inherit; color: inherit; }
 .note { color: var(--muted); font-size: 13px; line-height: 1.35; }
 
 /* ── views: the main one, and sub-pages that slide over it ── */
-#views { position: relative; overflow: hidden; }
+/* clip, not hidden: hidden would make #views the scroller that the pinned Disconnect sticks to, and it never scrolls. */
+#views { position: relative; overflow: hidden; overflow: clip; }
 .view { display: flex; flex-direction: column; padding: 14px var(--pad) 14px; min-height: 100%; background: var(--bg); }
 .view.sub { gap: 14px; }
 
@@ -260,8 +261,19 @@ div.row { cursor: pointer; }
 .stop svg { color: #ff5156; width: 17px; height: 17px; }
 .stop:hover { background: var(--control); }
 :where(:root[data-theme="dark"]) { .stop { background: #ffffff0a; border-color: #fff2; } .stop:hover { background: #ffffff14; } }
+/* Disconnect stays in sight: when the popup is taller than the window (Chrome stops a popup at 600 px), it sticks to
+   the bottom edge over the rows scrolling under it, on its own background with a short fade above. */
+#disconnect-btn {
+  position: sticky; bottom: 10px; z-index: 2; background: var(--bg);
+  box-shadow: 0 10px 0 var(--bg), 0 -12px 10px -4px var(--bg);
+}
+#disconnect-btn:hover { background: linear-gradient(var(--control), var(--control)), var(--bg); }
+:where(:root[data-theme="dark"]) {
+  #disconnect-btn { background: linear-gradient(#ffffff0a, #ffffff0a), var(--bg); }
+  #disconnect-btn:hover { background: linear-gradient(#ffffff14, #ffffff14), var(--bg); }
+}
 
-footer:has(#error-msg:empty) { display: none; }
+footer:has(#error-msg:empty), footer:has(#error-msg[hidden]) { display: none; }
 footer { margin: -6px var(--pad) 14px; }
 #error-msg { color: var(--err); }
 

@@ -129,11 +129,14 @@ export function sse(res, controller) {
 export async function mcp(url, method, params = {}, { headers = {}, meta = {}, id = Math.floor(Math.random() * 1e9) } = {}) {
   const name = ["events/poll", "events/stream", "events/subscribe", "events/unsubscribe", "tools/call"].includes(method) ? params.name : undefined
   const controller = new AbortController()
-  const res = await fetch(url, {
+  const send = () => fetch(url, {
     method: "POST", signal: controller.signal,
     headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-protocol-version": MODERN, "mcp-method": method, ...(name !== undefined ? { "mcp-name": name } : {}), ...headers },
     body: JSON.stringify({ jsonrpc: "2.0", id, method, params: { ...params, _meta: { "io.modelcontextprotocol/protocolVersion": MODERN, ...meta } } }),
   })
+  let res = await send()
+  // wrangler dev's own 503, not the relay's: a POST on a connection that was idle for just under 5 s, as it closes.
+  if (res.status === 503 && (await res.clone().text()).startsWith("Your worker restarted mid-request")) res = await send()
   if ((res.headers.get("content-type") ?? "").startsWith("text/event-stream")) return { status: res.status, id, stream: sse(res, controller) }
   const text = await res.text()
   let json = null

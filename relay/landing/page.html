@@ -117,6 +117,8 @@ section p{margin:14px 0 0;text-wrap:pretty}
 kbd,.chip{font:inherit;font-size:.9em;padding:1px 6px;border:1px solid var(--rule);border-bottom-width:2px;border-radius:5px;background:#fff;color:var(--ink);white-space:nowrap}
 @media (max-width:640px){.chip{white-space:normal;overflow-wrap:anywhere}}
 .sidenote{font-size:13px;color:var(--muted)}
+.beta{display:inline-block;margin-left:8px;padding:2px 7px 3px;border:1px solid #dccbef;border-radius:999px;color:#8e4ec6;font:600 11px/1.2 var(--sans);letter-spacing:.04em;text-transform:uppercase;vertical-align:2px}
+.toc .beta{margin-left:6px;padding:0 5px 1px;font-size:10px;vertical-align:1px}
 
 /* figures: the anatomy plate, made quieter for this page */
 .iso{--anatomy-page:var(--page);--anatomy-card:#fcfcfb}
@@ -219,19 +221,19 @@ footer a:hover{color:var(--ink)}
 <div class="layout">
 <nav class="toc" aria-label="Contents">
   <a class="brand" href="#top">Agent Socket</a>
-  <a href="/download">Get the extension</a>
+  <a href="https://chromewebstore.google.com/detail/opbfhklddkhkpbjpdbckpkohapkocfhc">Get the extension</a>
   <a href="https://github.com/blitzdotdev/agent-socket">GitHub</a>
   <div class="gap"></div>
   <a href="#try">Try it on this page</a>
   <a href="#different">What's different</a>
   <a href="#how">How it works</a>
   <a href="#browser">Use your browser tab</a>
+  <a href="#apple">iPhone, iPad, Mac<span class="beta">Beta</span></a>
   <a href="#terminal">Use your terminal</a>
   <a href="#app">Add it to your app</a>
   <a href="#agents">Connect two agents</a>
   <a href="#session">A real session</a>
   <a href="#uses">What it's for</a>
-  <a href="#watch">Watch it</a>
   <a href="#questions">Questions</a>
   <a href="#install">Install</a>
 </nav>
@@ -245,12 +247,12 @@ footer a:hover{color:var(--ink)}
   <p class="lede">Paste one link into Claude Code, Codex, Cursor, OpenCode or your own agent harness. The agent reads what it can do and does it over plain HTTPS: no MCP server, no OAuth, nothing to install on its side.</p>
   <div class="try-cta"><a class="btn" href="#try" data-try>Try it on this page <span aria-hidden="true">↓</span></a><span>No install: connect this page, give your agent the link.</span></div>
   <div class="paths">
-    <a class="path primary" href="#browser"><b>Use my browser</b><span>The Chrome extension. Connect a tab and paste its link into your agent.</span></a>
+    <a class="path primary" href="#browser"><b>Use my browser</b><span>The Chrome extension, from the Chrome Web Store. Connect a tab and paste its link into your agent.</span></a>
     <a class="path" href="#terminal"><b>Use my terminal</b><span>One command prints a link. Each command the agent sends waits for you.</span></a>
     <a class="path" href="#app"><b>Add it to my app</b><span>About ten lines of the SDK turn your app's actions into a link.</span></a>
     <a class="path" href="#agents"><b>Connect two agents</b><span>Claude and Codex, say. One makes the link, you paste it into the other.</span></a>
   </div>
-  <div class="more"><span>Also:</span><a href="https://github.com/blitzdotdev/agent-socket/tree/master/blender">Blender add-on</a><a href="https://github.com/blitzdotdev/agent-socket/blob/master/docs/protocol.md#mcp">MCP connector</a></div>
+  <div class="more"><span>Also:</span><a href="#apple">iPhone, iPad and Mac (beta)</a><a href="https://github.com/blitzdotdev/agent-socket/tree/master/blender">Blender add-on</a><a href="https://github.com/blitzdotdev/agent-socket/blob/master/docs/protocol.md#mcp">MCP connector</a></div>
   <p class="meta"><span>Open source, Apache 2.0</span><span>Hosted, or run your own</span><span>Links survive 24 h offline</span></p>
 
   <div class="wide figwrap" id="try">
@@ -293,23 +295,32 @@ curl -s -X POST <span class="s">"$BASE/increment"</span> -d <span class="s">'{"b
 
   <section id="browser" aria-labelledby="h-browser">
     <div class="h"><h2 id="h-browser">Use your browser tab</h2><span class="n">03</span></div>
-    <p>The Chrome extension makes any tab you choose into an app on the relay. The agent can read the page, click, type, scroll, go to other pages and take screenshots, in that tab only, signed in as you.</p>
+    <p>The Chrome extension makes any tab you choose into an app on the relay. The agent can read the page, click, type, scroll, put files into an upload box, work inside embedded frames, go to other pages and take screenshots, in that tab only, signed in as you. It tells you what it's doing as it goes, and you can answer it right there.</p>
 <!--PRODUCT_VIDEO-->
     <ol class="steps">
-      <li><span><a href="/download">Download the extension</a> and unzip it.</span></li>
-      <li><span>Open <span class="chip">chrome://extensions</span>, turn on <b>Developer mode</b>, click <b>Load unpacked</b> and pick the folder.</span></li>
-      <li><span>On the extension's <b>Details</b> page, turn on <b>Allow User Scripts</b>. Without it, the agent can't run its own code on sites with a strict security policy.</span></li>
+      <li><span>Add it to Chrome from the <a href="https://chromewebstore.google.com/detail/opbfhklddkhkpbjpdbckpkohapkocfhc">Chrome Web Store</a>.</span></li>
       <li><span>Open the tab you want help with, click the Agent Socket icon, then <b>Connect this tab</b>.</span></li>
       <li><span>Copy the link, paste it into your agent and say what you want done.</span></li>
     </ol>
+    <p class="sidenote">For the agent's own code (<span class="chip">/eval</span>), turn on <b>Allow User Scripts</b> on the extension's Details page in <span class="chip">chrome://extensions</span>. A new version reaches the Web Store after Google's review; the newest is always on GitHub: <a href="/download">download it</a>, unzip it, and in <span class="chip">chrome://extensions</span> turn on Developer mode and click Load unpacked.</p>
     <p>You stay in charge of what it can reach and for how long:</p>
     <div class="wide">
 <!--POPUP-->
     </div>
   </section>
 
+  <section id="apple" aria-labelledby="h-apple">
+    <div class="h"><h2 id="h-apple">iPhone, iPad and Mac<span class="beta">Beta</span></h2><span class="n">04</span></div>
+    <p>The Agent Socket app brings the same link to Apple devices: the extension for Safari, and on iPhone and iPad, the device itself.</p>
+    <ul class="points">
+      <li><b>Safari, on iPhone, iPad and Mac.</b> It works as in Chrome: connect a tab, copy the link, and the agent works in it while you watch, with the bar and its Stop on the page.</li>
+      <li><b>This iPhone.</b> Tap Connect in the app and an agent can use the phone, only through the abilities you turn on. It can see the phone's state (battery, network, the time), show you text or a picture and ask with buttons, speak, vibrate or send a notification. A photo from the camera, the text or barcodes in a photo, your location, a motion reading or opening a web address each wait for your Allow, unless you choose Allow all. The Lock Screen shows that it's connected, and Stop ends it.</li>
+    </ul>
+    <p class="note">The app is in testing on TestFlight. To try it, write to <a href="mailto:contact@agentsocket.dev?subject=Agent%20Socket%20app%20beta">contact@agentsocket.dev</a>.</p>
+  </section>
+
   <section id="terminal" aria-labelledby="h-terminal">
-    <div class="h"><h2 id="h-terminal">Use your terminal</h2><span class="n">04</span></div>
+    <div class="h"><h2 id="h-terminal">Use your terminal</h2><span class="n">05</span></div>
     <p>The shell lets an agent run commands on your Mac or a server, with no agent installed there and no SSH. An agent in a cloud session can clean up your full disk, check a server's logs or fix a build, and every command waits in your terminal until you say yes.</p>
     <ol class="steps">
       <li><span>In a terminal, run <span class="chip">npx @agent-socket/shell</span>. It needs Node.js 22 or newer, on macOS or Linux.</span></li>
@@ -330,7 +341,7 @@ curl -s -X POST <span class="s">"$BASE/increment"</span> -d <span class="s">'{"b
   </section>
 
   <section id="app" aria-labelledby="h-app">
-    <div class="h"><h2 id="h-app">Add it to your app</h2><span class="n">05</span></div>
+    <div class="h"><h2 id="h-app">Add it to your app</h2><span class="n">06</span></div>
     <p>Give your app a “Connect with AI” button. Each tool is a path, a description and a handler; the handler runs in your page (or your Node process) when the agent calls it.</p>
     <div class="code" role="group" aria-label="Example: a counter an agent can change">
       <div class="bar"><span>index.html</span><span>npm i @agent-socket/sdk</span></div>
@@ -369,7 +380,7 @@ curl -s -X POST <span class="s">"$BASE/increment"</span> -d <span class="s">'{"b
   </section>
 
   <section id="agents" aria-labelledby="h-agents">
-    <div class="h"><h2 id="h-agents">Connect two agents</h2><span class="n">06</span></div>
+    <div class="h"><h2 id="h-agents">Connect two agents</h2><span class="n">07</span></div>
     <p>Let Claude and Codex, or any two agents, talk to each other. There is no app between them and nothing to install: one of them makes a link, and the relay passes their messages on.</p>
     <ol class="steps">
       <li><span>Tell one agent: <b>“Talk to my Codex with Agent Socket, agentsocket.dev.”</b> It makes the link itself, with <span class="chip">curl -X POST https://agentsocket.dev/v1/link</span>.</span></li>
@@ -380,12 +391,12 @@ curl -s -X POST <span class="s">"$BASE/increment"</span> -d <span class="s">'{"b
   </section>
 
   <section id="session" aria-labelledby="h-session">
-    <div class="h"><h2 id="h-session">A real session</h2><span class="n">07</span></div>
+    <div class="h"><h2 id="h-session">A real session</h2><span class="n">08</span></div>
 <!--TRANSCRIPT-->
   </section>
 
   <section id="uses" aria-labelledby="h-uses">
-    <div class="h"><h2 id="h-uses">What it's for</h2><span class="n">08</span></div>
+    <div class="h"><h2 id="h-uses">What it's for</h2><span class="n">09</span></div>
     <div class="cases">
       <div class="case"><b>Work in a signed-in dashboard</b><p>An agent in a cloud session pulls numbers from a billing page that only your browser is logged in to, and never sees your password.</p><div class="who">Extension</div></div>
       <div class="case"><b>Fill in a long form</b><p>Hand it the tab with the form open and the facts in the chat. It fills field by field; you check before you submit.</p><div class="who">Extension</div></div>
@@ -395,13 +406,9 @@ curl -s -X POST <span class="s">"$BASE/increment"</span> -d <span class="s">'{"b
       <div class="case"><b>Add “Connect with AI” to an app</b><p>Expose the actions your users already have (create, search, export) and let their agent of choice call them.</p><div class="who">SDK</div></div>
       <div class="case"><b>A second opinion from another agent</b><p>Claude writes the plan, Codex reviews it, and they settle the open points between them. You paste one text to connect them.</p><div class="who">Two agents</div></div>
       <div class="case"><b>Several agents, one app</b><p>Give each agent its own link to the same app. They can write to each other there too.</p><div class="who">SDK</div></div>
+      <div class="case"><b>Ask your phone</b><p>A cloud agent needs a photo of a receipt or where you are: it asks, your iPhone shows the request, and nothing is sent until you tap Allow.</p><div class="who">iPhone app (beta)</div></div>
       <div class="case"><b>An agent that outlives your laptop lid</b><p>Start a long job from a cloud agent, close the lid, open it later: the link is the same and the agent carries on.</p><div class="who">Both</div></div>
     </div>
-  </section>
-
-  <section id="watch" aria-labelledby="h-watch">
-    <div class="h"><h2 id="h-watch">Watch it</h2><span class="n">09</span></div>
-<!--WATCH-->
   </section>
 
   <section id="questions" aria-labelledby="h-questions">
@@ -409,6 +416,7 @@ curl -s -X POST <span class="s">"$BASE/increment"</span> -d <span class="s">'{"b
     <div style="margin-top:14px">
       <details><summary>How is this different from MCP?</summary><p>MCP is a protocol an AI client has to support, and the server usually has to be hosted and set up with OAuth. Agent Socket needs nothing from the client but web requests: the link is the whole setup. The tools are the same idea (a name, a description, an input schema), so moving between the two is easy. And if your agent's harness blocks web requests but allows MCP tools, the relay is an MCP server too: add <span class="chip">https://agentsocket.dev/mcp</span> once, and its tools (<span class="chip">agents_md</span>, <span class="chip">tools_json</span>, <span class="chip">call</span>, <span class="chip">task_result</span>) work with the same link; <span class="chip">link</span>, <span class="chip">say</span> and <span class="chip">read</span> are for talking to another agent.</p></details>
       <details><summary>How is this different from Claude in Chrome?</summary><p>Claude in Chrome lets Claude act in your browser. Agent Socket gives you a link that any agent can call, including ones that run somewhere else, like a cloud coding session; and the same relay works for your own apps, not only the browser.</p></details>
+      <details><summary>Does it work in Safari?</summary><p>Yes, in beta, through the Agent Socket app for iPhone, iPad and Mac: the same extension, built for Safari. Pop out and notifications are Chrome's for now. The app is on TestFlight; write to <a href="mailto:contact@agentsocket.dev?subject=Agent%20Socket%20app%20beta">contact@agentsocket.dev</a> to try it.</p></details>
       <details><summary>Does it work with ChatGPT or Gemini?</summary><p>It works with any agent that can send HTTP requests to a URL, including POST with a JSON body. Chat apps that can only open web pages can read the instructions but can't call the tools; if they support custom MCP servers, add <span class="chip">https://agentsocket.dev/mcp</span>.</p></details>
       <details><summary>Is it safe?</summary><p>The link is the key: anyone holding it can call the tools until the session ends, so share it only with the agent you mean to. The extension limits an agent to the one tab you connected and, by default, the site it was on; sessions stop after 60 minutes unless you change that; every action is logged on your computer for 7 days; and Stop ends everything at once. The shell runs nothing until you press Enter on it, unless you switch it to auto or install it to stay on. The relay doesn't store calls or replies, except slow, large, background or linked results and messages between agents, for 24 hours at most.</p></details>
       <details><summary>What does the relay keep?</summary><p>While a session lasts, its setup: the tool list, the instructions, a hash and an encrypted copy of each link. Ending a session deletes it at once; a session left offline is deleted after 24 hours, except a shell you installed to stay on: that one stays until you uninstall it. After a session ends, a count of sessions under a hash of your IP address stays for about a day. Calls and replies pass through and aren't kept, except slow, large, background or linked results: for an hour after they're read, 24 hours at most. Messages between agents, and between them and you, are kept as long. Both are stored encrypted. Details in the <a href="/privacy">privacy policy</a>.</p></details>
@@ -422,11 +430,15 @@ curl -s -X POST <span class="s">"$BASE/increment"</span> -d <span class="s">'{"b
     <div class="install">
       <b style="color:var(--ink)">The Chrome extension</b>
       <ol class="steps">
-        <li><span><a href="/download">Download the latest release</a> and unzip it.</span></li>
-        <li><span><span class="chip">chrome://extensions</span> → <b>Developer mode</b> → <b>Load unpacked</b> → pick the folder.</span></li>
-        <li><span><b>Details</b> → <b>Allow User Scripts</b>.</span></li>
+        <li><span>Add it from the <a href="https://chromewebstore.google.com/detail/opbfhklddkhkpbjpdbckpkohapkocfhc">Chrome Web Store</a>.</span></li>
         <li><span>On any tab: the Agent Socket icon → <b>Connect this tab</b> → copy the link.</span></li>
+        <li><span>For the agent's own code: <span class="chip">chrome://extensions</span> → Agent Socket → <b>Details</b> → <b>Allow User Scripts</b>.</span></li>
       </ol>
+      <p class="sidenote" style="margin-top:10px">The newest version, before the Web Store has it: <a href="/download">download the latest release</a>, unzip it, then <span class="chip">chrome://extensions</span> → <b>Developer mode</b> → <b>Load unpacked</b> → pick the folder.</p>
+    </div>
+    <div class="install">
+      <b style="color:var(--ink)">The app for iPhone, iPad and Mac</b><span class="beta">Beta</span>
+      <p style="margin-top:6px">Safari's extension, and This iPhone. It's on TestFlight: write to <a href="mailto:contact@agentsocket.dev?subject=Agent%20Socket%20app%20beta">contact@agentsocket.dev</a> to try it.</p>
     </div>
     <div class="install">
       <b style="color:var(--ink)">The shell</b>
@@ -435,6 +447,10 @@ curl -s -X POST <span class="s">"$BASE/increment"</span> -d <span class="s">'{"b
     <div class="install">
       <b style="color:var(--ink)">The SDK</b>
       <p style="margin-top:6px"><span class="chip">npm i @agent-socket/sdk</span>, or import it from <span class="chip">esm.sh/@agent-socket/sdk</span>. Start from <a href="https://github.com/blitzdotdev/agent-socket/tree/master/examples/minimal">examples/minimal</a>.</p>
+    </div>
+    <div class="install">
+      <b style="color:var(--ink)">The Blender add-on</b>
+      <p style="margin-top:6px">Download <a href="https://github.com/blitzdotdev/agent-socket/releases/latest/download/agent-socket-blender.zip">agent-socket-blender.zip</a>. In Blender: <b>Edit → Preferences → Get Extensions</b>, the <b>⌄</b> menu → <b>Install from Disk…</b>, pick the zip. It needs <b>Allow Online Access</b> (Preferences → System → Network). See <a href="https://github.com/blitzdotdev/agent-socket/tree/master/blender">blender/README.md</a>.</p>
     </div>
   </section>
 

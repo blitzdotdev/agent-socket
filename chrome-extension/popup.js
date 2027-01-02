@@ -22,6 +22,7 @@ const tabHost = $("#tab-host")
 const connectBtn = $("#connect-btn")
 const connectLive = $("#connect-live")
 const disconnectBtn = $("#disconnect-btn")
+const disconnectLabel = $("#disconnect-label")
 const linkCard = $("#link-card")
 const linkInput = $("#link-input")
 const copyBtn = $("#copy-btn")
@@ -126,7 +127,10 @@ function statusLabel(snap) {
       return [snap.lastToolCallAt ? "Agent connected" : "Waiting for agent"]  // the Activity row has the last action
     case "disconnected":
     case "reconnect-failed": return ["Reconnecting…"]
-    case "closed": return ["Disconnected", snap.status.reason ? snap.status.reason[0].toUpperCase() + snap.status.reason.slice(1) : ""]
+    case "closed": {
+      const why = plainError(snap.status.reason)
+      return ["Disconnected", why ? why[0].toUpperCase() + why.slice(1) : ""]
+    }
     default: return ["Not connected"]
   }
 }
@@ -267,6 +271,17 @@ function setError(msg) {
   errorMsg.textContent = msg || ""
 }
 
+// The relay's socket not opening (no network, a slow one, the relay down), said so a person can act on it.
+function plainError(msg) {
+  return /^ws (open timeout|failed to open)/.test(msg ?? "")
+    ? "Couldn't reach the Agent Socket relay. Check your internet connection, then press Connect again."
+    : msg
+}
+// A Connect slower than this says it is still trying.
+const SLOW_CONNECT_MS = 4000
+let connectStartedAt = 0  // this popup's Connect, while it runs
+let connectRun = 0, cancelledRun = 0  // each Connect click's number, and the last one Cancel ended
+
 // Connect under way: the button itself says so, with a spinner (none with
 // reduced motion), from the click until the link or an error shows.
 const CONNECT_LABEL = connectBtn.textContent
@@ -302,13 +317,17 @@ async function render() {
   if (connectingHere && !["connecting", "connected"].includes(snap.status?.status)) snap.status = { status: "connecting" }
   const code = snap.status?.status ?? "idle"
   statusDot.dataset.status = code === "connected" && snap.linkChanged ? "changed" : code === "connected" && snap.lastToolCallAt ? "active" : code
-  const [head, detail = ""] = statusLabel(snap)
+  let [head, detail = ""] = statusLabel(snap)
+  if (code === "connecting" && connectStartedAt && Date.now() - connectStartedAt > SLOW_CONNECT_MS) detail = "The relay is slow to answer. Still trying…"
   statusText.textContent = head
   statusDetail.textContent = detail
   statusDetail.hidden = !detail
+  // A failed Connect's reason, said once: under the heading, not again at the bottom.
+  errorMsg.hidden = !!detail && errorMsg.textContent === detail
   if (snap.boundTab) showTab(snap.boundTab, true)
   else showTab(tab, false)
-  tabUrl = (snap.boundTab ?? tab)?.url ?? ""
+  // A tab still loading: the page it is loading (the site Safari's access is asked for, and Connect locks to).
+  tabUrl = (snap.boundTab ?? tab)?.pendingUrl || (snap.boundTab ?? tab)?.url || ""
   const bound = !!snap.boundTab
   // A Connect under way (this popup's, or one started before it opened) keeps
   // its busy button until the link shows; the timer card's Stop now cancels it.
@@ -320,7 +339,9 @@ async function render() {
   renderOthers(snap.others, bound, full ? snap.max : 0)
   stopAll.hidden = snap.others.length + (bound ? 1 : 0) < 2
   stopAll.textContent = `Stop all ${snap.others.length + (bound ? 1 : 0)} tabs`
-  disconnectBtn.hidden = !bound || connecting
+  // While it connects, the same button cancels: a slow network shouldn't leave the popup stuck on "Connecting…".
+  disconnectBtn.hidden = !bound
+  disconnectLabel.textContent = connecting ? "Cancel" : "Disconnect tab"
   const changed = bound && snap.linkChanged
   changedCard.hidden = !changed
   linkCard.hidden = !(bound && snap.url) || !!changed
@@ -884,7 +905,11 @@ connectBtn.addEventListener("click", async () => {
   setError("")
   // Show it at once: the site access request below resolves at once when
   // already granted, but the connect itself takes a moment.
+  const run = ++connectRun
+  // A Connect cancelled or replaced by a newer one leaves the popup to that one.
+  const over = () => run !== connectRun || run === cancelledRun
   connectingHere = true
+  connectStartedAt = Date.now()
   connectBtn.disabled = true
   showConnecting(true)
   void setHero("waiting")  // the plug comes up to the socket at once
@@ -902,8 +927,9 @@ connectBtn.addEventListener("click", async () => {
     }
     tabId = (await currentTab())?.id ?? null
     const res = await send({ type: "connect" })
+    if (over()) return
     connectingHere = false
-    if (!res?.ok) { setError(outcome = res?.error ?? "connect failed"); return }
+    if (!res?.ok) { setError(outcome = plainError(res?.error) ?? "connect failed"); return }
     await render()
     const copied = await copyLinkToClipboard()
     if (copied) flashCopied()
@@ -912,9 +938,11 @@ connectBtn.addEventListener("click", async () => {
       "Anyone with it can drive this tab until you stop."
     outcome = `Connected. ${copyHint.textContent}`
   } catch (e) {
-    setError(outcome = e?.message ?? String(e))
+    if (!over()) setError(outcome = plainError(e?.message ?? String(e)))
   } finally {
+    if (over()) return
     connectingHere = false
+    connectStartedAt = 0
     showConnecting(false)
     connectBtn.disabled = false
     connectLive.textContent = outcome
@@ -923,6 +951,14 @@ connectBtn.addEventListener("click", async () => {
 })
 
 disconnectBtn.addEventListener("click", async () => {
+  // Cancel during Connect: the popup stops showing it at once, not when the relay finally answers.
+  if (connectingHere) {
+    cancelledRun = connectRun
+    connectingHere = false
+    connectStartedAt = 0
+    connectBtn.disabled = false
+    connectLive.textContent = "Cancelled."
+  }
   await send({ type: "disconnect" })
   render()
 })
